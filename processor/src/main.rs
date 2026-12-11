@@ -11,6 +11,9 @@ mod config;
 mod consumer;
 mod detector;
 mod dlq;
+mod envelope;
+mod kafka_security;
+mod ledger;
 mod metrics;
 mod model;
 mod producer;
@@ -77,6 +80,7 @@ async fn main() -> Result<()> {
     let alert_producer = Arc::new(AlertProducer::new(
         &config.kafka_brokers,
         &config.kafka_topic_alerts,
+        &config.kafka_security,
     )?);
 
     // Initialize DLQ producer
@@ -84,6 +88,7 @@ async fn main() -> Result<()> {
         &config.kafka_brokers,
         &config.kafka_topic_dlq,
         &config.kafka_topic_raw,
+        &config.kafka_security,
     )?);
 
     // Shutdown signal: SIGTERM/SIGINT → drain and exit

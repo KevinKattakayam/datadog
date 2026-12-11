@@ -3,6 +3,71 @@
 
 CREATE DATABASE IF NOT EXISTS observability;
 
+-- M1B experimental, additive attempt ledger. Enabled for writes only with
+-- PROCESSOR_EVENT_LEDGER_V2=true after migration and reconciliation. MergeTree
+-- retains every accepted INSERT, including ambiguous physical retries. No TTL
+-- is applied until a checkpointed retention/replay boundary is designed.
+CREATE TABLE IF NOT EXISTS observability.metric_event_attempts_v2
+(
+    tenant_id String,
+    logical_key String,
+    identity_kind LowCardinality(String),
+    event_id String,
+    semantic_fingerprint String,
+    payload_hash String,
+    schema_version UInt16,
+    source_topic String,
+    source_generation String,
+    generation_known UInt8,
+    source_partition Int32,
+    source_offset Int64,
+    event_ts_ms Int64,
+    ingestion_ts_ms Int64,
+    name String,
+    value Float64,
+    unit String,
+    host String,
+    tags Map(String, String),
+    payload_json String CODEC(ZSTD(3)),
+    attempt_row_id UUID DEFAULT generateUUIDv4(),
+    written_at DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(toDateTime(intDiv(event_ts_ms, 1000)))
+ORDER BY (tenant_id, logical_key, source_topic, source_generation, source_partition, source_offset)
+SETTINGS index_granularity = 8192;
+
+-- Read-time projection sees late conflicts immediately on the next query.
+-- A single hash is eligible; no insertion/merge order chooses a winner.
+-- These views are NOT a materialized publication or tenant authorization API.
+CREATE VIEW IF NOT EXISTS observability.metric_events_canonical_v2 AS
+SELECT tenant_id, logical_key,
+    min(identity_kind) AS identity_kind,
+    min(event_id) AS event_id,
+    min(payload_hash) AS payload_hash,
+    min(schema_version) AS schema_version,
+    argMin(payload_json, tuple(source_topic, source_generation, source_partition, source_offset, payload_json)) AS canonical_payload_json,
+    min(event_ts_ms) AS event_ts_ms,
+    min(name) AS name,
+    min(value) AS value,
+    min(unit) AS unit,
+    min(host) AS host,
+    argMin(tags, tuple(source_topic, source_generation, source_partition, source_offset, payload_json)) AS tags,
+    count() AS physical_writes,
+    uniqExact(tuple(source_topic, source_generation, generation_known, source_partition, source_offset)) AS source_records
+FROM observability.metric_event_attempts_v2
+GROUP BY tenant_id, logical_key
+HAVING uniqExact(semantic_fingerprint) = 1;
+
+CREATE VIEW IF NOT EXISTS observability.metric_event_conflicts_v2 AS
+SELECT tenant_id, logical_key,
+    uniqExact(semantic_fingerprint) AS variant_count,
+    count() AS physical_writes,
+    uniqExact(tuple(source_topic, source_generation, generation_known, source_partition, source_offset)) AS source_records
+FROM observability.metric_event_attempts_v2
+GROUP BY tenant_id, logical_key
+HAVING variant_count > 1;
+
 CREATE TABLE IF NOT EXISTS observability.metrics
 (
     ts              DateTime64(3)          CODEC(DoubleDelta, LZ4),

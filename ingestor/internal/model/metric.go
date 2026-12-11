@@ -8,6 +8,12 @@ import (
 
 // Metric represents a single metric data point ingested by the pipeline.
 type Metric struct {
+	SchemaVersion int    `json:"schema_version,omitempty"`
+	EventID       string `json:"event_id,omitempty"`
+	PayloadHash   string `json:"payload_hash,omitempty"`
+	IdentityKind  string `json:"identity_kind,omitempty"`
+	IngestedAtMS  int64  `json:"ingested_at_ms,omitempty"`
+
 	Name      string            `json:"name"      binding:"required"`
 	Value     float64           `json:"value"`
 	Unit      string            `json:"unit,omitempty"`
@@ -22,6 +28,12 @@ type Metric struct {
 // model this API contract on a scalar field.
 func (m *Metric) UnmarshalJSON(data []byte) error {
 	type metricJSON struct {
+		SchemaVersion int    `json:"schema_version,omitempty"`
+		EventID       string `json:"event_id,omitempty"`
+		PayloadHash   string `json:"payload_hash,omitempty"`
+		IdentityKind  string `json:"identity_kind,omitempty"`
+		IngestedAtMS  int64  `json:"ingested_at_ms,omitempty"`
+
 		Name      string            `json:"name"`
 		Value     *float64          `json:"value"`
 		Unit      string            `json:"unit"`
@@ -31,6 +43,9 @@ func (m *Metric) UnmarshalJSON(data []byte) error {
 		TenantID  string            `json:"tenant_id"`
 	}
 
+	if err := StrictUnicodeJSON(data); err != nil {
+		return err
+	}
 	var decoded metricJSON
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
@@ -40,6 +55,9 @@ func (m *Metric) UnmarshalJSON(data []byte) error {
 	}
 
 	*m = Metric{
+		SchemaVersion: decoded.SchemaVersion, EventID: decoded.EventID,
+		// Client transport metadata is deliberately discarded.
+
 		Name:      decoded.Name,
 		Value:     *decoded.Value,
 		Unit:      decoded.Unit,
@@ -60,7 +78,7 @@ type BatchRequest struct {
 //
 // Counts partition the request: accepted + rejected + skipped == len(metrics).
 //   - accepted: acknowledged by every in-sync Kafka replica.
-//   - rejected: valid, but Kafka did not acknowledge; safe to resend.
+//   - rejected: valid, but Kafka did not acknowledge; retry with the same event ID.
 //   - skipped:  failed validation; resending unchanged will fail again.
 //
 // Errors lists every non-accepted item by its index in the request, so a

@@ -1,0 +1,143 @@
+{
+  "profile": "rust-focused",
+  "incremental_peak_estimate_gib": 2.5,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 349814784,
+    "MemAvailable": 4417880064,
+    "Buffers": 163078144,
+    "Cached": 5102100480,
+    "SwapCached": 33959936,
+    "Active": 3299495936,
+    "Inactive": 2708520960,
+    "Active(anon)": 1153966080,
+    "Inactive(anon)": 639172608,
+    "Active(file)": 2145529856,
+    "Inactive(file)": 2069348352,
+    "Unevictable": 706764800,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1718611968,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 815104,
+    "Writeback": 94208,
+    "AnonPages": 1423892480,
+    "Mapped": 966414336,
+    "Shmem": 1050296320,
+    "KReclaimable": 413687808,
+    "Slab": 698892288,
+    "SReclaimable": 413687808,
+    "SUnreclaim": 285204480,
+    "KernelStack": 16789504,
+    "PageTables": 40484864,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 13250617344,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 55181312,
+    "VmallocChunk": 0,
+    "Percpu": 8650752,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 792723456,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 281976832,
+    "DirectMap2M": 5786042368,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 4417880064,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "3427966976",
+      "memory.swap.max": "max",
+      "memory.swap.current": "3264512",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "3544567808",
+      "memory.swap.max": "max",
+      "memory.swap.current": "6348800",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "5071446016",
+      "memory.swap.max": "max",
+      "memory.swap.current": "50929664",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "6408114176",
+      "memory.swap.max": "max",
+      "memory.swap.current": "411582464",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "6412091392",
+      "memory.swap.max": "max",
+      "memory.swap.current": "411799552",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "6457851904",
+      "memory.swap.max": "max",
+      "memory.swap.current": "412127232",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    0.37255859375,
+    0.59521484375,
+    0.822265625
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54568189952,
+    "/tmp": 31608852480
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "     23 python3         13952 85.7",
+    "      1 codex           12800  2.1",
+    "     24 ps               4224  0.0",
+    "      2 bash             3456  0.0"
+  ],
+  "docker": null,
+  "admitted": false,
+  "reasons": [
+    "insufficient memory including 2 GiB reserve"
+  ]
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "basic",
+    "canonical_hex": "646f702e7363616c61722e763200000000027431000000096370752e7573616765000000067765622d303100000000000000006553f1003ff000000000000000000000",
+    "hash": "sha256:scalar-v2:8ede778dc1e378a32110340048cdd58eb090c2176050b3626c395f149eacde3b",
+    "envelope": {
+      "schema_version": 2,
+      "event_id": "event:basic",
+      "identity_kind": "client",
+      "ingested_at_ms": 1700000000123,
+      "tenant_id": "t1",
+      "name": "cpu.usage",
+      "host": "web-01",
+      "value": 1.0,
+      "unit": "",
+      "tags": {},
+      "timestamp": 1700000000,
+      "payload_hash": "sha256:scalar-v2:8ede778dc1e378a32110340048cdd58eb090c2176050b3626c395f149eacde3b"
+    }
+  },
+  {
+    "name": "ordered",
+    "canonical_hex": "646f702e7363616c61722e763200000000027431000000096370752e7573616765000000067765622d3031000000026d73000000006553f1003ff800000000000000000002000000016100000004f09f9880000000017a00000002c3a9",
+    "hash": "sha256:scalar-v2:1647c926d640f666dcd10e480072169b919557414ed6a21f472f45bd39fc42d6",
+    "envelope": {
+      "schema_version": 2,
+      "event_id": "event:ordered",
+      "identity_kind": "client",
+      "ingested_at_ms": 1700000000123,
+      "tenant_id": "t1",
+      "name": "cpu.usage",
+      "host": "web-01",
+      "value": 1.5,
+      "unit": "ms",
+      "tags": {
+        "z": "é",
+        "a": "😀"
+      },
+      "timestamp": 1700000000,
+      "payload_hash": "sha256:scalar-v2:1647c926d640f666dcd10e480072169b919557414ed6a21f472f45bd39fc42d6"
+    }
+  },
+  {
+    "name": "zero",
+    "canonical_hex": "646f702e7363616c61722e763200000000027432000000096370752e7573616765000000067765622d303100000005636f756e74000000006553f100000000000000000000000000",
+    "hash": "sha256:scalar-v2:d38d6e93ad369bda12c15f787d6965bd77b6788b72c0405c8d04568bce2ae472",
+    "envelope": {
+      "schema_version": 2,
+      "event_id": "event:zero",
+      "identity_kind": "client",
+      "ingested_at_ms": 1700000000123,
+      "tenant_id": "t2",
+      "name": "cpu.usage",
+      "host": "web-01",
+      "value": -0.0,
+      "unit": "count",
+      "tags": {},
+      "timestamp": 1700000000,
+      "payload_hash": "sha256:scalar-v2:d38d6e93ad369bda12c15f787d6965bd77b6788b72c0405c8d04568bce2ae472"
+    }
+  }
+]

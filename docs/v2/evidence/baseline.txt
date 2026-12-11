@@ -1,0 +1,136 @@
+Captured UTC: 2026-12-11T11:38:40.764325+00:00
+$ git rev-parse HEAD
+exit=0
+955b703757c959284e31420b17e734df37bf9753
+
+
+$ git status --short
+exit=0
+?? docs/v2/
+?? scripts/
+
+
+$ git branch -avv
+exit=0
+  detector-real-data                    8e050ce [origin/detector-real-data] feat(detector): seasonal baseline, auto policy, measured on real and synthetic data
+  fix-measurement                       5f65618 [origin/fix-measurement] fix(bench): count uncommitted partitions as lag, verify rows landed; retract unverified claims
+  fix-pcre2-cve                         e199de9 [origin/fix-pcre2-cve] fix(docker): upgrade libpcre2-8-0 in processor runtime image
+  master                                63ac6d7 [origin/master: behind 4] Merge pull request #10 from KevinKattakayam/fix-pcre2-cve
+  phase/0-baseline                      ae876c5 test(bench): capture phase 0 baseline evidence
+  phase/1-correctness                   c876ebe fix(processor): isolate permanent ClickHouse failures
+  remove-nab-data                       829a1ac [origin/remove-nab-data] chore: stop tracking downloaded NAB data (AGPL-3.0, must not be committed)
+  results-and-schema-fix                2ac3040 [origin/results-and-schema-fix] test: record end-to-end throughput runs (rows verified in ClickHouse)
+* throughput-3000-3500                  955b703 [origin/throughput-3000-3500] Merge branch 'master' into throughput-3000-3500
+  remotes/origin/detector-real-data     8e050ce feat(detector): seasonal baseline, auto policy, measured on real and synthetic data
+  remotes/origin/fix-measurement        5f65618 fix(bench): count uncommitted partitions as lag, verify rows landed; retract unverified claims
+  remotes/origin/fix-pcre2-cve          e199de9 fix(docker): upgrade libpcre2-8-0 in processor runtime image
+  remotes/origin/master                 8954c72 Merge pull request #9 from KevinKattakayam/throughput-3000-3500
+  remotes/origin/remove-nab-data        829a1ac chore: stop tracking downloaded NAB data (AGPL-3.0, must not be committed)
+  remotes/origin/results-and-schema-fix 2ac3040 test: record end-to-end throughput runs (rows verified in ClickHouse)
+  remotes/origin/throughput-3000-3500   955b703 Merge branch 'master' into throughput-3000-3500
+
+
+$ git log -20 --oneline
+exit=0
+955b703 Merge branch 'master' into throughput-3000-3500
+63ac6d7 Merge pull request #10 from KevinKattakayam/fix-pcre2-cve
+e199de9 fix(docker): upgrade libpcre2-8-0 in processor runtime image
+610e4de docs: record 3,000 and 3,500 metrics/sec results, drop stale open item
+3363a08 test: record 3,000 and 3,500 metrics/sec runs (two repeats each)
+7658b31 Merge pull request #8 from KevinKattakayam/results-and-schema-fix
+2ac3040 test: record end-to-end throughput runs (rows verified in ClickHouse)
+992671c docs: record end-to-end throughput, confirmed recovery, ClickHouse OOM finding
+c888111 fix(clickhouse): add alerts.tenant_id on upgrade; test every written column exists
+e9542d5 Merge pull request #7 from KevinKattakayam/remove-nab-data
+829a1ac chore: stop tracking downloaded NAB data (AGPL-3.0, must not be committed)
+c674808 Merge pull request #6 from KevinKattakayam/detector-real-data
+ac7bfe4 Merge pull request #5 from KevinKattakayam/fix-measurement
+5f65618 fix(bench): count uncommitted partitions as lag, verify rows landed; retract unverified claims
+8e050ce feat(detector): seasonal baseline, auto policy, measured on real and synthetic data
+efbb4f1 test(detector): evaluate on real labelled data (NAB); record what was tried
+226e863 Merge pull request #4 from KevinKattakayam/stability-fixes
+e45de0a test: record graceful-restart and sustained-throughput runs
+b870472 docs: record measured restart and throughput results, Kafka OOM finding
+6dea703 fix(bench): pace restart-test requests evenly so the outage is always crossed
+
+
+$ git diff --exit-code 8954c720da7a1170fbe2c25dae203274e0f63967 HEAD
+exit=0
+
+
+$ make helm-check-rules
+exit=0
+
+
+$ bash -n bench/*.sh bench/chaos/*.sh infra/clickhouse/*.sh infra/kafka/*.sh tests/integration/*.sh
+exit=0
+
+
+$ gofmt -l ingestor sdk/go tests/load
+exit=0
+
+
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit=0
+
+
+$ go version
+exit=0
+go version go1.22.5 linux/amd64
+
+
+$ cargo --version
+exit=0
+cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+
+
+$ command -v promtool helm kubeconform
+exit=127
+
+
+Dashboard JSON parse: PASS (5 files)
+Individual shell syntax checks (the earlier multi-file bash invocation checked only its first script):
+$ bash -n bench/chaos/clickhouse_outage.sh
+exit=0
+
+$ bash -n bench/chaos/kill9_no_loss.sh
+exit=0
+
+$ bash -n bench/chaos/replay_final_no_loss.sh
+exit=0
+
+$ bash -n bench/chaos/rolling_restart_no_loss.sh
+exit=0
+
+$ bash -n bench/fetch_nab.sh
+exit=0
+
+$ bash -n bench/throughput_median.sh
+exit=0
+
+$ bash -n infra/clickhouse/bootstrap.sh
+exit=0
+
+$ bash -n infra/clickhouse/init.sh
+exit=0
+
+$ bash -n infra/kafka/topics.sh
+exit=0
+
+$ bash -n tests/integration/test_pipeline.sh
+exit=0
+
+Preflight command results (each JSON captured separately):
+$ python3 scripts/resource_preflight.py static > docs/v2/evidence/preflight-static.json
+exit=0
+$ python3 scripts/resource_preflight.py go > docs/v2/evidence/preflight-go.json
+exit=2
+$ python3 scripts/resource_preflight.py rust > docs/v2/evidence/preflight-rust.json
+exit=2
+$ python3 scripts/resource_preflight.py stack > docs/v2/evidence/preflight-stack.json
+exit=2
+$ python3 scripts/resource_preflight.py benchmark > docs/v2/evidence/preflight-benchmark.json
+exit=2
+
+New Python source AST parse: PASS
+Evidence JSON parse: PASS

@@ -1,0 +1,31 @@
+M1B manual runner candidate; HEAD 955b703757c959284e31420b17e734df37bf9753 plus existing uncommitted source. No resource admission or Docker runtime attempted this continuation because only static fixture/workflow checks were run. No new memory peak was measured. Prior Kafka/ClickHouse evidence is retained unchanged.
+
+New source: scripts/m1b_offset_commit_proxy.py, scripts/m1b_ci_offset_commit.sh, .github/workflows/m1b-distributed-manual.yml, docs/v2/M1B_REMOTE_VALIDATION.md. The fixture uses the existing production binary and preflight profile. It has NOT executed against Kafka; its assertions and cleanup require actual runner validation.
+
+$ bash -n scripts/m1b_ci_offset_commit.sh
+exit 0
+$ python3 -m py_compile scripts/m1b_offset_commit_proxy.py
+exit 0
+$ python3 - <<'PY'
+import yaml
+p='.github/workflows/m1b-distributed-manual.yml'
+y=yaml.load(open(p), Loader=yaml.BaseLoader)
+assert 'workflow_dispatch' in y['on']
+assert y['jobs']['offset-commit-response-loss']['runs-on']==['self-hosted','linux','x64','m1b-validation']
+print('workflow structure PASS')
+PY
+exit 0; workflow structure PASS
+
+Source SHA256 at static check:
+3d268d2fe7b70295aca97b606a807560f33d02272778daaa7e026149be3a2854  scripts/m1b_ci_offset_commit.sh
+fa6666cc1b32da14f44cdd11b4570c53ae9e06224b459c8f8f464219cf68eed1  scripts/m1b_offset_commit_proxy.py
+486d7c90858d9a6de75ecc6c0652f1e6c676dc93d2ae58d3ecdeb41a0eb7db82  .github/workflows/m1b-distributed-manual.yml
+
+No benchmark path changed (git status --short -- bench). No remote action taken. M1B NOT ACCEPTED.
+
+$ git diff --check
+exit 0
+$ python3 compare bench/results SHA256 with docs/v2/evidence/tracked-inventory.json
+25 of 25 unchanged
+
+Final static verification: bash -n PASS; Python ast.parse PASS; PyYAML BaseLoader workflow_dispatch/partial-name assertion PASS; git diff --check PASS. No broker/client runtime evidence.

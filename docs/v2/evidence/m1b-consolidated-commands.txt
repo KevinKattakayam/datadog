@@ -1,0 +1,35 @@
+M1B consolidated local candidate, 2026-12-12 Asia/Kolkata. HEAD 955b703757c959284e31420b17e734df37bf9753 plus existing uncommitted M0/M1A/M1B work. No push, workflow trigger, Docker container or paid resource. Prior SQL, writer, crash and ClickHouse acknowledgement passes retained but not repeated.
+
+$ python3 scripts/resource_preflight.py go > /tmp/m1b-consolidated-go-preflight.json
+exit 2; effective headroom 3,697,041,408 bytes versus 4,294,967,296 required (2 GiB incremental + 2 GiB reserve). Swap total 2,147,479,552, free 1,489,760,256 bytes. Go compilation/tests were not attempted. Rust-focused requires 2.5 GiB incremental plus the same reserve, which this measurement also cannot admit; no redundant Rust admission or compilation was attempted. No distributed runtime admission or Docker operation was attempted. New source is an UNVERIFIED candidate.
+
+$ PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_m1b_kafka_protocol.py
+3 passed, 0 failed; synthetic Kafka OffsetCommit response parser cases only, not actual broker behavior.
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit 0 after formatting source.
+$ gofmt -l ingestor/internal/producer/kafka.go ingestor/internal/producer/envelope_test.go ingestor/cmd/topicid/main.go ingestor/cmd/kafkafixture/main.go
+exit 0, no output.
+$ bash -n scripts/m1b_ci_offset_commit.sh scripts/m1b_ci_rebalance.sh scripts/m1b_ci_stale_commit.sh scripts/m1b_ci_generation.sh scripts/m1b_ci_compat.sh
+exit 0.
+$ Python ast.parse scripts/m1b_*.py; PyYAML BaseLoader validate workflow_dispatch and seven independent scenario steps
+PASS. This is not workflow runtime validation.
+$ helm lint helm/observability-pipeline
+exit 0; Helm v3.16.2.
+$ helm template m1b helm/observability-pipeline
+exit 0, default flag off.
+$ helm template m1b helm/observability-pipeline --set-string processor.config.eventLedgerV2=true
+expected nonzero; rejected missing expectedTopicGeneration.
+$ helm template m1b helm/observability-pipeline --set-string processor.config.eventLedgerV2=true --set-string processor.config.expectedTopicGeneration=kafka-id:0102030405060708090a0b0c0d0e0f10 --set-string kafka.rawTopicGeneration=broker-id
+exit 0; render only, no deployment.
+$ git diff --check
+exit 0.
+$ compare all bench/results SHA256 against docs/v2/evidence/tracked-inventory.json
+25 of 25 unchanged.
+
+Exact SHA256 of changed implementation and fixture files was printed in this session; run `sha256sum` on the files in the manual workflow checkout and compare with its binary-sha256.txt/revision.txt artifact. Neither the locally prepared seven scenarios nor their expected broker/SQL assertions has executed. Trusted raw-topic writer ACL enforcement and concurrent topic recreation remain open activation gates. M1B NOT ACCEPTED.
+
+Additional candidate: scripts/m1b_ci_writer_auth.sh (negative unauthorized producer; expected failure against plaintext broker). Bash syntax PASS; no runtime attempt. Workflow has seven independently reported scenario steps.
+
+Final fixture hardening: `scripts/m1b_ci_cleanup.sh` added after each workflow scenario and at job end; task IDs must match an exact task-owned pattern before cleanup. A malformed traversal-like task ID was rejected in a lightweight check, and a missing task-id exited harmlessly. The stale-commit fixture now accepts only broker group-fencing errors 22, 25 or 27, not any nonzero error. No Kafka service started for these checks.
+
+After the final Helm guard adjustment, `helm lint` and default render passed; boolean `--set processor.config.eventLedgerV2=true` without expected UUID was rejected; boolean enabled with expected UUID and `kafka.rawTopicGeneration=broker-id` rendered successfully. This is static configuration evidence only.

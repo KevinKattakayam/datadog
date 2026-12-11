@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use crate::kafka_security::KafkaSecurity;
 use anyhow::{Context, Result};
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
@@ -13,6 +14,7 @@ use tracing::warn;
 #[derive(Debug, Clone)]
 pub enum DlqReason {
     EmptyPayload,
+    OversizedPayload,
     Deserialize(String),
     ValueNotFinite,
     ClickHousePermanent(String),
@@ -22,6 +24,7 @@ impl DlqReason {
     pub fn code(&self) -> &'static str {
         match self {
             DlqReason::EmptyPayload => "empty_payload",
+            DlqReason::OversizedPayload => "oversized_payload",
             DlqReason::Deserialize(_) => "deserialize_error",
             DlqReason::ValueNotFinite => "value_not_finite",
             DlqReason::ClickHousePermanent(_) => "clickhouse_permanent_error",
@@ -47,8 +50,15 @@ pub struct DlqProducer {
 }
 
 impl DlqProducer {
-    pub fn new(brokers: &str, topic: &str, source_topic: &str) -> Result<Self> {
-        let producer: FutureProducer = ClientConfig::new()
+    pub fn new(
+        brokers: &str,
+        topic: &str,
+        source_topic: &str,
+        security: &KafkaSecurity,
+    ) -> Result<Self> {
+        let mut client_config = ClientConfig::new();
+        security.apply(&mut client_config);
+        let producer: FutureProducer = client_config
             .set("bootstrap.servers", brokers)
             .set("acks", "all")
             .set("enable.idempotence", "true")
@@ -73,12 +83,27 @@ impl DlqProducer {
         source_partition: i32,
         source_offset: i64,
     ) -> Result<()> {
+        self.send_with_context(payload, reason, source_partition, source_offset, None, None)
+            .await
+    }
+
+    /// Context values must come from a validated envelope, never from an
+    /// arbitrary malformed record or a current deployment default.
+    pub async fn send_with_context(
+        &self,
+        payload: &[u8],
+        reason: DlqReason,
+        source_partition: i32,
+        source_offset: i64,
+        tenant_id: Option<&str>,
+        generation: Option<&str>,
+    ) -> Result<()> {
         let detail = reason.detail();
         let part = source_partition.to_string();
         let off = source_offset.to_string();
         let now = chrono::Utc::now().to_rfc3339();
 
-        let headers = OwnedHeaders::new()
+        let mut headers = OwnedHeaders::new()
             .insert(Header {
                 key: "dlq.reason",
                 value: Some(reason.code()),
@@ -103,6 +128,19 @@ impl DlqProducer {
                 key: "dlq.timestamp",
                 value: Some(&now),
             });
+
+        if let Some(tenant) = tenant_id {
+            headers = headers.insert(Header {
+                key: "dlq.tenant_id",
+                value: Some(tenant),
+            });
+        }
+        if let Some(generation) = generation {
+            headers = headers.insert(Header {
+                key: "dlq.source_generation",
+                value: Some(generation),
+            });
+        }
 
         let key = format!("{source_partition}:{source_offset}");
         let record = FutureRecord::to(&self.topic)

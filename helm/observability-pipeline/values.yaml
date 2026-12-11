@@ -26,6 +26,21 @@ global:
 # processor scaling bound is validated against it at render time.
 kafka:
   rawTopicPartitions: 6
+  # Operator-managed topic incarnation; unchanged across pod restarts.
+  # Leave empty only while historical provenance remains explicitly unknown.
+  rawTopicGeneration: ""
+  # External Kafka ACLs must grant only ingestor WRITE on the raw topic.
+  # V2 activation requires SASL_SSL and distinct Secret-backed principals.
+  security:
+    protocol: PLAINTEXT
+    # Operator assertion after verifying broker ACLs and the negative writer fixture.
+    trustedWriterAclVerified: false
+    mechanism: ""
+    ingestorUsername: ""
+    ingestorPasswordSecret: ""
+    processorUsername: ""
+    processorPasswordSecret: ""
+    caSecret: ""
 
 # ── Go Ingestor ──────────────────────────────────────────────
 ingestor:
@@ -157,6 +172,9 @@ processor:
     clickhouseUrl: http://clickhouse:8123
     clickhouseCredentialsSecret: observability-clickhouse-processor
     batchSize: 1000
+    batchMaxBytes: "8388608"
+    eventLedgerV2: "false"
+    expectedTopicGeneration: ""
     flushIntervalMs: 500
     ewmaAlpha: "0.3"
     zscoreWindow: "300"

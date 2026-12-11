@@ -1,0 +1,3 @@
+{"event_id":"event:incarnation-1","source_generation":"m1bsmall-incarnation-1","source_partition":0,"source_offset":"0","payload_hash":"sha256:scalar-v2:055582ea718e1778bb5902d7e08527e50161ea225217a25107580dfffc2605e8"}
+{"event_id":"event:restart-same-generation","source_generation":"m1bsmall-incarnation-1","source_partition":0,"source_offset":"1","payload_hash":"sha256:scalar-v2:25a6025e97b075eb6fca9443fdc16d284720ac4e38b9096951d348082ffa5df0"}
+{"event_id":"event:incarnation-1","source_generation":"m1bsmall-incarnation-2","source_partition":0,"source_offset":"0","payload_hash":"sha256:scalar-v2:055582ea718e1778bb5902d7e08527e50161ea225217a25107580dfffc2605e8"}

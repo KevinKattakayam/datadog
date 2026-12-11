@@ -7,6 +7,7 @@
 // identical on replay, so consumers (Alertmanager bridges, pagers, the
 // ClickHouse `alerts` table) can deduplicate on it.
 
+use crate::kafka_security::KafkaSecurity;
 use anyhow::Result;
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
@@ -29,8 +30,10 @@ pub fn alert_id(source_topic: &str, partition: i32, offset: i64) -> String {
 
 impl AlertProducer {
     /// Create a new alert producer.
-    pub fn new(brokers: &str, alerts_topic: &str) -> Result<Self> {
-        let producer: FutureProducer = ClientConfig::new()
+    pub fn new(brokers: &str, alerts_topic: &str, security: &KafkaSecurity) -> Result<Self> {
+        let mut client_config = ClientConfig::new();
+        security.apply(&mut client_config);
+        let producer: FutureProducer = client_config
             .set("bootstrap.servers", brokers)
             // An alert that is lost is worse than one that is late.
             .set("acks", "all")

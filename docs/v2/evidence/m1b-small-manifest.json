@@ -1,0 +1,74 @@
+[
+  {
+    "label": "first",
+    "payload": {
+      "schema_version": 2,
+      "name": "m1b.runtime",
+      "value": 1.0,
+      "unit": "count",
+      "tags": {
+        "x": "y"
+      },
+      "timestamp": 1797002712,
+      "host": "m1b-host",
+      "tenant_id": "forged",
+      "event_id": "event:runtime-1"
+    },
+    "http_status": 202,
+    "response": "{\"status\":\"accepted\",\"accepted\":1}"
+  },
+  {
+    "label": "retry",
+    "payload": {
+      "schema_version": 2,
+      "name": "m1b.runtime",
+      "value": 1.0,
+      "unit": "count",
+      "tags": {
+        "x": "y"
+      },
+      "timestamp": 1797002712,
+      "host": "m1b-host",
+      "tenant_id": "forged",
+      "event_id": "event:runtime-1"
+    },
+    "http_status": 202,
+    "response": "{\"status\":\"accepted\",\"accepted\":1}"
+  },
+  {
+    "label": "distinct",
+    "payload": {
+      "schema_version": 2,
+      "name": "m1b.runtime",
+      "value": 1.0,
+      "unit": "count",
+      "tags": {
+        "x": "y"
+      },
+      "timestamp": 1797002712,
+      "host": "m1b-host",
+      "tenant_id": "forged",
+      "event_id": "event:runtime-2"
+    },
+    "http_status": 202,
+    "response": "{\"status\":\"accepted\",\"accepted\":1}"
+  },
+  {
+    "label": "conflict",
+    "payload": {
+      "schema_version": 2,
+      "name": "m1b.runtime",
+      "value": 2.0,
+      "unit": "count",
+      "tags": {
+        "x": "y"
+      },
+      "timestamp": 1797002712,
+      "host": "m1b-host",
+      "tenant_id": "forged",
+      "event_id": "event:runtime-1"
+    },
+    "http_status": 202,
+    "response": "{\"status\":\"accepted\",\"accepted\":1}"
+  }
+]

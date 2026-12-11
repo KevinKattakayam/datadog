@@ -1,0 +1,68 @@
+M1A static checks UTC 2026-12-11T11:53:34.280793+00:00
+Resource gate: python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a/preflight-go.json ; exit 2. No workload tests executed.
+$ git rev-parse HEAD
+exit=0
+955b703757c959284e31420b17e734df37bf9753
+
+
+$ git diff --exit-code 8954c720da7a1170fbe2c25dae203274e0f63967 HEAD
+exit=0
+
+
+$ gofmt -l ingestor sdk/go
+exit=0
+
+
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit=0
+
+
+$ make helm-check-rules
+exit=0
+
+
+$ git diff --check
+exit=0
+
+
+$ git status --short
+exit=0
+ M helm/observability-pipeline/templates/ingestor.yaml
+ M helm/observability-pipeline/values.yaml
+ M ingestor/internal/model/metric.go
+ M ingestor/internal/producer/kafka.go
+ M ingestor/internal/validator/metric.go
+ M processor/src/consumer.rs
+ M processor/src/main.rs
+ M sdk/go/sdk.go
+?? AGENTS.md
+?? contracts/
+?? docs/v2/
+?? ingestor/internal/handler/identity_test.go
+?? ingestor/internal/model/envelope.go
+?? ingestor/internal/model/envelope_test.go
+?? ingestor/internal/producer/envelope_test.go
+?? processor/src/envelope.rs
+?? scripts/
+?? sdk/go/identity_test.go
+
+
+Static fixture inspection: 3 JSON vectors parsed; declared canonical bytes match declared SHA256. This does not execute the Go/Rust implementations.
+Final static checks after review:
+$ gofmt -l ingestor sdk/go
+exit=0
+
+
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit=0
+
+
+$ git diff --check
+exit=0
+
+
+$ make helm-check-rules
+exit=0
+
+
+Historical evidence integrity: 25 bench/results files match M0 inventory SHA256.

@@ -1,0 +1,12 @@
+M1B continuation, 2026-12-11. HEAD 955b703757c959284e31420b17e734df37bf9753 plus existing uncommitted M1A/M1B work.
+
+Read AGENTS.md, HANDOVER.md, VALIDATION_MATRIX.md, M1B_LEDGER.md and m1b-small-commands.txt. The prior broker-backed fixture and its exact oracle were retained, not repeated.
+
+strings /tmp/dop-m1a-target/debug/processor | rg -m 1 'after_write_before_commit'
+  exit 0: prebuilt processor contains the production failpoint.
+sed -n '565,665p' processor/src/consumer.rs
+  read-only: the failpoint calls std::process::abort() after awaited attempt, metric and alert writes and before release_unowned(), TopicPartitionList construction and synchronous offset commit. No runtime outcome follows from source order alone.
+python3 scripts/resource_preflight.py m1b-distributed-small > docs/v2/evidence/m1b-crash-preflight.json
+  exit 2, DENIED. Effective headroom and host MemAvailable 4,319,850,496 bytes; 2.5 GiB workload plus 2 GiB reserve requires 4,831,838,208 bytes, shortfall 511,987,712. Swap occupied 538,443,776 bytes. Load 0.667/0.584/0.563 on 8 affinity CPUs. Docker inventory succeeded and listed only unrelated devsync-db-1; it was not accessed or changed.
+
+No Kafka, ClickHouse, ingestor, processor, fault proxy or integration fixture was started. No build, test binary, Docker mutation, repeat admission or resource threshold change occurred. Crash, ambiguous acknowledgement, broker commit, rebalance and mixed-version runtime requirements remain unexecuted. The failpoint candidate remains unverified by this run. All 25 historical benchmark files remain unchanged.

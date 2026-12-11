@@ -1,0 +1,3 @@
+{"ledger": true, "request_bytes": 206, "request_sha256": "3e1e9031af5ef4df0d31c264ffe802a52bb293efe770b96f7327707813c19276", "upstream_status": 200, "reply_lost": true}
+{"ledger": true, "request_bytes": 206, "request_sha256": "3e1e9031af5ef4df0d31c264ffe802a52bb293efe770b96f7327707813c19276", "upstream_status": 200, "reply_lost": false}
+{"ledger": false, "request_bytes": 85, "request_sha256": "aa3456ae3b2ae958865872fcc8b3405e2dca55968b04947c62e8889e7118aa08", "upstream_status": 200, "reply_lost": false}

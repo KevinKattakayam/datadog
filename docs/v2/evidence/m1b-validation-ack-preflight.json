@@ -1,0 +1,141 @@
+{
+  "profile": "rust-focused",
+  "incremental_peak_estimate_gib": 2.5,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 837345280,
+    "MemAvailable": 5373829120,
+    "Buffers": 166195200,
+    "Cached": 5202296832,
+    "SwapCached": 27029504,
+    "Active": 3266437120,
+    "Inactive": 2221805568,
+    "Active(anon)": 759713792,
+    "Inactive(anon)": 283271168,
+    "Active(file)": 2506723328,
+    "Inactive(file)": 1938534400,
+    "Unevictable": 766803968,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1715728384,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 819200,
+    "Writeback": 0,
+    "AnonPages": 869666816,
+    "Mapped": 724832256,
+    "Shmem": 923234304,
+    "KReclaimable": 408141824,
+    "Slab": 693661696,
+    "SReclaimable": 408141824,
+    "SUnreclaim": 285519872,
+    "KernelStack": 14340096,
+    "PageTables": 28073984,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 8749453312,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 52666368,
+    "VmallocChunk": 0,
+    "Percpu": 8650752,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 840957952,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 281976832,
+    "DirectMap2M": 5786042368,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 5373829120,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "3361370112",
+      "memory.swap.max": "max",
+      "memory.swap.current": "3264512",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "3446554624",
+      "memory.swap.max": "max",
+      "memory.swap.current": "7360512",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "4116074496",
+      "memory.swap.max": "max",
+      "memory.swap.current": "57937920",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "5540909056",
+      "memory.swap.max": "max",
+      "memory.swap.current": "409960448",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "5544202240",
+      "memory.swap.max": "max",
+      "memory.swap.current": "410972160",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "5588246528",
+      "memory.swap.max": "max",
+      "memory.swap.current": "411299840",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    0.41259765625,
+    0.5498046875,
+    0.59375
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54567305216,
+    "/tmp": 31567876096
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "     41 python3         13952 66.6",
+    "      1 codex           12928  2.1",
+    "     42 ps               4224  0.0",
+    "      2 bash             3584  0.0"
+  ],
+  "docker": null,
+  "admitted": true,
+  "reasons": []
+}

@@ -48,6 +48,9 @@ var ValidUnits = map[string]bool{
 
 // ValidateMetric checks that a metric conforms to the expected schema.
 func ValidateMetric(m *model.Metric) error {
+	if err := model.ValidateIdentity(m.SchemaVersion, m.EventID); err != nil {
+		return err
+	}
 	// Name must be non-empty and dot-separated
 	if m.Name == "" {
 		return fmt.Errorf("metric name is required")

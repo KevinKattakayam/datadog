@@ -56,6 +56,24 @@ spec:
           env:
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ $v.config.kafkaBootstrapServers | quote }}
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: {{ .Values.kafka.security.protocol | quote }}
+            {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+            - name: KAFKA_SASL_MECHANISM
+              value: {{ .Values.kafka.security.mechanism | quote }}
+            - name: KAFKA_SASL_USERNAME
+              value: {{ .Values.kafka.security.ingestorUsername | quote }}
+            - name: KAFKA_SASL_PASSWORD_FILE
+              value: /var/run/kafka-auth/password
+            {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+            - name: KAFKA_TLS_CA_FILE
+              value: /var/run/kafka-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- if .Values.kafka.rawTopicGeneration }}
+            - name: KAFKA_TOPIC_GENERATION
+              value: {{ .Values.kafka.rawTopicGeneration | quote }}
+            {{- end }}
             - name: KAFKA_TOPIC_RAW
               value: {{ $v.config.kafkaTopicRaw | quote }}
             - name: INGESTOR_PORT
@@ -103,11 +121,33 @@ spec:
               # they are mounted without subPath.
               mountPath: {{ dir $v.config.apiKeysPath }}
               readOnly: true
+            {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+            - name: kafka-auth
+              mountPath: /var/run/kafka-auth
+              readOnly: true
+            {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+            - name: kafka-ca
+              mountPath: /var/run/kafka-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: api-keys
           secret:
             secretName: {{ $v.apiKeysSecret | quote }}
             defaultMode: 0440
+        {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+        - name: kafka-auth
+          secret:
+            secretName: {{ .Values.kafka.security.ingestorPasswordSecret | quote }}
+            defaultMode: 0440
+        {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+        - name: kafka-ca
+          secret:
+            secretName: {{ .Values.kafka.security.caSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- end }}
       {{- with $v.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

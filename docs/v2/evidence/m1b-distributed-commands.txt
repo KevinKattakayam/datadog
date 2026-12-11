@@ -1,0 +1,40 @@
+M1B delivery/authorization continuation, 2026-12-11. Historical M1B evidence remains in m1b-validation-commands.txt; no benchmark artifacts changed.
+
+Ownership review: pinned rdkafka 0.36.2 and librdkafka sources inspected locally. Rebalance callbacks are driven by consumer polling; synchronous commit waits for broker response and includes group generation/member fields. This source review is not broker-level proof of concurrent revoke handling. Fixed release_unowned() draining revocations before fallible assignment lookup; added production-used release_unowned_batches() and focused regression.
+
+python3 scripts/resource_preflight.py rust-focused > docs/v2/evidence/m1b-distributed-rust-preflight.json
+  PASS; effective headroom 5,351,186,432 bytes; required 4,831,838,208 bytes.
+(cd processor && CARGO_TARGET_DIR=/tmp/dop-m1a-target CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=1 python3 ../scripts/run_bounded.py --timeout 300 --address-gib 4 --reserve-gib 2 -- cargo test --locked --offline -j 1 consumer::tests -- --test-threads=1)
+  PASS 4, FAIL 0; process-group RSS peak 435,408,896 bytes.
+python3 scripts/resource_preflight.py rust-focused > docs/v2/evidence/m1b-distributed-rust-unit-preflight.json
+  PASS; effective headroom 5,275,406,336 bytes; required 4,831,838,208 bytes.
+(cd processor && python3 ../scripts/run_bounded.py --timeout 180 --address-gib 4 --reserve-gib 2 -- /tmp/dop-m1a-target/debug/deps/processor-1978648bba113461 --test-threads=1)
+  PASS 65, FAIL 0, IGNORED 2; process-group RSS peak 9,043,968 bytes. Narrowly approved loopback listener access.
+cargo fmt --check --manifest-path processor/Cargo.toml; git diff --check
+  PASS. (Rust formatting was applied before the check.)
+
+python3 scripts/resource_preflight.py go > docs/v2/evidence/m1b-distributed-go-preflight.json
+  PASS; effective headroom 5,320,929,280 bytes.
+(cd ingestor && GOMAXPROCS=2 GOPROXY=off GOCACHE=/tmp/dop-m1a-go-cache python3 ../scripts/run_bounded.py --timeout 300 --address-gib 4 --reserve-gib 2 -- go build -p 1 -o /tmp/dop-m1b-ingestor ./cmd/server)
+  PASS; process-group RSS peak 482,131,968 bytes. No Go regression rerun because Go source did not change.
+
+python3 scripts/resource_preflight.py kafka-clickhouse-local
+  Initial narrowly approved Docker inventory attempt timed out at automatic approval review; one narrower retry passed at 5,410,287,616 effective bytes versus 5,368,709,120 required, swap used 439,091,200 bytes. Only the unrelated devsync container was visible; it was untouched.
+python3 scripts/resource_preflight.py kafka-clickhouse-local
+  Immediately before combined environment startup: DENIED below the unchanged 5,368,709,120-byte headroom requirement. Exact headroom was not retained in the truncated command output. No Kafka broker or combined environment was started; no repeat was attempted.
+
+python3 scripts/resource_preflight.py clickhouse-local
+  PASS before the isolated authorization check; effective headroom 5,442,232,320 bytes.
+  An initial task-owned container omitted ClickHouse access management, so its test admin could not create the simulated legacy role (code 497). It was stopped and removed after state and memory evidence was recorded. After the configuration correction, clickhouse-local was admitted again at 5,299,855,360 effective bytes; the run below is the successful bounded test.
+docker run -d --name dop-m1b-ch-auth2 --memory=1g --memory-swap=1g --cpus=1 --pids-limit=256 --network none --mount type=bind,src=/tmp/dop-m1b-auth-ch2,dst=/var/lib/clickhouse --mount type=bind,src=<repo-root>/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1b.xml,readonly --mount type=bind,src=<repo-root>/infra/clickhouse/schema.sql,dst=/bootstrap/schema.sql,readonly --mount type=bind,src=<repo-root>/infra/clickhouse/bootstrap.sh,dst=/bootstrap/bootstrap.sh,readonly -e CLICKHOUSE_USER=m1b -e CLICKHOUSE_PASSWORD=m1b_local_only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:24.3-alpine
+  PASS; version 24.3.18.7. Production schema application: docker exec -i dop-m1b-ch-auth2 clickhouse-client --multiquery < infra/clickhouse/schema.sql : PASS (one approval-review timeout, then one successful retry).
+docker exec dop-m1b-ch-auth2 clickhouse-client --query "CREATE USER IF NOT EXISTS grafana_ro IDENTIFIED WITH sha256_password BY 'grafana_dev'; GRANT SELECT ON observability.* TO grafana_ro" --multiquery
+  PASS. Before migration, grafana_ro SELECT count() FROM observability.metric_event_attempts_v2 returned 0 (access allowed).
+docker exec -e CLICKHOUSE_HOST=localhost dop-m1b-ch-auth2 bash /bootstrap/bootstrap.sh
+  PASS. SHOW GRANTS FOR grafana_ro returned only six legacy-table SELECT grants. As grafana_ro, SELECT count() FROM observability.metrics returned 0 (allowed); SELECT count() FROM observability.metric_event_attempts_v2 and SELECT count() FROM observability.metric_events_canonical_v2 each failed code 497 ACCESS_DENIED (expected).
+docker inspect dop-m1b-ch-auth2 --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} memory={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}}'
+  running, exit 0, oom false, memory 1,073,741,824, pids 256. Cgroup memory.peak 264,114,176 bytes; memory.swap.current 0. Docker logs contained normal config startup, no fatal error. docker stop and docker rm targeted only dop-m1b-ch-auth2.
+bash -n infra/clickhouse/bootstrap.sh infra/clickhouse/init.sh; find bench/results -type f | wc -l; git status --short -- bench/results
+  PASS; 25 historical benchmark files, no changes.
+
+No broker-backed scenarios A-I, producer acknowledgement manifest, or mixed-version/topic-recreation runtime tests executed. M1B remains disabled and NOT ACCEPTED.

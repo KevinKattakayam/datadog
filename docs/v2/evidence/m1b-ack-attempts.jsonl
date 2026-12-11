@@ -1,0 +1,2 @@
+{"tenant_id":"default","logical_key":"source:13:m1back.raw.01:0::0:0","source_topic":"m1back.raw.01","source_partition":0,"source_offset":"0","payload_json":"{\"name\":\"m1b.ambiguous\",\"value\":9,\"timestamp\":1797000000000,\"host\":\"ack-host\"}"}
+{"tenant_id":"default","logical_key":"source:13:m1back.raw.01:0::0:0","source_topic":"m1back.raw.01","source_partition":0,"source_offset":"0","payload_json":"{\"name\":\"m1b.ambiguous\",\"value\":9,\"timestamp\":1797000000000,\"host\":\"ack-host\"}"}

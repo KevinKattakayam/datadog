@@ -1,0 +1,41 @@
+Focused M1A review UTC 2026-12-11T12:05:12.905390+00:00
+$ python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a-review/preflight-go.json
+exit=2; no executable workloads attempted
+$ git rev-parse HEAD
+exit=0
+955b703757c959284e31420b17e734df37bf9753
+
+
+$ gofmt -l ingestor sdk/go
+exit=0
+
+
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit=0
+
+
+$ make helm-check-rules
+exit=0
+
+
+$ git diff --check
+exit=0
+
+
+Static historical integrity check: 25 benchmark artifacts match M0 SHA256 inventory.
+Static golden JSON/digest consistency PASS; Go/Rust test implementations NOT executed.
+Final static checks after test-source review:
+$ gofmt -l ingestor sdk/go
+exit=0
+
+
+$ cargo fmt --manifest-path processor/Cargo.toml -- --check
+exit=0
+
+
+$ git diff --check
+exit=0
+
+
+$ make helm-check-rules
+exit=0

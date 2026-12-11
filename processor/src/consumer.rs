@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use rdkafka::client::ClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{CommitMode, Consumer, ConsumerContext, Rebalance, StreamConsumer};
-use rdkafka::message::Message;
+use rdkafka::message::{Headers, Message};
 use rdkafka::{Offset, TopicPartitionList};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -23,12 +23,17 @@ use tracing::{debug, error, info, warn};
 use crate::config::Config;
 use crate::detector::registry::DetectorRegistry;
 use crate::dlq::{DlqProducer, DlqReason};
-use crate::model::{Alert, AlertRow, MetricRow, ProcessedMetric, RawMetric};
+use crate::envelope::{Envelope, SourceRecord};
+use crate::ledger::AttemptRow;
+use crate::model::{Alert, AlertRow, MetricRow, ProcessedMetric};
 use crate::producer::{alert_id, AlertProducer};
 use crate::storage::clickhouse::{is_permanent_clickhouse_error, ClickHouseWriter};
 
 /// Rows accumulated for one partition, plus the highest offset they cover.
 struct PartitionBatch {
+    attempts: Vec<AttemptRow>,
+    originals: HashMap<i64, RecordEvidence>,
+    original_bytes: usize,
     rows: Vec<MetricRow>,
     alert_rows: Vec<AlertRow>,
     last_offset: i64,
@@ -41,11 +46,71 @@ struct PartitionBatch {
 impl PartitionBatch {
     fn new() -> Self {
         PartitionBatch {
+            attempts: Vec::new(),
+            originals: HashMap::new(),
+            original_bytes: 0,
             rows: Vec::new(),
             alert_rows: Vec::new(),
             last_offset: -1,
             records: 0,
             created_ms: Vec::new(),
+        }
+    }
+
+    fn account_record(&mut self, offset: i64, created_ms: Option<i64>) {
+        // Consumed offsets need not be numerically consecutive.
+        self.last_offset = self.last_offset.max(offset);
+        self.records += 1;
+        if let Some(ts) = created_ms {
+            self.created_ms.push(ts);
+        }
+    }
+
+    fn next_commit_offset(&self) -> Result<Option<i64>> {
+        if self.last_offset < 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.last_offset
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Kafka offset overflow"))?,
+        ))
+    }
+}
+
+fn record_exceeds_budget(bytes: usize, budget: usize) -> bool {
+    bytes > budget
+}
+
+/// A synchronous local ownership filter. Broker generation fencing still
+/// decides whether a commit racing with a group change is accepted.
+fn release_unowned_batches(
+    batches: &mut HashMap<i32, PartitionBatch>,
+    owned: &HashSet<i32>,
+    revoked: &HashSet<i32>,
+) -> Vec<(i32, PartitionBatch)> {
+    let drop: Vec<i32> = batches
+        .keys()
+        .copied()
+        .filter(|p| revoked.contains(p) || !owned.contains(p))
+        .collect();
+    drop.into_iter()
+        .filter_map(|partition| batches.remove(&partition).map(|batch| (partition, batch)))
+        .collect()
+}
+
+struct RecordEvidence {
+    payload: Vec<u8>,
+    tenant_id: Option<String>,
+    generation: Option<String>,
+}
+
+impl RecordEvidence {
+    fn from_envelope(envelope: &Envelope, payload: &[u8]) -> Self {
+        Self {
+            payload: payload.to_vec(),
+            tenant_id: envelope.metric.tenant_id.clone(),
+            generation: envelope.source.as_ref().and_then(|s| s.generation.clone()),
         }
     }
 }
@@ -127,6 +192,7 @@ pub struct ConsumerLoop {
     batches: HashMap<i32, PartitionBatch>,
     detectors: DetectorRegistry,
     buffered: usize,
+    buffered_bytes: usize,
 }
 
 impl ConsumerLoop {
@@ -136,7 +202,9 @@ impl ConsumerLoop {
         alerts: Arc<AlertProducer>,
         dlq: Arc<DlqProducer>,
     ) -> Result<Self> {
-        let consumer: PipelineConsumer = ClientConfig::new()
+        let mut client_config = ClientConfig::new();
+        config.kafka_security.apply(&mut client_config);
+        let consumer: PipelineConsumer = client_config
             .set("bootstrap.servers", &config.kafka_brokers)
             .set("group.id", &config.kafka_consumer_group)
             .set("enable.auto.commit", "false")
@@ -166,6 +234,7 @@ impl ConsumerLoop {
             config,
             batches: HashMap::new(),
             buffered: 0,
+            buffered_bytes: 0,
         })
     }
 
@@ -190,6 +259,17 @@ impl ConsumerLoop {
         );
 
         loop {
+            // A paused consumer can still yield prefetched records. If the
+            // uncommitted batch reaches its byte/record budget during a
+            // downstream outage, exit and let the supervisor restart from
+            // Kafka's committed frontier. Continuing to poll and retain
+            // records would grow memory without bound.
+            if flush_blocked
+                && (self.buffered_bytes >= self.config.batch_max_bytes
+                    || self.buffered >= self.config.batch_size)
+            {
+                return Err(anyhow::anyhow!("uncommitted batch reached memory budget"));
+            }
             // Do not bias the periodic flush over recv. During an outage the
             // flush branch can be ready repeatedly; fairness is required so
             // the stream consumer gets a chance to poll and heartbeat.
@@ -234,7 +314,7 @@ impl ConsumerLoop {
                         Some(Ok(m)) => {
                             let owned = m.detach();
                             self.handle(&owned).await?;
-                            if !flush_blocked && self.buffered >= self.config.batch_size {
+                            if !flush_blocked && (self.buffered >= self.config.batch_size || self.buffered_bytes >= self.config.batch_max_bytes) {
                                 match self.flush_all().await {
                                     Ok(()) => {
                                         if flush_blocked {
@@ -296,12 +376,37 @@ impl ConsumerLoop {
                 self.dlq
                     .send(&[], DlqReason::EmptyPayload, partition, offset)
                     .await?;
-                self.account(partition, offset, created_ms, None, None);
+                self.account(partition, offset, created_ms, None, None, None);
                 return Ok(());
             }
         };
 
-        let raw: RawMetric = match serde_json::from_slice(payload) {
+        if self.config.event_ledger_v2
+            && record_exceeds_budget(payload.len(), self.config.batch_max_bytes)
+        {
+            // Do not clone an unbounded single record into the attempt and
+            // original-byte buffers. If the DLQ rejects its size, leave the
+            // source offset uncommitted for operator intervention.
+            self.dlq
+                .send(payload, DlqReason::OversizedPayload, partition, offset)
+                .await?;
+            self.account(partition, offset, created_ms, None, None, None);
+            return Ok(());
+        }
+
+        let envelope = match Envelope::decode_record(
+            payload,
+            SourceRecord {
+                topic: msg.topic().to_string(),
+                generation: None,
+                partition,
+                offset,
+            },
+            msg.headers()
+                .into_iter()
+                .flat_map(|h| h.iter())
+                .map(|h| (h.key, h.value)),
+        ) {
             Ok(m) => m,
             Err(e) => {
                 self.dlq
@@ -312,21 +417,63 @@ impl ConsumerLoop {
                         offset,
                     )
                     .await?;
-                self.account(partition, offset, created_ms, None, None);
+                self.account(partition, offset, created_ms, None, None, None);
                 return Ok(());
             }
         };
+
+        if self.config.event_ledger_v2 {
+            // Deployment mismatch is transient configuration failure, not a
+            // permanently bad record. Stop without DLQ or offset accounting.
+            envelope
+                .require_expected_generation(self.config.expected_topic_generation.as_deref())
+                .map_err(anyhow::Error::msg)?;
+        }
 
         crate::metrics::MESSAGES_CONSUMED
             .with_label_values(&[&partition.to_string()])
             .inc();
 
+        let attempt = if self.config.event_ledger_v2 {
+            match AttemptRow::from_envelope(&envelope, payload) {
+                Ok(row) => Some(row),
+                Err(error) => {
+                    self.dlq
+                        .send_with_context(
+                            payload,
+                            DlqReason::Deserialize(error),
+                            partition,
+                            offset,
+                            envelope.metric.tenant_id.as_deref(),
+                            envelope
+                                .source
+                                .as_ref()
+                                .and_then(|s| s.generation.as_deref()),
+                        )
+                        .await?;
+                    self.account(partition, offset, created_ms, None, None, None);
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        let evidence = RecordEvidence::from_envelope(&envelope, payload);
+        let raw = envelope.metric;
+
         // Guard against non-finite values
         if !raw.value.is_finite() {
             self.dlq
-                .send(payload, DlqReason::ValueNotFinite, partition, offset)
+                .send_with_context(
+                    payload,
+                    DlqReason::ValueNotFinite,
+                    partition,
+                    offset,
+                    evidence.tenant_id.as_deref(),
+                    evidence.generation.as_deref(),
+                )
                 .await?;
-            self.account(partition, offset, created_ms, None, None);
+            self.account(partition, offset, created_ms, None, None, None);
             return Ok(());
         }
 
@@ -378,7 +525,12 @@ impl ConsumerLoop {
         }
 
         let row = MetricRow::from_processed(&processed, partition, offset);
-        self.account(partition, offset, created_ms, Some(row), alert_row);
+        self.account(partition, offset, created_ms, Some(row), alert_row, attempt);
+        if let Some(batch) = self.batches.get_mut(&partition) {
+            batch.original_bytes += evidence.payload.len();
+            batch.originals.insert(offset, evidence);
+            self.buffered_bytes += payload.len();
+        }
 
         crate::metrics::PROCESSING_LATENCY.observe(start.elapsed().as_secs_f64());
         debug!(
@@ -401,22 +553,22 @@ impl ConsumerLoop {
         created_ms: Option<i64>,
         row: Option<MetricRow>,
         alert_row: Option<AlertRow>,
+        attempt: Option<AttemptRow>,
     ) {
         let b = self
             .batches
             .entry(partition)
             .or_insert_with(PartitionBatch::new);
-        b.last_offset = offset;
-        b.records += 1;
-        if let Some(ts) = created_ms {
-            b.created_ms.push(ts);
-        }
+        b.account_record(offset, created_ms);
         self.buffered += 1;
         if let Some(r) = row {
             b.rows.push(r);
         }
         if let Some(a) = alert_row {
             b.alert_rows.push(a);
+        }
+        if let Some(a) = attempt {
+            b.attempts.push(a);
         }
     }
 
@@ -433,6 +585,19 @@ impl ConsumerLoop {
             .values()
             .flat_map(|b| b.rows.iter().cloned())
             .collect();
+
+        let attempts: Vec<AttemptRow> = self
+            .batches
+            .values()
+            .flat_map(|b| b.attempts.iter().cloned())
+            .collect();
+
+        // The ledger is a separate durable barrier. A lost response may
+        // append physical retries; read-time canonicalization removes their
+        // logical effect. No source offset is committed on an error.
+        if !attempts.is_empty() {
+            self.writer.write_attempts(&attempts).await?;
+        }
 
         let alert_rows: Vec<AlertRow> = self
             .batches
@@ -472,59 +637,101 @@ impl ConsumerLoop {
             error!("failpoint after_write_before_commit triggered; aborting before offset commit");
             std::process::abort();
         }
+        if std::env::var("PROCESSOR_FAILPOINT").as_deref()
+            == Ok("barrier_after_write_before_commit")
+        {
+            let dir = std::env::var("PROCESSOR_BARRIER_DIR").map_err(|_| {
+                anyhow::anyhow!("PROCESSOR_BARRIER_DIR required for barrier failpoint")
+            })?;
+            let marker = std::path::Path::new(&dir).join("durable");
+            let release = std::path::Path::new(&dir).join("release");
+            std::fs::write(&marker, b"ledger write returned successfully")?;
+            // Keep polling the group while the test controls the commit
+            // boundary. Unexpected records fail closed and remain uncommitted.
+            let mut barrier_messages = self.consumer.stream();
+            let wait_release = async {
+                while !release.exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::pin!(wait_release);
+            loop {
+                tokio::select! {
+                    _ = &mut wait_release => break,
+                    result = barrier_messages.next() => {
+                        match result {
+                            Some(Ok(_)) => return Err(anyhow::anyhow!("unexpected record at commit barrier")),
+                            Some(Err(e)) => warn!(error = %e, "consumer poll at commit barrier"),
+                            None => return Err(anyhow::anyhow!("consumer stream ended at commit barrier")),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rebalance callbacks may run while the ClickHouse futures await.
+        // Discard revoked batches and rebuild the commit frontier from only
+        // partitions currently assigned to this consumer. This check does
+        // not fence a revoke racing with the following broker commit.
+        self.release_unowned()?;
 
         let mut tpl = TopicPartitionList::new();
         for (partition, b) in self.batches.iter() {
-            if b.last_offset >= 0 {
+            if let Some(next_offset) = b.next_commit_offset()? {
                 tpl.add_partition_offset(
                     &self.config.kafka_topic_raw,
                     *partition,
-                    Offset::Offset(b.last_offset + 1), // next offset to read
+                    Offset::Offset(next_offset),
                 )?;
             }
         }
 
         // Sync commit: we want to know it landed.
-        self.consumer.commit(&tpl, CommitMode::Sync)?;
+        if !tpl.elements().is_empty() {
+            self.consumer.commit(&tpl, CommitMode::Sync)?;
+        }
 
-        crate::metrics::ROWS_COMMITTED.inc_by(rows.len() as f64);
+        let committed_rows: usize = self.batches.values().map(|b| b.rows.len()).sum();
+        crate::metrics::ROWS_COMMITTED.inc_by(committed_rows as f64);
         self.observe_freshness();
         self.batches.clear();
         self.buffered = 0;
+        self.buffered_bytes = 0;
         Ok(())
     }
 
-    /// Drop buffered records for partitions this member no longer owns, so
-    /// their offsets are never committed by us. See `RebalanceTracker`.
+    /// Drop buffered records for partitions already known to be revoked.
+    /// An ownership change during the subsequent commit remains a separate
+    /// broker-generation/fault-injection acceptance gate. See `RebalanceTracker`.
     ///
     /// Two sources: partitions the rebalance callback reported as revoked,
     /// and — as a belt-and-braces check right before a write — anything not
     /// in the consumer's current assignment.
     fn release_unowned(&mut self) -> Result<()> {
-        let mut drop: HashSet<i32> = self.consumer.context().take_revoked().into_iter().collect();
-
-        if !self.batches.is_empty() {
-            let owned: HashSet<i32> = self
-                .consumer
+        // Fetch the fallible assignment before draining callback evidence.
+        // Otherwise an assignment error erases a revoke and a later retry
+        // could mistake an old batch for a newly assigned partition's work.
+        let owned: HashSet<i32> = if self.batches.is_empty() {
+            HashSet::new()
+        } else {
+            self.consumer
                 .assignment()?
                 .elements()
                 .iter()
                 .filter(|e| e.topic() == self.config.kafka_topic_raw)
                 .map(|e| e.partition())
-                .collect();
-            drop.extend(self.batches.keys().filter(|p| !owned.contains(p)));
-        }
-
-        for partition in drop {
-            if let Some(batch) = self.batches.remove(&partition) {
-                self.buffered = self.buffered.saturating_sub(batch.records);
-                crate::metrics::REVOKED_RECORDS_DROPPED.inc_by(batch.records as f64);
-                warn!(
-                    partition,
-                    records = batch.records,
-                    "released uncommitted batch for a partition we no longer own; new owner replays it"
-                );
-            }
+                .collect()
+        };
+        let revoked: HashSet<i32> = self.consumer.context().take_revoked().into_iter().collect();
+        for (partition, batch) in release_unowned_batches(&mut self.batches, &owned, &revoked) {
+            self.buffered = self.buffered.saturating_sub(batch.records);
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(batch.original_bytes);
+            crate::metrics::REVOKED_RECORDS_DROPPED.inc_by(batch.records as f64);
+            warn!(
+                partition,
+                records = batch.records,
+                "released uncommitted batch for a partition we no longer own; new owner replays it"
+            );
         }
         Ok(())
     }
@@ -565,13 +772,19 @@ impl ConsumerLoop {
                 Ok(()) => {}
                 Err(error) if is_permanent_clickhouse_error(&error) && records.len() == 1 => {
                     let (partition, row) = &records[0];
-                    let payload = serde_json::to_vec(row)?;
+                    let evidence = self
+                        .batches
+                        .get(partition)
+                        .and_then(|b| b.originals.get(&(row.kafka_offset as i64)))
+                        .ok_or_else(|| anyhow::anyhow!("missing original metric evidence"))?;
                     self.dlq
-                        .send(
-                            &payload,
+                        .send_with_context(
+                            &evidence.payload,
                             DlqReason::ClickHousePermanent(error.to_string()),
                             *partition,
                             row.kafka_offset as i64,
+                            evidence.tenant_id.as_deref(),
+                            evidence.generation.as_deref(),
                         )
                         .await?;
                 }
@@ -612,13 +825,19 @@ impl ConsumerLoop {
                 Ok(()) => {}
                 Err(error) if is_permanent_clickhouse_error(&error) && records.len() == 1 => {
                     let (partition, row) = &records[0];
-                    let payload = serde_json::to_vec(row)?;
+                    let evidence = self
+                        .batches
+                        .get(partition)
+                        .and_then(|b| b.originals.get(&(row.kafka_offset as i64)))
+                        .ok_or_else(|| anyhow::anyhow!("missing original alert evidence"))?;
                     self.dlq
-                        .send(
-                            &payload,
+                        .send_with_context(
+                            &evidence.payload,
                             DlqReason::ClickHousePermanent(error.to_string()),
                             *partition,
                             row.kafka_offset as i64,
+                            evidence.tenant_id.as_deref(),
+                            evidence.generation.as_deref(),
                         )
                         .await?;
                 }
@@ -632,5 +851,87 @@ impl ConsumerLoop {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_consumed_offsets_advance_only_to_accounted_frontier() {
+        let mut batch = PartitionBatch::new();
+        assert_eq!(batch.next_commit_offset().unwrap(), None);
+        batch.account_record(3, Some(10));
+        batch.account_record(9, None); // Kafka compaction can leave numeric gaps.
+        assert_eq!(batch.records, 2);
+        assert_eq!(batch.created_ms, vec![10]);
+        assert_eq!(batch.next_commit_offset().unwrap(), Some(10));
+        batch.account_record(i64::MAX, None);
+        assert!(batch.next_commit_offset().is_err());
+    }
+
+    #[test]
+    fn oversized_record_check_has_exact_boundary() {
+        assert!(!record_exceeds_budget(0, 8));
+        assert!(!record_exceeds_budget(8, 8));
+        assert!(record_exceeds_budget(9, 8));
+        assert!(record_exceeds_budget(usize::MAX, 8));
+    }
+
+    #[test]
+    fn rejection_evidence_keeps_original_bytes_and_broker_generation() {
+        let payload = br#"{"name":"cpu","value":1,"timestamp":1,"host":"h","tenant_id":"t","source":{"offset":999}}"#;
+        let envelope = Envelope::decode(
+            payload,
+            SourceRecord {
+                topic: "metrics.raw".into(),
+                generation: Some("g1".into()),
+                partition: 2,
+                offset: 7,
+            },
+        )
+        .unwrap();
+        let evidence = RecordEvidence::from_envelope(&envelope, payload);
+        assert_eq!(evidence.payload, payload);
+        assert_eq!(evidence.tenant_id.as_deref(), Some("t"));
+        assert_eq!(evidence.generation.as_deref(), Some("g1"));
+    }
+
+    #[test]
+    fn revocation_releases_uncommitted_work_at_each_local_barrier() {
+        // The same filter runs before writes and again before commit. A
+        // callback recorded during the write removes only that partition.
+        for revoke_after_write in [false, true] {
+            let mut batches = HashMap::new();
+            let mut a = PartitionBatch::new();
+            a.account_record(3, None);
+            let mut b = PartitionBatch::new();
+            b.account_record(9, None);
+            batches.insert(0, a);
+            batches.insert(1, b);
+            let owned = HashSet::from([0, 1]);
+            let revoked = HashSet::from([1]);
+            if revoke_after_write {
+                assert!(release_unowned_batches(&mut batches, &owned, &HashSet::new()).is_empty());
+            }
+            let dropped = release_unowned_batches(&mut batches, &owned, &revoked);
+            assert_eq!(dropped.len(), 1);
+            assert_eq!(dropped[0].0, 1);
+            assert_eq!(dropped[0].1.next_commit_offset().unwrap(), Some(10));
+            assert_eq!(
+                batches.get(&0).unwrap().next_commit_offset().unwrap(),
+                Some(4)
+            );
+            assert!(!batches.contains_key(&1));
+        }
+        // A partition lost without a callback is also excluded by the
+        // assignment snapshot. A revoke during commit cannot be modeled by
+        // this local function and remains a broker-backed gate.
+        let mut batches = HashMap::from([(1, PartitionBatch::new())]);
+        assert_eq!(
+            release_unowned_batches(&mut batches, &HashSet::new(), &HashSet::new()).len(),
+            1
+        );
     }
 }

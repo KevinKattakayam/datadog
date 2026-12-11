@@ -1,4 +1,18 @@
 {{- $v := .Values.processor }}
+{{- if eq (toString $v.config.eventLedgerV2) "true" }}
+{{- if ne (toString .Values.kafka.security.trustedWriterAclVerified) "true" }}
+{{- fail "V2 ledger requires an explicit verified raw-topic writer ACL assertion" }}
+{{- end }}
+{{- if or (ne .Values.kafka.security.protocol "SASL_SSL") (ne .Values.kafka.security.mechanism "PLAIN") (not .Values.kafka.security.caSecret) (not .Values.kafka.security.ingestorUsername) (not .Values.kafka.security.processorUsername) (not .Values.kafka.security.ingestorPasswordSecret) (not .Values.kafka.security.processorPasswordSecret) (eq .Values.kafka.security.ingestorUsername .Values.kafka.security.processorUsername) (eq .Values.kafka.security.ingestorPasswordSecret .Values.kafka.security.processorPasswordSecret) }}
+{{- fail "V2 ledger requires SASL_SSL, CA, and distinct Secret-backed ingestor/processor principals; broker ACLs must be verified separately" }}
+{{- end }}
+{{- if not (regexMatch "^kafka-id:[0-9a-f]{32}$" $v.config.expectedTopicGeneration) }}
+{{- fail "V2 ledger requires processor.config.expectedTopicGeneration=kafka-id:<broker UUID>" }}
+{{- end }}
+{{- if and (ne .Values.kafka.rawTopicGeneration "broker-id") (ne .Values.kafka.rawTopicGeneration $v.config.expectedTopicGeneration) }}
+{{- fail "V2 ledger requires kafka.rawTopicGeneration=broker-id or the expected broker UUID" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -69,6 +83,22 @@ spec:
           env:
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ $v.config.kafkaBootstrapServers | quote }}
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: {{ .Values.kafka.security.protocol | quote }}
+            - name: PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED
+              value: {{ .Values.kafka.security.trustedWriterAclVerified | quote }}
+            {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+            - name: KAFKA_SASL_MECHANISM
+              value: {{ .Values.kafka.security.mechanism | quote }}
+            - name: KAFKA_SASL_USERNAME
+              value: {{ .Values.kafka.security.processorUsername | quote }}
+            - name: KAFKA_SASL_PASSWORD_FILE
+              value: /var/run/kafka-auth/password
+            {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+            - name: KAFKA_TLS_CA_FILE
+              value: /var/run/kafka-ca/ca.crt
+            {{- end }}
+            {{- end }}
             - name: KAFKA_TOPIC_RAW
               value: {{ $v.config.kafkaTopicRaw | quote }}
             - name: KAFKA_TOPIC_ALERTS
@@ -93,6 +123,14 @@ spec:
               value: {{ $v.service.metricsPort | quote }}
             - name: PROCESSOR_BATCH_SIZE
               value: {{ $v.config.batchSize | quote }}
+            - name: PROCESSOR_BATCH_MAX_BYTES
+              value: {{ $v.config.batchMaxBytes | quote }}
+            - name: PROCESSOR_EVENT_LEDGER_V2
+              value: {{ $v.config.eventLedgerV2 | quote }}
+            {{- if $v.config.expectedTopicGeneration }}
+            - name: PROCESSOR_EXPECTED_TOPIC_GENERATION
+              value: {{ $v.config.expectedTopicGeneration | quote }}
+            {{- end }}
             - name: PROCESSOR_FLUSH_INTERVAL_MS
               value: {{ $v.config.flushIntervalMs | quote }}
             - name: PROCESSOR_EWMA_ALPHA
@@ -109,6 +147,30 @@ spec:
               value: {{ $v.config.clickhouseTimeoutMs | quote }}
           resources:
             {{- toYaml $v.resources | nindent 12 }}
+          {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+          volumeMounts:
+            - name: kafka-auth
+              mountPath: /var/run/kafka-auth
+              readOnly: true
+            {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+            - name: kafka-ca
+              mountPath: /var/run/kafka-ca
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
+      volumes:
+        - name: kafka-auth
+          secret:
+            secretName: {{ .Values.kafka.security.processorPasswordSecret | quote }}
+            defaultMode: 0440
+        {{- if eq .Values.kafka.security.protocol "SASL_SSL" }}
+        - name: kafka-ca
+          secret:
+            secretName: {{ .Values.kafka.security.caSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+      {{- end }}
       {{- with $v.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -1,4 +1,6 @@
 # Go
+__pycache__/
+*.pyc
 ingestor/ingestor
 ingestor/server
 *.exe

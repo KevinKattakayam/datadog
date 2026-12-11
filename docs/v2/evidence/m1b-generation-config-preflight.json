@@ -1,0 +1,143 @@
+{
+  "profile": "go",
+  "incremental_peak_estimate_gib": 2,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 994955264,
+    "MemAvailable": 4218761216,
+    "Buffers": 105357312,
+    "Cached": 3581739008,
+    "SwapCached": 47431680,
+    "Active": 2714005504,
+    "Inactive": 3053723648,
+    "Active(anon)": 1983565824,
+    "Inactive(anon)": 626503680,
+    "Active(file)": 730439680,
+    "Inactive(file)": 2427219968,
+    "Unevictable": 319070208,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1490284544,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 3534848,
+    "Writeback": 0,
+    "AnonPages": 2374455296,
+    "Mapped": 825692160,
+    "Shmem": 529436672,
+    "KReclaimable": 383062016,
+    "Slab": 680148992,
+    "SReclaimable": 383062016,
+    "SUnreclaim": 297086976,
+    "KernelStack": 19443712,
+    "PageTables": 56250368,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 20298174464,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 57860096,
+    "VmallocChunk": 0,
+    "Percpu": 9043968,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 425721856,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 281976832,
+    "DirectMap2M": 5786042368,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 4218761216,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "1857863680",
+      "memory.swap.max": "max",
+      "memory.swap.current": "46026752",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "1919676416",
+      "memory.swap.max": "max",
+      "memory.swap.current": "52379648",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "4965167104",
+      "memory.swap.max": "max",
+      "memory.swap.current": "138825728",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "5687111680",
+      "memory.swap.max": "max",
+      "memory.swap.current": "571916288",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "5689192448",
+      "memory.swap.max": "max",
+      "memory.swap.current": "574177280",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "5725798400",
+      "memory.swap.max": "max",
+      "memory.swap.current": "574504960",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    0.7451171875,
+    0.55224609375,
+    0.52001953125
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54565437440,
+    "/tmp": 31259652096
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "      3 python3         13952 50.0",
+    "      1 codex           12800  0.0",
+    "      4 ps               4224  0.0",
+    "      2 bash             3328  0.0"
+  ],
+  "docker": null,
+  "admitted": false,
+  "reasons": [
+    "insufficient memory including 2 GiB reserve"
+  ]
+}

@@ -1,0 +1,193 @@
+name: M1B distributed correctness (candidate branch)
+
+on:
+  push:
+    branches: [validation/m1b-ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1b-distributed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  distributed-correctness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '1'
+      GOMAXPROCS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # baseline 955b703 is required for mixed-version binaries
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Verify hosted runner and task budgets
+        run: |
+          mkdir -p m1b-artifacts m1b-build
+          uname -a > m1b-artifacts/runner.txt
+          cat /proc/meminfo >> m1b-artifacts/runner.txt
+          git rev-parse HEAD > m1b-artifacts/revision.txt
+          cp .github/workflows/m1b-distributed-manual.yml m1b-artifacts/workflow.yml
+          sha256sum scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_generation.sh scripts/m1b_ci_compat.sh > m1b-artifacts/fixture-sha256.txt
+          printf '%s\n' 'Pinned Kafka 7.6.0 task broker: SASL/PLAIN on loopback, KRaft StandardAuthorizer, no anonymous client listener; production Helm: SASL_SSL and verified ACL assertion. Task secrets are removed before artifact upload.' > m1b-artifacts/security-model.txt
+          go version >> m1b-artifacts/runner.txt
+          rustc --version >> m1b-artifacts/runner.txt
+          docker version >> m1b-artifacts/runner.txt
+          df -B1 . /tmp >> m1b-artifacts/runner.txt
+          nproc >> m1b-artifacts/runner.txt
+          command -v cmake pkg-config curl python3 docker
+          pkg-config --modversion openssl
+          git cat-file -e 955b703757c959284e31420b17e734df37bf9753^{commit}
+      - name: Build pinned baseline components before infrastructure
+        run: |
+          python3 scripts/resource_preflight.py rust-full > m1b-artifacts/baseline-rust-preflight.json
+          mkdir -p m1b-build/baseline
+          git archive 955b703757c959284e31420b17e734df37bf9753 ingestor processor | tar -x -C m1b-build/baseline
+          export CARGO_TARGET_DIR="$PWD/m1b-build/target"
+          cd m1b-build/baseline/processor
+          cargo build --locked -j 1
+          cp "$CARGO_TARGET_DIR/debug/processor" ../../baseline-processor
+          cd ../ingestor
+          python3 ../../../scripts/resource_preflight.py go > ../../../m1b-artifacts/baseline-go-preflight.json
+          go build -p 1 -o ../../baseline-ingestor ./cmd/server
+      - name: Build and test current production source
+        run: |
+          python3 scripts/resource_preflight.py rust-focused > m1b-artifacts/current-rust-preflight.json
+          export CARGO_TARGET_DIR="$PWD/m1b-build/target"
+          cd processor
+          cargo test --locked -j 1 -- --test-threads=1 > ../m1b-artifacts/current-rust-tests.txt 2>&1
+          cargo build --locked -j 1
+          cp "$CARGO_TARGET_DIR/debug/processor" ../m1b-build/current-processor
+          cd ..
+          python3 scripts/resource_preflight.py go > m1b-artifacts/go-preflight.json
+          cd ingestor
+          go test -p 1 -count=1 ./internal/producer ./internal/model ./internal/handler ./internal/validator > ../m1b-artifacts/current-go-tests.txt 2>&1
+          go build -p 1 -o ../m1b-build/current-ingestor ./cmd/server
+          go build -p 1 -o ../m1b-build/topicid ./cmd/topicid
+          go build -p 1 -o ../m1b-build/kafkafixture ./cmd/kafkafixture
+          cd ../sdk/go
+          go test -p 1 -count=1 ./... > ../../m1b-artifacts/current-sdk-tests.txt 2>&1
+      - name: Free task-owned compilation artifacts before Docker fixtures
+        run: |
+          du -sh m1b-build/target m1b-build/baseline > m1b-artifacts/build-disk-before-cleanup.txt
+          rm -rf -- m1b-build/target m1b-build/baseline
+          df -B1 . /tmp > m1b-artifacts/disk-before-docker.txt
+          python3 scripts/resource_preflight.py m1b-distributed-rebalance > m1b-artifacts/docker-stage-preflight.json
+          docker pull confluentinc/cp-kafka:7.6.0
+          docker pull clickhouse/clickhouse-server:24.3-alpine
+          df -B1 . /tmp > m1b-artifacts/disk-after-image-pull.txt
+          python3 scripts/resource_preflight.py m1b-distributed-rebalance > m1b-artifacts/fixture-stage-preflight.json
+      - name: Record exact built binaries and scenario commands
+        run: |
+          sha256sum m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture > m1b-artifacts/binary-sha256.txt
+          printf '%s\n' \
+            'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/crash-recovery crash' \
+            'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/db-ack-recovery db-ack' \
+            'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/request-loss drop-request' \
+            'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/response-loss drop-response' \
+            'bash scripts/m1b_ci_stale_commit.sh m1b-build/current-processor m1b-artifacts/stale-commit' \
+            'bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance' \
+            'bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation' \
+            'bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility' \
+            'bash scripts/m1b_ci_writer_auth.sh m1b-build/kafkafixture m1b-artifacts/writer-auth' > m1b-artifacts/commands.txt
+      - name: Crash after durable persistence with current authenticated processor
+        id: crash_recovery
+        continue-on-error: true
+        run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/crash-recovery crash
+      - name: Clean task resources after crash recovery
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/crash-recovery
+      - name: Lost ClickHouse acknowledgement with current authenticated processor
+        id: db_ack_recovery
+        continue-on-error: true
+        run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/db-ack-recovery db-ack
+      - name: Clean task resources after database acknowledgement recovery
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/db-ack-recovery
+      - name: OffsetCommit request never reaches broker
+        id: request_loss
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/request-loss drop-request
+      - name: Clean task resources after request-loss
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/request-loss
+      - name: Broker accepts OffsetCommit but response is withheld
+        id: response_loss
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/response-loss drop-response
+      - name: Clean task resources after response-loss
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/response-loss
+      - name: Stale group generation is rejected by broker
+        id: stale_commit
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_stale_commit.sh m1b-build/current-processor m1b-artifacts/stale-commit
+      - name: Clean task resources after stale-commit
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/stale-commit
+      - name: In-flight durable-write rebalance
+        id: rebalance
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance
+      - name: Clean task resources after rebalance
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/rebalance
+      - name: Topic incarnation and trusted metadata boundary
+        id: generation
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation
+      - name: Clean task resources after generation
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/generation
+      - name: Protected-topic compatibility and unsupported version
+        id: compatibility
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility
+      - name: Clean task resources after compatibility
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/compatibility
+      - name: Verify raw-topic writer and topic-administration ACLs
+        id: writer_auth
+        continue-on-error: true
+        run: timeout 10m bash scripts/m1b_ci_writer_auth.sh m1b-build/kafkafixture m1b-artifacts/writer-auth
+      - name: Clean task resources after writer-auth
+        if: always()
+        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/writer-auth
+      - name: Preserve outcome matrix and fail on any required scenario
+        if: always()
+        env:
+          REQUEST: ${{ steps.request_loss.outcome }}
+          CRASH: ${{ steps.crash_recovery.outcome }}
+          DB_ACK: ${{ steps.db_ack_recovery.outcome }}
+          RESPONSE: ${{ steps.response_loss.outcome }}
+          STALE: ${{ steps.stale_commit.outcome }}
+          REBALANCE: ${{ steps.rebalance.outcome }}
+          GENERATION: ${{ steps.generation.outcome }}
+          COMPATIBILITY: ${{ steps.compatibility.outcome }}
+          WRITER_AUTH: ${{ steps.writer_auth.outcome }}
+        run: |
+          printf 'crash=%s\ndb-ack=%s\nrequest-loss=%s\nresponse-loss=%s\nstale-commit=%s\nrebalance=%s\ngeneration=%s\ncompatibility=%s\nwriter-auth=%s\n' "$CRASH" "$DB_ACK" "$REQUEST" "$RESPONSE" "$STALE" "$REBALANCE" "$GENERATION" "$COMPATIBILITY" "$WRITER_AUTH" | tee m1b-artifacts/outcomes.txt
+          test "$CRASH" = success && test "$DB_ACK" = success && test "$REQUEST" = success && test "$RESPONSE" = success && test "$STALE" = success && test "$REBALANCE" = success && test "$GENERATION" = success && test "$COMPATIBILITY" = success && test "$WRITER_AUTH" = success
+      - name: Final task-owned cleanup
+        if: always()
+        run: |
+          for dir in m1b-artifacts/{crash-recovery,db-ack-recovery,request-loss,response-loss,stale-commit,rebalance,generation,compatibility,writer-auth}; do
+            bash scripts/m1b_ci_cleanup.sh "$dir"
+          done
+          rm -rf -- m1b-build
+      - name: Upload raw commands, offsets, identities, logs and resource evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1b-distributed-${{ github.run_id }}
+          path: m1b-artifacts/
+          retention-days: 7

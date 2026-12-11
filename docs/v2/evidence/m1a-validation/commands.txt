@@ -1,0 +1,48 @@
+UTC 2026-12-11T12:08:59.348530+00:00
+$ python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a-validation/preflight-go.json
+exit=2
+MemTotal=7953350656 MemAvailable=3914534912 swap_used=150208512 effective_headroom=3914534912
+load=[1.095703125, 1.12060546875, 1.0283203125] affinity_cpus=8
+disk_free_bytes={'<repo-root>': 54569664512, '/tmp': 33848512512}
+reasons=['cgroup memory limits/headroom unavailable at /sys/fs/cgroup', 'insufficient memory including 2 GiB reserve']
+/proc/pressure/memory and /sys/fs/cgroup/memory.pressure: some/full avg10/60/300=0.00
+cgroup v2: /proc/self/cgroup starts 0::; /proc/self/mountinfo has cgroup2 mount
+Leaf cgroups: memory.max=max; cpu.max absent on two leaves and max 100000 at next ancestor. Mounted /sys/fs/cgroup root has no memory.max/memory.current/cpu.max.
+/proc/self/limits: Max address space, data, RSS unlimited; does not establish cgroup root limit. CPU affinity 0-7.
+go version go1.22.5 linux/amd64; ingestor/go.mod requires 1.25.0; SDK requires 1.22
+cargo 1.95.0; rustc 1.95.0
+Docker CLI installed, daemon denied: permission denied at /var/run/docker.sock; Helm command absent
+Caches: processor/target 1.1G; Go build cache 3.5M; Go module cache 1.3G; Cargo registry 151M; ingestor/sdk vendor absent
+No executable tests attempted after failed admission.
+$ python3 -m py_compile scripts/resource_preflight.py (task-owned __pycache__ removed after check)
+exit=0
+
+
+$ git diff --check
+exit=0
+
+
+$ git status --short
+exit=0
+ M .env.example
+ M helm/observability-pipeline/templates/ingestor.yaml
+ M helm/observability-pipeline/values.yaml
+ M ingestor/internal/model/metric.go
+ M ingestor/internal/producer/kafka.go
+ M ingestor/internal/validator/metric.go
+ M processor/src/consumer.rs
+ M processor/src/main.rs
+ M sdk/go/sdk.go
+?? AGENTS.md
+?? contracts/
+?? docs/v2/
+?? ingestor/internal/handler/identity_test.go
+?? ingestor/internal/model/envelope.go
+?? ingestor/internal/model/envelope_test.go
+?? ingestor/internal/producer/envelope_test.go
+?? processor/src/envelope.rs
+?? scripts/
+?? sdk/go/identity_test.go
+
+
+Historical benchmark SHA256 inventory: 25 files, PASS

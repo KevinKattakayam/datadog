@@ -38,8 +38,8 @@ docker exec "$ch" sh -c '
     [ -r "$proc/comm" ] && [ -r "$proc/status" ] || continue
     comm=$(cat "$proc/comm")
     case "$comm" in clickhouse-serv*) ;; *) continue ;; esac
-    uid=$(awk '\''$1 == "Uid:" {print $2}'\'' "$proc/status")
-    gid=$(awk '\''$1 == "Gid:" {print $2}'\'' "$proc/status")
+    uid=$(awk '\''$1 == "Uid:" {print $3}'\'' "$proc/status")
+    gid=$(awk '\''$1 == "Gid:" {print $3}'\'' "$proc/status")
     printf "server_pid=%s uid=%s gid=%s comm=%s\n" "${proc##*/}" "$uid" "$gid" "$comm"
   done
 ' > "$evidence/clickhouse-access.txt" || { echo 'clickhouse_process_census=FAIL' >> "$out"; exit 1; }

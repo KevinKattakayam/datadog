@@ -15,13 +15,13 @@ topic="$task_id.raw"
 alerts="$task_id.alerts"
 dlq="$task_id.dlq"
 group="$task_id.processor"
-m1b_auth_prepare "$task_dir"
 cleanup() {
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
 trap cleanup EXIT
 python3 scripts/resource_preflight.py m1b-ack-small > "$evidence_dir/preflight.json"
+m1b_auth_prepare "$task_dir"
 docker network create --label "m1b.task=$task_id" "$network" >/dev/null
 
 m1b_auth_start_broker "$kafka" "$network" "$task_dir" 29096 29096

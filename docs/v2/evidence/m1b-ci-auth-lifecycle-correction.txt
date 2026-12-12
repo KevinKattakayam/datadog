@@ -1,0 +1,17 @@
+M1B hosted fixture correction (local candidate; distributed smoke not run locally)
+
+Parent: 480dd3761d221da21cf8931610a1c42d531f23b8
+Cause in hosted run 48939330494: unprivileged runner cannot chown credential files to GID 1000. Client password path and writer-fixture trap ordering were also wrong.
+
+Local commands:
+  python3 scripts/resource_preflight.py static
+    exit 0; admitted; MemAvailable 2,824,478,720 bytes; reserve 2 GiB.
+  python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py
+    8 tests passed; mocked Docker and sudo; no containers started.
+  bash -n scripts/m1b_ci_{kafka_auth,cleanup,infra_smoke,offset_commit,stale_commit,rebalance,generation,compat,writer_auth}.sh
+    exit 0.
+  YAML parse and job dependency check: exit 0.
+  git diff --check: exit 0.
+  SHA-256 comparison against docs/v2/evidence/tracked-inventory.json: all 25 bench/results files match.
+
+Hosted evidence still required: infrastructure-smoke must prove passwordless narrowly scoped chgrp, non-root broker credential readability, Kafka/ClickHouse volume writability, authenticated readiness and full cleanup. Only then may the unchanged build and nine distributed gates run. No hosted execution or M1B acceptance is claimed here.

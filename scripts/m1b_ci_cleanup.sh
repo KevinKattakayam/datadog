@@ -3,12 +3,14 @@ set -euo pipefail
 # Idempotent cleanup restricted to task labels and validated generated names.
 evidence_dir=${2:?usage: m1b_ci_cleanup.sh TASK_ID EVIDENCE_DIR}
 id=${1:?task id required}
-[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth)-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
+[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
 mkdir -p "$evidence_dir"
 failed=0
 for suffix in kafka ch; do
   name="$id-$suffix"
-  exists=$(docker ps -aq --filter "name=^/${name}$" --filter "label=m1b.task=$id")
+  if ! exists=$(docker ps -aq --filter "name=^/${name}$" --filter "label=m1b.task=$id"); then
+    echo "cannot list task containers for $id" >&2; failed=1; continue
+  fi
   if [ -n "$exists" ]; then
     docker inspect "$name" --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} memory={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}}' > "$evidence_dir/$name-final-state.txt" || failed=1
     docker exec "$name" sh -c 'cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; cat /sys/fs/cgroup/memory.swap.current' > "$evidence_dir/$name-final-memory.txt" 2>&1 || true
@@ -30,5 +32,11 @@ if docker network inspect "$network" >/dev/null 2>&1; then
   [ "$labels" = "$id" ] || { echo "refusing unowned network $network" >&2; failed=1; }
   [ "$labels" != "$id" ] || docker network rm "$network" >/dev/null || failed=1
 fi
-if [ -d "/tmp/$id" ]; then rm -rf -- "/tmp/$id" || failed=1; fi
+if [ -e "/tmp/$id" ] || [ -L "/tmp/$id" ]; then
+  if [ -L "/tmp/$id" ] || [ "$(stat -c %u "/tmp/$id")" != "$(id -u)" ]; then
+    echo "refusing unowned task directory /tmp/$id" >&2; failed=1
+  else
+    rm -rf -- "/tmp/$id" || failed=1
+  fi
+fi
 [ "$failed" -eq 0 ] || { echo "cleanup incomplete for $id; see retained evidence" >&2; exit 1; }

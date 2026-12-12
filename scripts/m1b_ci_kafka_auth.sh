@@ -3,8 +3,12 @@
 # loopback Docker network. Production deployment must use SASL_SSL.
 m1b_auth_prepare() {
   local root=$1
+  local task_id=${root##*/} file
+  [[ "$root" == "/tmp/$task_id" && "$task_id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ && -d "$root" && ! -L "$root" ]] || { echo 'invalid task credential root' >&2; return 2; }
+  [[ $(stat -c %u "$root") == "$(id -u)" ]] || { echo 'task root is not owned by the current user' >&2; return 2; }
   umask 077
   mkdir -p "$root/creds"
+  [[ ! -L "$root/creds" && $(stat -c %u "$root/creds") == "$(id -u)" ]] || { echo 'invalid task credential directory' >&2; return 2; }
   chmod 0711 "$root"
   python3 - "$root/creds" <<'PY'
 import pathlib, secrets, sys
@@ -18,9 +22,19 @@ server += ''.join(' user_' + name + '="' + password + '"\n' for name, password i
 for name, password in passwords.items():
     (root / (name + '.properties')).write_text('security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="' + name + '" password="' + password + '";\n')
 PY
-  chown -R "$(id -u):1000" "$root/creds"
+  # The pinned broker runs with GID 1000. Keep host-user ownership and grant
+  # only that group read access to this validated task's explicit files.
+  local files=("$root/creds")
+  for file in "$root/creds"/*; do
+    [[ -f "$file" && ! -L "$file" && $(stat -c %u "$file") == "$(id -u)" ]] || { echo 'invalid task credential file' >&2; return 2; }
+    files+=("$file")
+  done
   chmod 0750 "$root/creds"
   chmod 0640 "$root/creds"/*
+  sudo -n chgrp -- 1000 "${files[@]}"
+  for file in "${files[@]}"; do
+    [[ $(stat -c %u:%g "$file") == "$(id -u):1000" ]] || { echo 'credential ownership verification failed' >&2; return 1; }
+  done
 }
 
 m1b_auth_start_broker() {
@@ -50,7 +64,7 @@ m1b_auth_acls() {
 m1b_auth_client() {
   local root=$1 principal=$2
   export KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT KAFKA_SASL_MECHANISM=PLAIN
-  export KAFKA_SASL_USERNAME="$principal" KAFKA_SASL_PASSWORD_FILE="$root/$principal.password"
+  export KAFKA_SASL_USERNAME="$principal" KAFKA_SASL_PASSWORD_FILE="$root/creds/$principal.password"
 }
 
 

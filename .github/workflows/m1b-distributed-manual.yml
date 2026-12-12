@@ -12,7 +12,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  infrastructure-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify isolated authenticated infrastructure and cleanup
+        run: timeout 12m bash scripts/m1b_ci_infra_smoke.sh m1b-smoke-artifacts
+      - name: Retain startup, authorization and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1b-infrastructure-smoke-${{ github.run_id }}
+          path: m1b-smoke-artifacts/
+          retention-days: 7
   distributed-correctness:
+    needs: infrastructure-smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 210
     env:

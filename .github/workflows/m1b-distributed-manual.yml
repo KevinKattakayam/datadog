@@ -111,7 +111,35 @@ jobs:
           grep -q 'libssl.so' m1b-artifacts/processor-runtime-ldd.txt
           grep -q 'libcrypto.so' m1b-artifacts/processor-runtime-ldd.txt
           df -B1 . /tmp > m1b-artifacts/disk-after-image-pull.txt
-          python3 scripts/resource_preflight.py m1b-distributed-rebalance > m1b-artifacts/fixture-stage-preflight.json
+          deadline=$((SECONDS + 180))
+          attempt=0
+          while true; do
+            attempt=$((attempt + 1))
+            evidence="m1b-artifacts/fixture-stage-preflight-${attempt}.json"
+            set +e
+            python3 scripts/resource_preflight.py m1b-distributed-rebalance > "$evidence"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              cp "$evidence" m1b-artifacts/fixture-stage-preflight.json
+              break
+            fi
+            if [ "$rc" -ne 2 ] || ! python3 - "$evidence" <<'PY'
+          import json,sys
+          data=json.load(open(sys.argv[1]))
+          assert data.get('admitted') is False
+          assert data.get('reasons') == ['host CPU load exceeds conservative threshold']
+          PY
+            then
+              echo "resource admission failed for a non-transient or unclassified reason (exit $rc)" >&2
+              exit "$rc"
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "CPU-only admission cooldown expired after 180 seconds; see $evidence" >&2
+              exit 2
+            fi
+            sleep 15
+          done
       - name: Record exact built binaries and scenario commands
         run: |
           sha256sum m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture > m1b-artifacts/binary-sha256.txt

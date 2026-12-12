@@ -100,9 +100,13 @@ jobs:
           docker pull confluentinc/cp-kafka:7.6.0
           docker pull clickhouse/clickhouse-server:24.3-alpine
           docker build --pull=false -t m1b-processor-runtime:${GITHUB_SHA} ./processor
+          set -o pipefail
           docker run --rm --entrypoint /usr/bin/ldd "m1b-processor-runtime:${GITHUB_SHA}" /usr/local/bin/processor \
             | tee m1b-artifacts/processor-runtime-ldd.txt
-          ! grep -q 'not found' m1b-artifacts/processor-runtime-ldd.txt
+          if grep -q 'not found' m1b-artifacts/processor-runtime-ldd.txt; then
+            echo "ERROR: Missing processor runtime libraries"
+            exit 1
+          fi
           grep -q 'libsasl2.so' m1b-artifacts/processor-runtime-ldd.txt
           grep -q 'libssl.so' m1b-artifacts/processor-runtime-ldd.txt
           grep -q 'libcrypto.so' m1b-artifacts/processor-runtime-ldd.txt

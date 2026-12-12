@@ -125,13 +125,13 @@ touch "$barrier/release"
 for i in $(seq 1 300); do
   docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group" --describe > "$evidence_dir/broker-after-rebalance.txt" 2>&1 || true
   if python3 - "$evidence_dir" "$topic" <<'PY'
-import re,sys
+import sys
 sys.path.insert(0,'scripts')
-from m1b_ci_rebalance_oracle import transfer
+from m1b_ci_rebalance_oracle import transfer,released_partition
 d,t=sys.argv[1:]
 revoked=transfer(d,t)
 old=open(d+'/processor-old.txt').read()
-assert all(any('released uncommitted batch' in line and re.search(rf'partition\s*=\s*{part}\b',line) for line in old.splitlines()) for part in revoked)
+assert all(released_partition(old,part) for part in revoked)
 frontiers={int(f[2]):f[3:5] for line in open(d+'/broker-after-rebalance.txt') if len(f:=line.split())>=5 and f[1]==t and f[2] in ('0','1')}
 assert frontiers=={0:['1','1'],1:['1','1']}
 PY

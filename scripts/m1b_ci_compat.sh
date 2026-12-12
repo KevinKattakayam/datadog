@@ -94,15 +94,7 @@ wait_frontier() {
   done
   echo "group $label did not reach $n" >&2; exit 1
 }
-cat > "$evidence_dir/input-old-ingestor.json" <<'JSON'
-{"schema_version":2,"name":"m1b.compat.oldingestor","value":1,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-old"}
-JSON
-cat > "$evidence_dir/input-legacy-client.json" <<'JSON'
-{"name":"m1b.compat.legacyclient","value":2,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged"}
-JSON
-cat > "$evidence_dir/input-v2-client.json" <<'JSON'
-{"schema_version":2,"name":"m1b.compat.v2client","value":3,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-v2"}
-JSON
+python3 scripts/m1b_ci_http_inputs.py "$evidence_dir" compatibility
 # A baseline binary has no SASL client support. It must not be allowed to
 # participate in the protected V2 topic. Preserve its retained wire shape by
 # publishing one exact legacy record through the authenticated fixture writer.
@@ -145,9 +137,7 @@ grep -Eq '29096|9092' "$evidence_dir/processor-baseline.txt"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_offset FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-after-old.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,name,count() AS rows FROM observability.metrics WHERE name LIKE 'm1b.compat.%' GROUP BY tenant_id,name FORMAT JSONEachRow" > "$evidence_dir/legacy-metrics.jsonl"
 # Direct unsupported version must be durably rejected with original bytes.
-invalid='{"schema_version":99,"name":"m1b.compat.invalid","value":4,"timestamp":1797002712,"host":"compat-host"}'
-printf '%s\n' "$invalid" > "$evidence_dir/invalid-source.json"
-printf '%s\n' "$invalid" | "$fixture_bin" "localhost:$kafka_port" "$topic" 'schema_version=99' > "$evidence_dir/invalid-producer-ack.txt"
+"$fixture_bin" "localhost:$kafka_port" "$topic" 'schema_version=99' < "$evidence_dir/invalid-source.json" > "$evidence_dir/invalid-producer-ack.txt"
 grep -q 'acknowledged partition=0 offset=3' "$evidence_dir/invalid-producer-ack.txt"
 start_processor "$processor_bin" current-invalid "$group.current"
 wait_frontier 4 "$group.current" invalid

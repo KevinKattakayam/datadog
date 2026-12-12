@@ -97,9 +97,7 @@ wait_frontier() {
 id1=$("$topicid_bin" "localhost:$kafka_port" "$topic")
 [[ "$id1" =~ ^kafka-id:[0-9a-f]{32}$ ]] || { echo 'invalid broker topic UUID' >&2; exit 1; }
 printf '%s\n' "$id1" > "$evidence_dir/topic-id-first.txt"
-cat > "$evidence_dir/input.json" <<'JSON'
-{"schema_version":2,"name":"m1b.generation","value":3,"unit":"count","tags":{"a":"b"},"timestamp":1797002712,"host":"generation-host","tenant_id":"forged","event_id":"event:topic-reused"}
-JSON
+python3 scripts/m1b_ci_http_inputs.py "$evidence_dir" generation
 start_ingestor broker-id first
 wait_ready
 post first

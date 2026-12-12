@@ -67,7 +67,7 @@ jobs:
           cat /proc/meminfo >> m1b-artifacts/runner.txt
           git rev-parse HEAD > m1b-artifacts/revision.txt
           cp .github/workflows/m1b-distributed-manual.yml m1b-artifacts/workflow.yml
-          sha256sum scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_rebalance.sh scripts/m1b_ci_rebalance_oracle.py scripts/m1b_ci_generation.sh scripts/m1b_ci_offset_evidence.py scripts/m1b_ci_compat.sh scripts/m1b_ci_compat_oracle.py > m1b-artifacts/fixture-sha256.txt
+          sha256sum scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_rebalance.sh scripts/m1b_ci_rebalance_oracle.py scripts/m1b_ci_generation.sh scripts/m1b_ci_http_inputs.py scripts/m1b_ci_offset_evidence.py scripts/m1b_ci_compat.sh scripts/m1b_ci_compat_oracle.py > m1b-artifacts/fixture-sha256.txt
           printf '%s\n' 'Pinned Kafka 7.6.0 task broker: SASL/PLAIN on loopback, KRaft StandardAuthorizer, no anonymous client listener; production Helm: SASL_SSL and verified ACL assertion. Task secrets are removed before artifact upload.' > m1b-artifacts/security-model.txt
           go version >> m1b-artifacts/runner.txt
           rustc --version >> m1b-artifacts/runner.txt

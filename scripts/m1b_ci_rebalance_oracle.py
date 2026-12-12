@@ -7,14 +7,45 @@ from collections import Counter
 from pathlib import Path
 
 
-def callback_partitions(log, event):
-    result = []
+RELEASE_MESSAGE = 'released uncommitted batch for a partition we no longer own; new owner replays it'
+
+
+def consumer_fields(log, message):
+    level = 'WARN' if message == RELEASE_MESSAGE else 'INFO'
     for line in log.splitlines():
-        if f'partitions {event}' in line:
-            match = re.search(r'partitions\s*=\s*\[([^]]*)\]', line)
-            if match:
-                result.append(set(map(int, re.findall(r'\d+', match.group(1)))))
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(record, dict) and record.get('target') == 'processor::consumer'
+                and record.get('level') == level
+                and isinstance(record.get('fields'), dict)
+                and record['fields'].get('message') == message):
+            yield record['fields']
+
+
+def callback_partitions(log, event):
+    if event not in ('assigned', 'revoked'):
+        raise ValueError(event)
+    result = []
+    for fields in consumer_fields(log, f'partitions {event}'):
+        raw = fields.get('partitions')
+        if not isinstance(raw, str):
+            continue
+        try:
+            parts = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(parts, list) and all(type(p) is int and p >= 0 for p in parts)
+                and len(parts) == len(set(parts))):
+            result.append(set(parts))
     return result
+
+
+def released_partition(log, partition):
+    return any(type(fields.get('partition')) is int and fields['partition'] == partition
+               and type(fields.get('records')) is int and fields['records'] > 0
+               for fields in consumer_fields(log, RELEASE_MESSAGE))
 
 
 def transfer(directory, topic):
@@ -44,7 +75,7 @@ def main(directory, topic):
     revoked = transfer(d, topic)
     old = (d/'processor-old.txt').read_text()
     for part in revoked:
-        assert any('released uncommitted batch' in line and re.search(rf'partition\s*=\s*{part}\b', line) for line in old.splitlines()), part
+        assert released_partition(old, part), part
     payloads = {int(x['partition']): x['payload'] for x in rows(d/'acknowledged-sources.jsonl')}
     assert set(payloads) == {0, 1}
     before = rows(d/'attempts-before-revoke.jsonl')

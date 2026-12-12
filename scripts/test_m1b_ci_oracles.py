@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from m1b_ci_offset_evidence import check as check_offset
 from m1b_ci_rebalance_oracle import transfer
-from m1b_ci_compat_oracle import check_dlq
+from m1b_ci_compat_oracle import check_dlq, compat_input_path
 
 
 class OracleTests(unittest.TestCase):
@@ -49,15 +49,18 @@ class OracleTests(unittest.TestCase):
         with self.assertRaises(AssertionError): transfer(self.d, 't')
 
     def test_compat_fixture_filenames_and_exact_dlq_bytes(self):
-        # Static contract: the writer and oracle must agree on the two exact filenames.
+        # Resolve the actual files the oracle reads, including both client names.
         fixture = (pathlib.Path(__file__).parent/'m1b_ci_compat.sh').read_text()
-        oracle = (pathlib.Path(__file__).parent/'m1b_ci_compat_oracle.py').read_text()
-        for name in ('input-legacy-client.json','input-v2-client.json'):
+        for label in ('legacy-client', 'v2-client'):
+            name = f'input-{label}.json'
             self.assertIn(name, fixture)
-            self.assertIn(name.replace('input-', ''), oracle)
+            self.write(name, json.dumps({'name': label}))
+            self.assertEqual(json.loads(compat_input_path(self.d, label).read_text())['name'], label)
+        self.write('retained-legacy-source.json', '{"name":"old"}')
+        self.assertEqual(json.loads(compat_input_path(self.d, 'oldingestor').read_text())['name'], 'old')
+        with self.assertRaises(ValueError): compat_input_path(self.d, 'legacyclient')
         self.assertNotIn('/task/creds/processor.properties --group "$group.dlq"', fixture)
         self.assertIn('m1b_auth_client "$task_dir" admin', fixture)
-        self.assertIn('base64.b64decode', oracle)
         original = b'{"schema_version":99}\n'
         self.write('invalid-source.json', original.decode())
         self.write('dlq-end-offsets.txt', 'x.dlq:0:1\n')

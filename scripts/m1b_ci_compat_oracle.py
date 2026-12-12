@@ -11,6 +11,14 @@ def rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
+def compat_input_path(directory, label):
+    if label == 'oldingestor':
+        return Path(directory)/'retained-legacy-source.json'
+    if label not in ('legacy-client', 'v2-client'):
+        raise ValueError(f'unknown compatibility input: {label}')
+    return Path(directory)/f'input-{label}.json'
+
+
 def check_dlq(d, topic):
     d = Path(d)
     assert (d/'dlq-end-offsets.txt').read_text().strip()==f'{topic.removesuffix(".raw")}.dlq:0:1'
@@ -41,7 +49,7 @@ def main(directory, topic, generation):
     by_offset = {int(r['source_offset']):r for r in before}
     for offset,label in enumerate(('oldingestor','legacy-client','v2-client')):
         row=by_offset[offset]
-        payload=json.loads((d/('retained-legacy-source.json' if offset==0 else f'input-{label}.json')).read_text())
+        payload=json.loads(compat_input_path(d,label).read_text())
         stored=json.loads(row['payload_json'])
         assert row['tenant_id']=='tenant-a' and stored['tenant_id']=='tenant-a'
         assert (stored['name'],stored['value'],stored['timestamp'],stored['host']) == (payload['name'],payload['value'],payload['timestamp'],payload['host'])

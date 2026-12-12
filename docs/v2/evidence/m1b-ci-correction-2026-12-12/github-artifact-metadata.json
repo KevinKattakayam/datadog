@@ -1,0 +1,45 @@
+{
+  "total_count": 2,
+  "artifacts": [
+    {
+      "id": 16611538746,
+      "node_id": "MDg6QXJ0aWZhY3QxNjYxMTUzODc0Ng==",
+      "name": "m1b-distributed-48961253179",
+      "size_in_bytes": 198327,
+      "url": "https://api.github.com/repos/KevinKattakayam/datadog/actions/artifacts/16611538746",
+      "archive_download_url": "https://api.github.com/repos/KevinKattakayam/datadog/actions/artifacts/16611538746/zip",
+      "expired": false,
+      "digest": "sha256:208bb0fe87424890cf5d53f90c78123d32417a33460de5787b3b9b64de1c51be",
+      "created_at": "2026-12-12T10:26:09Z",
+      "updated_at": "2026-12-12T10:26:09Z",
+      "expires_at": "2026-12-19T10:26:08Z",
+      "workflow_run": {
+        "id": 48961253179,
+        "repository_id": 1220326590,
+        "head_repository_id": 1220326590,
+        "head_branch": "validation/m1b-ci",
+        "head_sha": "0d266385ffd6fab69b1045ee4993a3efe189271c"
+      }
+    },
+    {
+      "id": 16610804463,
+      "node_id": "MDg6QXJ0aWZhY3QxNjYxMDgwNDQ2Mw==",
+      "name": "m1b-infrastructure-smoke-48961253179",
+      "size_in_bytes": 11524,
+      "url": "https://api.github.com/repos/KevinKattakayam/datadog/actions/artifacts/16610804463",
+      "archive_download_url": "https://api.github.com/repos/KevinKattakayam/datadog/actions/artifacts/16610804463/zip",
+      "expired": false,
+      "digest": "sha256:e96eaa01335850c2927d676b475f1c2742f9f15af7e224c0d13720274df28322",
+      "created_at": "2026-12-12T10:06:42Z",
+      "updated_at": "2026-12-12T10:06:42Z",
+      "expires_at": "2026-12-19T10:06:41Z",
+      "workflow_run": {
+        "id": 48961253179,
+        "repository_id": 1220326590,
+        "head_repository_id": 1220326590,
+        "head_branch": "validation/m1b-ci",
+        "head_sha": "0d266385ffd6fab69b1045ee4993a3efe189271c"
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exact source and canonical membership for the bounded runtime rollout matrix."""
 import json
+import base64
 import sys
 from pathlib import Path
 from m1b_ci_generation_oracle import semantic_hash
@@ -8,6 +9,21 @@ from m1b_ci_generation_oracle import semantic_hash
 
 def rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+def check_dlq(d, topic):
+    d = Path(d)
+    assert (d/'dlq-end-offsets.txt').read_text().strip()==f'{topic.removesuffix(".raw")}.dlq:0:1'
+    observed=json.loads((d/'dlq-observed.json').read_text())
+    assert set(observed)=={'topic','partition','offset','payload_base64','headers'}
+    assert (observed['partition'],observed['offset'])==(0,0)
+    assert observed['topic']==topic.removesuffix('.raw')+'.dlq'
+    original=(d/'invalid-source.json').read_bytes()
+    assert base64.b64decode(observed['payload_base64'],validate=True)==original, 'DLQ payload bytes differ'
+    headers=observed['headers']
+    assert headers['dlq.reason']=='deserialize_error'
+    assert headers['dlq.detail']=='unsupported schema_version'
+    assert (headers['dlq.source_topic'],headers['dlq.source_partition'],headers['dlq.source_offset'])==(topic,'0','3')
 
 
 def main(directory, topic, generation):
@@ -23,7 +39,7 @@ def main(directory, topic, generation):
     assert {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in after} == {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in before}
     assert {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in final} == {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in before}
     by_offset = {int(r['source_offset']):r for r in before}
-    for offset,label in enumerate(('oldingestor','legacyclient','v2client')):
+    for offset,label in enumerate(('oldingestor','legacy-client','v2-client')):
         row=by_offset[offset]
         payload=json.loads((d/('retained-legacy-source.json' if offset==0 else f'input-{label}.json')).read_text())
         stored=json.loads(row['payload_json'])
@@ -43,7 +59,7 @@ def main(directory, topic, generation):
     new_counts={r['name']:int(r['rows']) for r in rows(d/'legacy-metrics.jsonl')}
     assert set(old_counts)==set(new_counts)=={f'm1b.compat.{name}' for name in ('oldingestor','legacyclient','v2client')}
     assert new_counts==old_counts, 'baseline processor reached protected topic'
-    assert (d/'dlq-original.txt').read_text().strip()==(d/'invalid-source.json').read_text().strip()
+    check_dlq(d, topic)
     print('PASS exact three authorized sources, retained legacy parsing, baseline clients denied on secured broker, unsupported-version DLQ')
 
 

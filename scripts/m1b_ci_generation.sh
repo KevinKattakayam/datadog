@@ -10,6 +10,7 @@ ingestor_bin=${2:?path to prebuilt ingestor binary}
 topicid_bin=${3:?path to prebuilt topic ID oracle}
 fixture_bin=${4:?path to prebuilt Kafka fixture producer}
 evidence_dir=${5:?evidence directory}
+groupoffset_bin=${6:?path to authenticated group offset query}
 mkdir -p "$evidence_dir"
 task_dir=$(mktemp -d /tmp/m1b-generation-ci.XXXXXX)
 task_id=$(basename "$task_dir")
@@ -147,16 +148,24 @@ for i in $(seq 1 100); do
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-stale-generation.txt"
 m1b_stop_runner "$processor_pid"; processor_pid=
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-mismatch.txt" 2>&1
-python3 -c 'import sys; assert any(x.split()[3] in ("-","0") and x.split()[4]=="1" for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-mismatch.txt"
+m1b_auth_client "$task_dir" processor
+"$groupoffset_bin" "localhost:$kafka_port" "$group.second" "$topic" 0 > "$evidence_dir/offset-mismatch.json"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$topic" > "$evidence_dir/end-mismatch.txt"
+python3 scripts/m1b_ci_offset_evidence.py "$evidence_dir" mismatch "$group.second" "$topic" absent 1
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT count() FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_generation='$id2'" > "$evidence_dir/mismatch-ledger-count.txt"
+[ "$(cat "$evidence_dir/mismatch-ledger-count.txt")" = 0 ]
 start_processor "$id2" "$group.second" recreated
 wait_frontier 1 "$group.second"
+"$groupoffset_bin" "localhost:$kafka_port" "$group.second" "$topic" 0 > "$evidence_dir/offset-valid.json"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$topic" > "$evidence_dir/end-valid.txt"
+python3 scripts/m1b_ci_offset_evidence.py "$evidence_dir" valid "$group.second" "$topic" 1 1
 m1b_stop_runner "$processor_pid"; processor_pid=
 m1b_stop_runner "$ingestor_pid"; ingestor_pid=
 # An authorized test writer with the ingestor principal can forge a stale
 # header. The strict processor must stop without DLQ/commit. Protecting the
 # ingestor credential is part of the trusted-writer boundary.
 printf '%s\n' "$(docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_generation='$id2' LIMIT 1 FORMAT TSVRaw")" | "$fixture_bin" "localhost:$kafka_port" "$topic" "tenant_id=tenant-a" "schema_version=2" "source_topic_generation=$id1" > "$evidence_dir/forged-producer-ack.txt"
+grep -q 'acknowledged partition=0 offset=1' "$evidence_dir/forged-producer-ack.txt"
 start_processor "$id2" "$group.second" forged
 for i in $(seq 1 100); do
   if grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-forged.txt"; then break; fi
@@ -164,8 +173,9 @@ for i in $(seq 1 100); do
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-forged.txt"
 m1b_stop_runner "$processor_pid"; processor_pid=
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-forged.txt" 2>&1
-python3 -c 'import sys; assert any(x.split()[3:5]==["1","2"] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-forged.txt"
+"$groupoffset_bin" "localhost:$kafka_port" "$group.second" "$topic" 0 > "$evidence_dir/offset-forged.json"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$topic" > "$evidence_dir/end-forged.txt"
+python3 scripts/m1b_ci_offset_evidence.py "$evidence_dir" forged "$group.second" "$topic" 1 2
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$dlq" > "$evidence_dir/dlq-end-offsets.txt"
 python3 - "$evidence_dir/dlq-end-offsets.txt" "$dlq" <<'PY'
 import sys

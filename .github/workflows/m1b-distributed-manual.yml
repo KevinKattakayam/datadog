@@ -67,7 +67,7 @@ jobs:
           cat /proc/meminfo >> m1b-artifacts/runner.txt
           git rev-parse HEAD > m1b-artifacts/revision.txt
           cp .github/workflows/m1b-distributed-manual.yml m1b-artifacts/workflow.yml
-          sha256sum scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_generation.sh scripts/m1b_ci_compat.sh > m1b-artifacts/fixture-sha256.txt
+          sha256sum scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_rebalance.sh scripts/m1b_ci_rebalance_oracle.py scripts/m1b_ci_generation.sh scripts/m1b_ci_offset_evidence.py scripts/m1b_ci_compat.sh scripts/m1b_ci_compat_oracle.py > m1b-artifacts/fixture-sha256.txt
           printf '%s\n' 'Pinned Kafka 7.6.0 task broker: SASL/PLAIN on loopback, KRaft StandardAuthorizer, no anonymous client listener; production Helm: SASL_SSL and verified ACL assertion. Task secrets are removed before artifact upload.' > m1b-artifacts/security-model.txt
           go version >> m1b-artifacts/runner.txt
           rustc --version >> m1b-artifacts/runner.txt
@@ -80,7 +80,7 @@ jobs:
       - name: Verify task-owned process lifecycle before compilation
         run: |
           python3 scripts/resource_preflight.py static > m1b-artifacts/lifecycle-preflight.json
-          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py > m1b-artifacts/lifecycle-tests.txt 2>&1
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py > m1b-artifacts/lifecycle-tests.txt 2>&1
           cat m1b-artifacts/lifecycle-tests.txt
       - name: Build pinned baseline components before infrastructure
         run: |
@@ -109,6 +109,8 @@ jobs:
           go build -p 1 -o ../m1b-build/current-ingestor ./cmd/server
           go build -p 1 -o ../m1b-build/topicid ./cmd/topicid
           go build -p 1 -o ../m1b-build/kafkafixture ./cmd/kafkafixture
+          go build -p 1 -o ../m1b-build/groupoffset ./cmd/groupoffset
+          go build -p 1 -o ../m1b-build/dlqobserver ./cmd/dlqobserver
           cd ../sdk/go
           go test -p 1 -count=1 ./... > ../../m1b-artifacts/current-sdk-tests.txt 2>&1
       - name: Free task-owned compilation artifacts before Docker fixtures
@@ -162,16 +164,16 @@ jobs:
           done
       - name: Record exact built binaries and scenario commands
         run: |
-          sha256sum m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture > m1b-artifacts/binary-sha256.txt
+          sha256sum m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-build/groupoffset m1b-build/dlqobserver > m1b-artifacts/binary-sha256.txt
           printf '%s\n' \
             'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/crash-recovery crash' \
             'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/db-ack-recovery db-ack' \
             'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/request-loss drop-request' \
             'bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/response-loss drop-response' \
             'bash scripts/m1b_ci_stale_commit.sh m1b-build/current-processor m1b-artifacts/stale-commit' \
-            'bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance' \
-            'bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation' \
-            'bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility' \
+            'bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance m1b-build/kafkafixture m1b-build/groupoffset' \
+            'bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation m1b-build/groupoffset' \
+            'bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility m1b-build/dlqobserver' \
             'bash scripts/m1b_ci_writer_auth.sh m1b-build/kafkafixture m1b-artifacts/writer-auth' > m1b-artifacts/commands.txt
       - name: Crash after durable persistence with current authenticated processor
         id: crash_recovery
@@ -211,21 +213,21 @@ jobs:
       - name: In-flight durable-write rebalance
         id: rebalance
         continue-on-error: true
-        run: timeout 18m bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance
+        run: timeout 18m bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance m1b-build/kafkafixture m1b-build/groupoffset
       - name: Clean task resources after rebalance
         if: always()
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/rebalance/task-id.txt)" m1b-artifacts/rebalance
       - name: Topic incarnation and trusted metadata boundary
         id: generation
         continue-on-error: true
-        run: timeout 18m bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation
+        run: timeout 18m bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation m1b-build/groupoffset
       - name: Clean task resources after generation
         if: always()
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/generation/task-id.txt)" m1b-artifacts/generation
       - name: Protected-topic compatibility and unsupported version
         id: compatibility
         continue-on-error: true
-        run: timeout 18m bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility
+        run: timeout 18m bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility m1b-build/dlqobserver
       - name: Clean task resources after compatibility
         if: always()
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/compatibility/task-id.txt)" m1b-artifacts/compatibility

@@ -12,6 +12,7 @@ old_ingestor_bin=${4:?baseline ingestor binary}
 topicid_bin=${5:?topic ID oracle binary}
 fixture_bin=${6:?Kafka fixture binary}
 evidence_dir=${7:?evidence directory}
+dlqobserver_bin=${8:?authorized test-only DLQ observer}
 mkdir -p "$evidence_dir"
 task_dir=$(mktemp -d /tmp/m1b-compat-ci.XXXXXX)
 task_id=$(basename "$task_dir")
@@ -111,6 +112,7 @@ old_ingestor_rc=$?
 set -e
 [ "$old_ingestor_rc" -ne 0 ] || { echo 'baseline ingestor unexpectedly started on protected broker' >&2; exit 1; }
 grep -q 'failed to initialize kafka producer' "$evidence_dir/ingestor-baseline-denied.txt"
+grep -q 'connect kafka' "$evidence_dir/ingestor-baseline-denied.txt"
 ! grep -q 'HTTP server listening' "$evidence_dir/ingestor-baseline-denied.txt"
 python3 - "$evidence_dir" <<'PY'
 import json, pathlib, sys
@@ -119,6 +121,7 @@ source.pop('schema_version',None); source.pop('event_id',None); source['tenant_i
 (d/'retained-legacy-source.json').write_text(json.dumps(source,separators=(',',':'))+'\n')
 PY
 "$fixture_bin" "localhost:$kafka_port" "$topic" < "$evidence_dir/retained-legacy-source.json" > "$evidence_dir/retained-legacy-ack.txt"
+grep -q 'acknowledged partition=0 offset=0' "$evidence_dir/retained-legacy-ack.txt"
 start_ingestor "$ingestor_bin" current KAFKA_TOPIC_GENERATION=broker-id
 post legacy-client
 post v2-client
@@ -138,15 +141,20 @@ for i in $(seq 1 100); do
 done
 m1b_stop_runner "$processor_pid"; processor_pid=
 grep -Eiq 'SASL|authenticat|disconnected' "$evidence_dir/processor-baseline.txt"
+grep -Eq '29096|9092' "$evidence_dir/processor-baseline.txt"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_offset FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-after-old.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,name,count() AS rows FROM observability.metrics WHERE name LIKE 'm1b.compat.%' GROUP BY tenant_id,name FORMAT JSONEachRow" > "$evidence_dir/legacy-metrics.jsonl"
 # Direct unsupported version must be durably rejected with original bytes.
 invalid='{"schema_version":99,"name":"m1b.compat.invalid","value":4,"timestamp":1797002712,"host":"compat-host"}'
 printf '%s\n' "$invalid" > "$evidence_dir/invalid-source.json"
 printf '%s\n' "$invalid" | "$fixture_bin" "localhost:$kafka_port" "$topic" 'schema_version=99' > "$evidence_dir/invalid-producer-ack.txt"
+grep -q 'acknowledged partition=0 offset=3' "$evidence_dir/invalid-producer-ack.txt"
 start_processor "$processor_bin" current-invalid "$group.current"
 wait_frontier 4 "$group.current" invalid
 m1b_stop_runner "$processor_pid"; processor_pid=
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-console-consumer --bootstrap-server localhost:9092 --consumer.config /task/creds/processor.properties --group "$group.dlq" --topic "$dlq" --from-beginning --max-messages 1 --timeout-ms 10000 > "$evidence_dir/dlq-original.txt"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$dlq" > "$evidence_dir/dlq-end-offsets.txt"
+m1b_auth_client "$task_dir" admin
+"$dlqobserver_bin" "localhost:$kafka_port" "$dlq" > "$evidence_dir/dlq-observed.json"
+m1b_auth_client "$task_dir" ingestor
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_offset FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-final.jsonl"
 python3 scripts/m1b_ci_compat_oracle.py "$evidence_dir" "$topic" "$id"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_processes.sh
 set -euo pipefail
 
 # Manual, task-owned two-processor durable-write/revocation fixture.
@@ -23,18 +24,8 @@ ch_port=18126
 first_pid=
 second_pid=
 
-stop_runner() {
-  local runner=$1
-  [ -z "$runner" ] && return
-  # run_bounded starts its child in a task-owned process group. Stop that
-  # group before the monitor so a failed fixture cannot leave clients alive.
-  for child in $(ps -o pid= --ppid "$runner" 2>/dev/null); do
-    kill -TERM -- "-$child" 2>/dev/null || true
-  done
-  kill "$runner" 2>/dev/null || true
-  wait "$runner" 2>/dev/null || true
-}
 cleanup() {
+  m1b_cleanup_processes || return 1
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
@@ -65,12 +56,15 @@ mkdir -p "$barrier"
 start_processor() {
   local suffix=$1
   shift
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info "$@" python3 scripts/run_bounded.py --timeout 150 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info "$@" python3 scripts/run_bounded.py --timeout 150 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$suffix-status.json" -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
   last_pid=$!
+  m1b_register_runner "$last_pid" "$evidence_dir/processor-$suffix-status.json"
+  if [ "$suffix" = old ]; then m1b_wait_runner_port "$last_pid" 19194 "old processor"; else m1b_wait_runner_port "$last_pid" 19195 "new processor"; fi
 }
 start_processor old PROCESSOR_METRICS_PORT=19194 PROCESSOR_FAILPOINT=barrier_after_write_before_commit PROCESSOR_BARRIER_DIR="$barrier"
 first_pid=$last_pid
 for i in $(seq 1 400); do
+  m1b_require_runner "$first_pid" "old processor" || exit 1
   [ -f "$barrier/durable" ] && break
   sleep .1
 done
@@ -80,6 +74,8 @@ docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query
 start_processor new PROCESSOR_METRICS_PORT=19195
 second_pid=$last_pid
 for i in $(seq 1 800); do
+  m1b_require_runner "$first_pid" "old processor" || exit 1
+  m1b_require_runner "$second_pid" "new processor" || exit 1
   if grep -q 'partitions revoked' "$evidence_dir/processor-old.txt" && grep -q 'partitions assigned' "$evidence_dir/processor-new.txt"; then break; fi
   sleep .1
 done

@@ -42,7 +42,14 @@ export KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT KAFKA_SASL_MECHANISM=PLAIN KAFKA_S
 "$fixture_bin" localhost:29096 "$topic" < "$evidence_dir/unauthorized-source.json" > "$evidence_dir/authorized-produce.txt" 2>&1
 grep -q acknowledged "$evidence_dir/authorized-produce.txt"
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" timeout 20 kafka-console-consumer --bootstrap-server localhost:9092 --consumer.config /task/creds/processor.properties --topic "$topic" --group "$group" --from-beginning --max-messages 1 > "$evidence_dir/authorized-consume.txt"
-cmp "$evidence_dir/unauthorized-source.json" "$evidence_dir/authorized-consume.txt"
+python3 - "$evidence_dir/unauthorized-source.json" "$evidence_dir/authorized-consume.txt" <<'PY'
+import pathlib, sys
+source = pathlib.Path(sys.argv[1]).read_bytes()
+consumed = pathlib.Path(sys.argv[2]).read_bytes()
+assert source.endswith(b'\n') and source.count(b'\n') == 1
+# The pinned console consumer adds one line delimiter to the single record.
+assert consumed == source + b'\n', 'authorized Kafka payload differs beyond one console delimiter'
+PY
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$topic" > "$evidence_dir/frontier-after-authorized.txt"
 export KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/outsider.password" KAFKA_SASL_USERNAME=outsider
 set +e

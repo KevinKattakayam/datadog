@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_processes.sh
 set -euo pipefail
 
 # Manual, task-owned broker topic-incarnation and trusted-header fixture.
@@ -26,18 +27,8 @@ ch_port=18126
 processor_pid=
 ingestor_pid=
 
-stop_runner() {
-  local runner=$1
-  [ -z "$runner" ] && return
-  # run_bounded starts its child in a task-owned process group. Stop that
-  # group before the monitor so a failed fixture cannot leave clients alive.
-  for child in $(ps -o pid= --ppid "$runner" 2>/dev/null); do
-    kill -TERM -- "-$child" 2>/dev/null || true
-  done
-  kill "$runner" 2>/dev/null || true
-  wait "$runner" 2>/dev/null || true
-}
 cleanup() {
+  m1b_cleanup_processes || return 1
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
@@ -63,18 +54,21 @@ printf '%s:tenant-a\n' "$(printf %s m1b-local-test-key | sha256sum | cut -d' ' -
 start_ingestor() {
   local configured=$1
   local label=$2
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_GENERATION="$configured" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 -- "$ingestor_bin" > "$evidence_dir/ingestor-$label.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_GENERATION="$configured" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 --status-file "$evidence_dir/ingestor-$label-status.json" -- "$ingestor_bin" > "$evidence_dir/ingestor-$label.txt" 2>&1 &
   ingestor_pid=$!
+  m1b_register_runner "$ingestor_pid" "$evidence_dir/ingestor-$label-status.json"
 }
 start_processor() {
   local expected=$1
   local group_id=$2
   local label=$3
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$label-status.json" -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
   processor_pid=$!
+  m1b_register_runner "$processor_pid" "$evidence_dir/processor-$label-status.json"
 }
 wait_ready() {
   for i in $(seq 1 100); do
+    m1b_require_runner "$ingestor_pid" ingestor || return 1
     if curl -fsS --max-time 1 http://127.0.0.1:18080/ready >/dev/null 2>&1; then return; fi
     sleep .1
   done
@@ -91,6 +85,7 @@ wait_frontier() {
   local target=$1
   local group_id=$2
   for i in $(seq 1 150); do
+    m1b_require_runner "$processor_pid" processor || return 1
     docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group_id" --describe > "$evidence_dir/broker-${group_id##*.}.txt" 2>&1 || true
     if python3 -c 'import sys; assert any(x.split()[3:5]==[sys.argv[2],sys.argv[2]] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-${group_id##*.}.txt" "$target" 2>/dev/null; then return; fi
     sleep .2
@@ -109,8 +104,8 @@ wait_ready
 post first
 start_processor "$id1" "$group.first" first
 wait_frontier 1 "$group.first"
-stop_runner "$processor_pid"; processor_pid=
-stop_runner "$ingestor_pid"; ingestor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$ingestor_pid"; ingestor_pid=
 id_restart=$("$topicid_bin" "localhost:$kafka_port" "$topic")
 [ "$id_restart" = "$id1" ] || { echo 'topic UUID rotated across ordinary restart' >&2; exit 1; }
 start_ingestor "$id1" restart
@@ -118,8 +113,8 @@ wait_ready
 post restart
 start_processor "$id1" "$group.first" restart
 wait_frontier 2 "$group.first"
-stop_runner "$processor_pid"; processor_pid=
-stop_runner "$ingestor_pid"; ingestor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$ingestor_pid"; ingestor_pid=
 
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --delete --topic "$topic"
 for i in $(seq 1 100); do
@@ -140,7 +135,7 @@ for i in $(seq 1 50); do
   sleep .1
 done
 grep -q 'configured topic generation' "$evidence_dir/ingestor-stale-config.txt" || { echo 'stale generation was not rejected' >&2; exit 1; }
-stop_runner "$ingestor_pid"
+m1b_stop_runner "$ingestor_pid"
 ingestor_pid=
 start_ingestor broker-id recreated
 wait_ready
@@ -151,13 +146,13 @@ for i in $(seq 1 100); do
   sleep .1
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-stale-generation.txt"
-stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-mismatch.txt" 2>&1
 python3 -c 'import sys; assert any(x.split()[3] in ("-","0") and x.split()[4]=="1" for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-mismatch.txt"
 start_processor "$id2" "$group.second" recreated
 wait_frontier 1 "$group.second"
-stop_runner "$processor_pid"; processor_pid=
-stop_runner "$ingestor_pid"; ingestor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$ingestor_pid"; ingestor_pid=
 # An authorized test writer with the ingestor principal can forge a stale
 # header. The strict processor must stop without DLQ/commit. Protecting the
 # ingestor credential is part of the trusted-writer boundary.
@@ -168,7 +163,7 @@ for i in $(seq 1 100); do
   sleep .1
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-forged.txt"
-stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-forged.txt" 2>&1
 python3 -c 'import sys; assert any(x.split()[3:5]==["1","2"] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-forged.txt"
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$dlq" > "$evidence_dir/dlq-end-offsets.txt"

@@ -77,6 +77,11 @@ jobs:
           command -v cmake pkg-config curl python3 docker
           pkg-config --modversion openssl
           git cat-file -e 955b703757c959284e31420b17e734df37bf9753^{commit}
+      - name: Verify task-owned process lifecycle before compilation
+        run: |
+          python3 scripts/resource_preflight.py static > m1b-artifacts/lifecycle-preflight.json
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py > m1b-artifacts/lifecycle-tests.txt 2>&1
+          cat m1b-artifacts/lifecycle-tests.txt
       - name: Build pinned baseline components before infrastructure
         run: |
           python3 scripts/resource_preflight.py rust-full > m1b-artifacts/baseline-rust-preflight.json

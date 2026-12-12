@@ -17,6 +17,7 @@ p.add_argument('--listen-port', type=int, required=True)
 p.add_argument('--broker-port', type=int, required=True)
 p.add_argument('--mode', choices=('drop-request', 'drop-response', 'hold-request', 'pass'), required=True)
 p.add_argument('--evidence', type=Path, required=True)
+p.add_argument('--ready-file', type=Path)
 p.add_argument('--release-file', type=Path)
 a = p.parse_args()
 fired = False
@@ -117,6 +118,8 @@ async def handle(client_r, client_w):
 
 async def main():
     server = await asyncio.start_server(handle, '127.0.0.1', a.listen_port)
+    if a.ready_file:
+        a.ready_file.write_text('bound\n')
     async with server:
         await server.serve_forever()
 

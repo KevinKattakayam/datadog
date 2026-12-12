@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_processes.sh
 set -euo pipefail
 
 # Manual, task-owned stale-generation OffsetCommit fixture.
@@ -24,18 +25,8 @@ proxy_pid=
 first_pid=
 second_pid=
 
-stop_runner() {
-  local runner=$1
-  [ -z "$runner" ] && return
-  # run_bounded starts its child in a task-owned process group. Stop that
-  # group before the monitor so a failed fixture cannot leave clients alive.
-  for child in $(ps -o pid= --ppid "$runner" 2>/dev/null); do
-    kill -TERM -- "-$child" 2>/dev/null || true
-  done
-  kill "$runner" 2>/dev/null || true
-  wait "$runner" 2>/dev/null || true
-}
 cleanup() {
+  m1b_cleanup_processes || return 1
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
@@ -61,17 +52,23 @@ printf '%s\n' "$payload" | docker exec -i -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" k
 printf '%s\n' "$payload" > "$evidence_dir/acknowledged-source.jsonl"
 
 
-python3 scripts/run_bounded.py --timeout 180 --address-gib 1 --reserve-gib 2 --rss-mib 64 -- python3 scripts/m1b_offset_commit_proxy.py --listen-port "$proxy_port" --broker-port "$kafka_port" --mode hold-request --release-file "$task_dir/release" --evidence "$evidence_dir/proxy.jsonl" > "$evidence_dir/proxy-run.txt" 2>&1 &
+python3 scripts/run_bounded.py --timeout 180 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file "$evidence_dir/proxy-status.json" -- python3 scripts/m1b_offset_commit_proxy.py --listen-port "$proxy_port" --broker-port "$kafka_port" --mode hold-request --release-file "$task_dir/release" --evidence "$evidence_dir/proxy.jsonl" --ready-file "$task_dir/proxy.ready" > "$evidence_dir/proxy-run.txt" 2>&1 &
 proxy_pid=$!
+m1b_register_runner "$proxy_pid" "$evidence_dir/proxy-status.json"
+m1b_wait_runner_file "$proxy_pid" "$task_dir/proxy.ready" "stale-commit proxy"
 start_processor() {
   local suffix=$1
   local port=$2
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$proxy_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_METRICS_PORT="$port" PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 160 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$proxy_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_METRICS_PORT="$port" PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 160 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$suffix-status.json" -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
   last_pid=$!
+  m1b_register_runner "$last_pid" "$evidence_dir/processor-$suffix-status.json"
+  m1b_wait_runner_port "$last_pid" "$port" "processor $suffix"
 }
 start_processor old 19194
 first_pid=$last_pid
 for i in $(seq 1 500); do
+  m1b_require_runner "$proxy_pid" "stale-commit proxy" || exit 1
+  m1b_require_runner "$first_pid" "old processor" || exit 1
   if [ -s "$evidence_dir/proxy.jsonl" ] && python3 -c 'import json,sys; assert any(x.get("state")=="held" for x in map(json.loads,open(sys.argv[1])))' "$evidence_dir/proxy.jsonl" 2>/dev/null; then break; fi
   sleep .1
 done
@@ -81,6 +78,7 @@ python3 -c 'import sys; assert any(x.split()[3] in ("-","0") and x.split()[4]=="
 start_processor new 19195
 second_pid=$last_pid
 for i in $(seq 1 1000); do
+  m1b_require_runner "$second_pid" "new processor" || exit 1
   if grep -q 'partitions assigned' "$evidence_dir/processor-new.txt"; then break; fi
   sleep .1
 done

@@ -134,6 +134,28 @@ pub struct RebalanceTracker {
     assigned: Mutex<HashSet<i32>>,
 }
 
+// rdkafka 0.36.2 constructs a slice from a possibly null elems pointer in
+// elements(). librdkafka uses null for an empty assignment/revocation list.
+fn rebalance_partitions(tpl: &TopicPartitionList) -> Vec<i32> {
+    if tpl.count() == 0 {
+        Vec::new()
+    } else {
+        tpl.elements().iter().map(|e| e.partition()).collect()
+    }
+}
+
+fn owned_topic_partitions(tpl: &TopicPartitionList, topic: &str) -> HashSet<i32> {
+    if tpl.count() == 0 {
+        HashSet::new()
+    } else {
+        tpl.elements()
+            .iter()
+            .filter(|e| e.topic() == topic)
+            .map(|e| e.partition())
+            .collect()
+    }
+}
+
 impl RebalanceTracker {
     fn take_revoked(&self) -> Vec<i32> {
         std::mem::take(&mut *self.revoked.lock().unwrap_or_else(|e| e.into_inner()))
@@ -149,7 +171,7 @@ impl ConsumerContext for RebalanceTracker {
                 crate::metrics::REBALANCE_EVENTS
                     .with_label_values(&["revoke"])
                     .inc();
-                let parts: Vec<i32> = tpl.elements().iter().map(|e| e.partition()).collect();
+                let parts = rebalance_partitions(tpl);
                 info!(partitions = ?parts, "partitions revoked");
                 let mut assigned = self.assigned.lock().unwrap_or_else(|e| e.into_inner());
                 for p in &parts {
@@ -165,7 +187,7 @@ impl ConsumerContext for RebalanceTracker {
                 crate::metrics::REBALANCE_EVENTS
                     .with_label_values(&["assign"])
                     .inc();
-                let parts: Vec<i32> = tpl.elements().iter().map(|e| e.partition()).collect();
+                let parts = rebalance_partitions(tpl);
                 info!(partitions = ?parts, "partitions assigned");
                 let mut assigned = self.assigned.lock().unwrap_or_else(|e| e.into_inner());
                 assigned.extend(parts);
@@ -687,7 +709,7 @@ impl ConsumerLoop {
         }
 
         // Sync commit: we want to know it landed.
-        if !tpl.elements().is_empty() {
+        if tpl.count() != 0 {
             self.consumer.commit(&tpl, CommitMode::Sync)?;
         }
 
@@ -714,13 +736,7 @@ impl ConsumerLoop {
         let owned: HashSet<i32> = if self.batches.is_empty() {
             HashSet::new()
         } else {
-            self.consumer
-                .assignment()?
-                .elements()
-                .iter()
-                .filter(|e| e.topic() == self.config.kafka_topic_raw)
-                .map(|e| e.partition())
-                .collect()
+            owned_topic_partitions(&self.consumer.assignment()?, &self.config.kafka_topic_raw)
         };
         let revoked: HashSet<i32> = self.consumer.context().take_revoked().into_iter().collect();
         for (partition, batch) in release_unowned_batches(&mut self.batches, &owned, &revoked) {
@@ -857,6 +873,22 @@ impl ConsumerLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_assignment_and_revoke_lists_never_touch_rdkafka_elements() {
+        let empty = TopicPartitionList::new();
+        assert_eq!(empty.count(), 0);
+        assert!(rebalance_partitions(&empty).is_empty());
+        assert!(owned_topic_partitions(&empty, "metrics.raw").is_empty());
+        let mut assigned = TopicPartitionList::new();
+        assigned.add_partition("metrics.raw", 3);
+        assert_eq!(rebalance_partitions(&assigned), vec![3]);
+        assert_eq!(
+            owned_topic_partitions(&assigned, "metrics.raw"),
+            HashSet::from([3])
+        );
+        assert!(owned_topic_partitions(&assigned, "other").is_empty());
+    }
 
     #[test]
     fn sparse_consumed_offsets_advance_only_to_accounted_frontier() {

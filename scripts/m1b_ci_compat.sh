@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_processes.sh
 set -euo pipefail
 
 # Manual, task-owned mixed-version Kafka runtime fixture.
@@ -28,18 +29,8 @@ ch_port=18126
 processor_pid=
 ingestor_pid=
 
-stop_runner() {
-  local runner=$1
-  [ -z "$runner" ] && return
-  # run_bounded starts its child in a task-owned process group. Stop that
-  # group before the monitor so a failed fixture cannot leave clients alive.
-  for child in $(ps -o pid= --ppid "$runner" 2>/dev/null); do
-    kill -TERM -- "-$child" 2>/dev/null || true
-  done
-  kill "$runner" 2>/dev/null || true
-  wait "$runner" 2>/dev/null || true
-}
 cleanup() {
+  m1b_cleanup_processes || return 1
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
@@ -69,9 +60,11 @@ printf '%s\n' "$id" > "$evidence_dir/topic-id.txt"
 start_ingestor() {
   local binary=$1 label=$2
   shift 2
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 "$@" python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 -- "$binary" > "$evidence_dir/ingestor-$label.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 "$@" python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 --status-file "$evidence_dir/ingestor-$label-status.json" -- "$binary" > "$evidence_dir/ingestor-$label.txt" 2>&1 &
   ingestor_pid=$!
+  m1b_register_runner "$ingestor_pid" "$evidence_dir/ingestor-$label-status.json"
   for i in $(seq 1 100); do
+    m1b_require_runner "$ingestor_pid" "ingestor $label" || return 1
     if curl -fsS --max-time 1 http://127.0.0.1:18080/ready >/dev/null 2>&1; then return; fi
     sleep .1
   done
@@ -86,12 +79,14 @@ post() {
 }
 start_processor() {
   local binary=$1 label=$2 group_id=$3
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$id" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 140 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$binary" > "$evidence_dir/processor-$label.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$id" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 140 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$label-status.json" -- "$binary" > "$evidence_dir/processor-$label.txt" 2>&1 &
   processor_pid=$!
+  m1b_register_runner "$processor_pid" "$evidence_dir/processor-$label-status.json"
 }
 wait_frontier() {
   local n=$1 group_id=$2 label=$3
   for i in $(seq 1 150); do
+    m1b_require_runner "$processor_pid" "processor $label" || return 1
     docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group_id" --describe > "$evidence_dir/broker-$label.txt" 2>&1 || true
     if python3 -c 'import sys; assert any(x.split()[3:5]==[sys.argv[2],sys.argv[2]] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-$label.txt" "$n" 2>/dev/null; then return; fi
     sleep .2
@@ -99,13 +94,13 @@ wait_frontier() {
   echo "group $label did not reach $n" >&2; exit 1
 }
 cat > "$evidence_dir/input-old-ingestor.json" <<'JSON'
-{"schema_version":2,"name":"m1b.compat.old-ingestor","value":1,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-old"}
+{"schema_version":2,"name":"m1b.compat.oldingestor","value":1,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-old"}
 JSON
 cat > "$evidence_dir/input-legacy-client.json" <<'JSON'
-{"name":"m1b.compat.legacy-client","value":2,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged"}
+{"name":"m1b.compat.legacyclient","value":2,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged"}
 JSON
 cat > "$evidence_dir/input-v2-client.json" <<'JSON'
-{"schema_version":2,"name":"m1b.compat.v2-client","value":3,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-v2"}
+{"schema_version":2,"name":"m1b.compat.v2client","value":3,"timestamp":1797002712,"host":"compat-host","tenant_id":"forged","event_id":"event:compat-v2"}
 JSON
 # A baseline binary has no SASL client support. It must not be allowed to
 # participate in the protected V2 topic. Preserve its retained wire shape by
@@ -127,10 +122,10 @@ PY
 start_ingestor "$ingestor_bin" current KAFKA_TOPIC_GENERATION=broker-id
 post legacy-client
 post v2-client
-stop_runner "$ingestor_pid"; ingestor_pid=
+m1b_stop_runner "$ingestor_pid"; ingestor_pid=
 start_processor "$processor_bin" current "$group.current"
 wait_frontier 3 "$group.current" current
-stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,identity_kind,event_id,payload_hash,source_topic,source_generation,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-before-old.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key LIKE '%$topic%' OR logical_key='client:event:compat-v2' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,name,count() AS rows FROM observability.metrics WHERE name LIKE 'm1b.compat.%' GROUP BY tenant_id,name FORMAT JSONEachRow" > "$evidence_dir/legacy-metrics-before-old.jsonl"
@@ -141,7 +136,7 @@ for i in $(seq 1 100); do
   if grep -Eiq 'SASL|authenticat|disconnected' "$evidence_dir/processor-baseline.txt"; then break; fi
   sleep .1
 done
-stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
 grep -Eiq 'SASL|authenticat|disconnected' "$evidence_dir/processor-baseline.txt"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_offset FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-after-old.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,name,count() AS rows FROM observability.metrics WHERE name LIKE 'm1b.compat.%' GROUP BY tenant_id,name FORMAT JSONEachRow" > "$evidence_dir/legacy-metrics.jsonl"
@@ -151,7 +146,7 @@ printf '%s\n' "$invalid" > "$evidence_dir/invalid-source.json"
 printf '%s\n' "$invalid" | "$fixture_bin" "localhost:$kafka_port" "$topic" 'schema_version=99' > "$evidence_dir/invalid-producer-ack.txt"
 start_processor "$processor_bin" current-invalid "$group.current"
 wait_frontier 4 "$group.current" invalid
-stop_runner "$processor_pid"; processor_pid=
+m1b_stop_runner "$processor_pid"; processor_pid=
 docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-console-consumer --bootstrap-server localhost:9092 --consumer.config /task/creds/processor.properties --group "$group.dlq" --topic "$dlq" --from-beginning --max-messages 1 --timeout-ms 10000 > "$evidence_dir/dlq-original.txt"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_offset FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-final.jsonl"
 python3 scripts/m1b_ci_compat_oracle.py "$evidence_dir" "$topic" "$id"

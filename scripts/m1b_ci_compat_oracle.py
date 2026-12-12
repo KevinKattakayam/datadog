@@ -23,7 +23,7 @@ def main(directory, topic, generation):
     assert {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in after} == {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in before}
     assert {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in final} == {(r['tenant_id'],r['logical_key'],r['source_topic'],int(r['source_offset'])) for r in before}
     by_offset = {int(r['source_offset']):r for r in before}
-    for offset,label in enumerate(('old-ingestor','legacy-client','v2-client')):
+    for offset,label in enumerate(('oldingestor','legacyclient','v2client')):
         row=by_offset[offset]
         payload=json.loads((d/('retained-legacy-source.json' if offset==0 else f'input-{label}.json')).read_text())
         stored=json.loads(row['payload_json'])
@@ -41,7 +41,7 @@ def main(directory, topic, generation):
         assert json.loads(r['canonical_payload_json'])['name'] in {json.loads(row['payload_json'])['name'] for row in before}
     old_counts={r['name']:int(r['rows']) for r in rows(d/'legacy-metrics-before-old.jsonl')}
     new_counts={r['name']:int(r['rows']) for r in rows(d/'legacy-metrics.jsonl')}
-    assert set(old_counts)==set(new_counts)=={f'm1b.compat.{name}' for name in ('old-ingestor','legacy-client','v2-client')}
+    assert set(old_counts)==set(new_counts)=={f'm1b.compat.{name}' for name in ('oldingestor','legacyclient','v2client')}
     assert new_counts==old_counts, 'baseline processor reached protected topic'
     assert (d/'dlq-original.txt').read_text().strip()==(d/'invalid-source.json').read_text().strip()
     print('PASS exact three authorized sources, retained legacy parsing, baseline clients denied on secured broker, unsupported-version DLQ')

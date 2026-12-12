@@ -15,6 +15,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--listen-port', type=int, required=True)
 p.add_argument('--upstream-port', type=int, required=True)
 p.add_argument('--evidence', type=Path, required=True)
+p.add_argument('--ready-file', type=Path)
 a = p.parse_args()
 lost = False
 
@@ -71,4 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                 out.write(json.dumps(event) + '\n')
         upstream.close()
 
-ThreadingHTTPServer(('127.0.0.1', a.listen_port), Handler).serve_forever()
+server = ThreadingHTTPServer(('127.0.0.1', a.listen_port), Handler)
+if a.ready_file:
+    a.ready_file.write_text('bound\n')
+server.serve_forever()

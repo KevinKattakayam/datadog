@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_processes.sh
 set -euo pipefail
 
 # Manual, task-owned one-record OffsetCommit response-loss fixture.
@@ -25,18 +26,8 @@ ch_port=18126
 proxy_pid=
 processor_pid=
 
-stop_runner() {
-  local runner=$1
-  [ -z "$runner" ] && return
-  # run_bounded starts its child in a task-owned process group. Stop that
-  # group before the monitor so a failed fixture cannot leave clients alive.
-  for child in $(ps -o pid= --ppid "$runner" 2>/dev/null); do
-    kill -TERM -- "-$child" 2>/dev/null || true
-  done
-  kill "$runner" 2>/dev/null || true
-  wait "$runner" 2>/dev/null || true
-}
 cleanup() {
+  m1b_cleanup_processes || return 1
   bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
 
 }
@@ -71,18 +62,24 @@ fi
 start_proxy() {
   local proxy_mode=$1
   local suffix=$2
-  python3 scripts/run_bounded.py --timeout 180 --address-gib 1 --reserve-gib 2 --rss-mib 64 -- python3 scripts/m1b_offset_commit_proxy.py --listen-port "$proxy_port" --broker-port "$kafka_port" --mode "$proxy_mode" --release-file "$task_dir/release" --evidence "$evidence_dir/proxy-$suffix.jsonl" > "$evidence_dir/proxy-$suffix-run.txt" 2>&1 &
+  python3 scripts/run_bounded.py --timeout 180 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file "$evidence_dir/proxy-$suffix-status.json" -- python3 scripts/m1b_offset_commit_proxy.py --listen-port "$proxy_port" --broker-port "$kafka_port" --mode "$proxy_mode" --release-file "$task_dir/release" --evidence "$evidence_dir/proxy-$suffix.jsonl" --ready-file "$task_dir/proxy-$suffix.ready" > "$evidence_dir/proxy-$suffix-run.txt" 2>&1 &
   proxy_pid=$!
+  m1b_register_runner "$proxy_pid" "$evidence_dir/proxy-$suffix-status.json"
+  m1b_wait_runner_file "$proxy_pid" "$task_dir/proxy-$suffix.ready" "OffsetCommit proxy $suffix"
 }
 start_processor() {
   local suffix=$1
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$proxy_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 150 --address-gib 2 --reserve-gib 2 --rss-mib 256 -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$proxy_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 150 --address-gib 2 --reserve-gib 2 --rss-mib 256 --status-file "$evidence_dir/processor-$suffix-status.json" -- "$processor_bin" > "$evidence_dir/processor-$suffix.txt" 2>&1 &
   processor_pid=$!
+  m1b_register_runner "$processor_pid" "$evidence_dir/processor-$suffix-status.json"
+  m1b_wait_runner_port "$processor_pid" 19194 "processor $suffix"
 }
 start_proxy "$mode" fault
 start_processor fault
 
 for i in $(seq 1 300); do
+  m1b_require_runner "$proxy_pid" "OffsetCommit proxy" || exit 1
+  m1b_require_runner "$processor_pid" "fault processor" || exit 1
   if [ -s "$evidence_dir/proxy-fault.jsonl" ] && python3 -c 'import json,sys; assert any(x.get("api_key")==8 and x.get("mode")==sys.argv[2] for x in map(json.loads,open(sys.argv[1])))' "$evidence_dir/proxy-fault.jsonl" "$mode" 2>/dev/null; then break; fi
   sleep .1
 done
@@ -108,9 +105,10 @@ import sys
 text=open(sys.argv[1]).read()
 assert any((line.split()[3:5] == ['1','1'] if sys.argv[2]=='drop-response' else line.split()[3] in ('-','0') and line.split()[4]=='1') for line in text.splitlines() if '.raw' in line), text
 PY
-stop_runner "$processor_pid"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-before-release.jsonl"
+m1b_stop_runner "$processor_pid"
 processor_pid=
-stop_runner "$proxy_pid"
+m1b_stop_runner "$proxy_pid"
 proxy_pid=
 start_proxy pass recovery
 start_processor recovery
@@ -122,15 +120,20 @@ done
 python3 -c 'import sys; assert any(line.split()[3:5]==["1","1"] for line in open(sys.argv[1]) if ".raw" in line)' "$evidence_dir/broker-after-release.txt"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key LIKE '%$topic%' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
-python3 - "$evidence_dir" "$topic" <<'PY'
+python3 - "$evidence_dir" "$topic" "$mode" <<'PY'
 import json,sys
 from pathlib import Path
-d,t=Path(sys.argv[1]),sys.argv[2]
+d,t,mode=Path(sys.argv[1]),sys.argv[2],sys.argv[3]
 p=json.loads((d/'acknowledged-source.jsonl').read_text())
 a=[json.loads(x) for x in (d/'attempts.jsonl').read_text().splitlines()]
+before=[json.loads(x) for x in (d/'attempts-before-release.jsonl').read_text().splitlines()]
 c=[json.loads(x) for x in (d/'canonical.jsonl').read_text().splitlines()]
-assert a and len(c)==1
-assert {(x['tenant_id'],x['source_topic'],x['source_partition'],int(x['source_offset']),json.loads(x['payload_json'])['name']) for x in a}=={('default',t,0,0,p['name'])}
+assert len(c)==1
+if mode=='drop-request':
+    assert len(before)>=1 and len(a)>len(before), 'uncommitted durable source must be replayed after restart'
+else:
+    assert mode=='drop-response' and len(before)>=1 and len(a)==len(before), 'broker-accepted commit must not replay after restart'
+assert {(x['tenant_id'],x['source_topic'],int(x['source_partition']),int(x['source_offset']),json.dumps(json.loads(x['payload_json']),sort_keys=True)) for x in a}=={('default',t,0,0,json.dumps(p,sort_keys=True))}
 assert int(c[0]['source_records'])==1 and json.loads(c[0]['canonical_payload_json'])==p
 print('PASS exact acknowledged source and canonical payload')
 PY

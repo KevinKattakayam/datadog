@@ -237,3 +237,12 @@ See `evidence/m1b-manual-workflow-commands.txt` and `M1B_REMOTE_VALIDATION.md`. 
 | Current-source crash and database-ack regression | PREPARED, NOT RUN | Existing secure task-broker setup reused; exact source/canonical oracle and broker frontiers required. Previous runtime passes remain historical because Kafka client/security code changed. |
 | Publication review | STATIC PASS | No key/token signature, real `.env`, binary, >1 MB changed artifact or personal path in candidate; 25 historical benchmark hashes unchanged. |
 | Runtime acceptance | NOT RUN | Candidate push is an authorized future action; no local build, remote workflow or deployment was started. M1B remains **NOT ACCEPTED**. |
+
+### Hosted run 48943469315 and local repair
+
+| Gate | Status | Evidence |
+| --- | --- | --- |
+| Infrastructure smoke; current Go/Rust build and unit | PASSED on published 84120dd | Verified run artifacts; 67 Rust passed, two ignored; Go and SDK passed. |
+| Nine distributed scenarios | 1 reported PASS, 8 FAILED on 84120dd | Request-loss report lacks replay attempt evidence and is not accepted for repaired source. See `evidence/m1b-run48943469315-repair.txt`. |
+| Empty-list rebalance and process lifecycle corrections | IMPLEMENTED, NOT EXECUTED | New Rust and host-only regressions require admitted execution; local rust-focused/static gates denied. |
+| Overall | **M1B NOT ACCEPTED** | Ledger remains disabled; a fresh hosted run and exact artifact reconciliation are required. |

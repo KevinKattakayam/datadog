@@ -118,6 +118,66 @@ exit 1
         self.assertLess(fixture.index("trap cleanup EXIT"), fixture.index("resource_preflight.py"))
         self.assertLess(fixture.index("trap cleanup EXIT"), fixture.index('m1b_auth_prepare "$task_dir"'))
 
+    def run_smoke_access(self, **settings):
+        (self.bin / "docker").write_text("""#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+if a[:2] == ['exec', 'kafka']:
+    if 'credential_uid=' in ' '.join(a):
+        print('exec_uid=1000 exec_gid=1000')
+        print('credential_uid=1000 credential_gid=1000 credential_mode=640')
+        print('data_uid=1000 data_gid=1000 data_mode=750')
+    if os.environ.get('MOCK_KAFKA_ACCESS_NO') and 'test -r /task/creds/kafka_server_jaas.conf' in ' '.join(a):
+        sys.exit(1)
+    sys.exit(0)
+if a[:2] == ['exec', '--user']:
+    sys.exit(1 if os.environ.get('MOCK_STORAGE_NO') else 0)
+if a[:3] == ['exec', 'ch', 'sh']:
+    print('exec_uid=0 exec_gid=0')
+    print('data_uid=101 data_gid=101 data_mode=750')
+    uid = '0' if os.environ.get('MOCK_ROOT_SERVER') else '101'
+    print(f'server_pid=42 uid={uid} gid=101 comm=clickhouse-serv')
+    sys.exit(0)
+if a[:3] == ['exec', 'ch', 'clickhouse-client']:
+    if os.environ.get('MOCK_AUTH_FAIL') and 'CREATE TABLE' in ' '.join(a):
+        sys.exit(1)
+    if 'SELECT id' in ' '.join(a):
+        print('1')
+    sys.exit(0)
+sys.exit(2)
+""")
+        (self.bin / "docker").chmod(0o755)
+        evidence = self.temp / "access"
+        result = self.call(["bash", "scripts/m1b_ci_smoke_access.sh", "kafka", "ch", str(evidence)], **settings)
+        return result, evidence
+
+    def test_root_exec_shell_with_nonroot_clickhouse_server_passes(self):
+        result, evidence = self.run_smoke_access()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("exec_uid=0", (evidence / "clickhouse-access.txt").read_text())
+        self.assertIn("server_pid=42 uid=101", (evidence / "clickhouse-access.txt").read_text())
+        self.assertIn("clickhouse_authenticated_read=PASS", (evidence / "access-assertions.txt").read_text())
+
+    def test_root_clickhouse_server_is_rejected(self):
+        result, evidence = self.run_smoke_access(MOCK_ROOT_SERVER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clickhouse_server_nonroot=FAIL", (evidence / "access-assertions.txt").read_text())
+
+    def test_inaccessible_clickhouse_storage_is_rejected(self):
+        result, evidence = self.run_smoke_access(MOCK_STORAGE_NO="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clickhouse_service_storage_write=FAIL", (evidence / "access-assertions.txt").read_text())
+
+    def test_failed_clickhouse_authentication_is_rejected(self):
+        result, evidence = self.run_smoke_access(MOCK_AUTH_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clickhouse_authenticated_create=FAIL", (evidence / "access-assertions.txt").read_text())
+
+    def test_kafka_credential_access_failure_is_named(self):
+        result, evidence = self.run_smoke_access(MOCK_KAFKA_ACCESS_NO="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kafka_jaas_read=FAIL exit=1", (evidence / "access-assertions.txt").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

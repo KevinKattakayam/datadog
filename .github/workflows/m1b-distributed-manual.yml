@@ -30,6 +30,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
+      - name: Install and verify Rust native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          dpkg-query -W -f='${Package} ${Version}\n' \
+            build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev \
+            | tee m1b-native-dependencies.txt
+          command -v cc c++ make cmake pkg-config
+          pkg-config --modversion openssl libcurl libsasl2
+          test -f /usr/include/curl/curl.h -o -f /usr/include/x86_64-linux-gnu/curl/curl.h
+          test -f /usr/include/sasl/sasl.h
+          pkg-config --exists openssl libcurl libsasl2
+          mkdir -p m1b-artifacts
+          cp m1b-native-dependencies.txt m1b-artifacts/
       - name: Verify hosted runner and task budgets
         run: |
           mkdir -p m1b-artifacts m1b-build
@@ -84,6 +99,13 @@ jobs:
           python3 scripts/resource_preflight.py m1b-distributed-rebalance > m1b-artifacts/docker-stage-preflight.json
           docker pull confluentinc/cp-kafka:7.6.0
           docker pull clickhouse/clickhouse-server:24.3-alpine
+          docker build --pull=false -t m1b-processor-runtime:${GITHUB_SHA} ./processor
+          docker run --rm --entrypoint /usr/bin/ldd "m1b-processor-runtime:${GITHUB_SHA}" /usr/local/bin/processor \
+            | tee m1b-artifacts/processor-runtime-ldd.txt
+          ! grep -q 'not found' m1b-artifacts/processor-runtime-ldd.txt
+          grep -q 'libsasl2.so' m1b-artifacts/processor-runtime-ldd.txt
+          grep -q 'libssl.so' m1b-artifacts/processor-runtime-ldd.txt
+          grep -q 'libcrypto.so' m1b-artifacts/processor-runtime-ldd.txt
           df -B1 . /tmp > m1b-artifacts/disk-after-image-pull.txt
           python3 scripts/resource_preflight.py m1b-distributed-rebalance > m1b-artifacts/fixture-stage-preflight.json
       - name: Record exact built binaries and scenario commands

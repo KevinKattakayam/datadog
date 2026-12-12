@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 # Kafka consumer
-rdkafka = { version = "0.36", features = ["cmake-build"] }
+rdkafka = { version = "0.36", features = ["cmake-build", "sasl"] }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

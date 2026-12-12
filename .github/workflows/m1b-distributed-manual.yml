@@ -159,63 +159,63 @@ jobs:
         run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/crash-recovery crash
       - name: Clean task resources after crash recovery
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/crash-recovery
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/crash-recovery/task-id.txt)" m1b-artifacts/crash-recovery
       - name: Lost ClickHouse acknowledgement with current authenticated processor
         id: db_ack_recovery
         continue-on-error: true
         run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/db-ack-recovery db-ack
       - name: Clean task resources after database acknowledgement recovery
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/db-ack-recovery
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/db-ack-recovery/task-id.txt)" m1b-artifacts/db-ack-recovery
       - name: OffsetCommit request never reaches broker
         id: request_loss
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/request-loss drop-request
       - name: Clean task resources after request-loss
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/request-loss
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/request-loss/task-id.txt)" m1b-artifacts/request-loss
       - name: Broker accepts OffsetCommit but response is withheld
         id: response_loss
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/response-loss drop-response
       - name: Clean task resources after response-loss
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/response-loss
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/response-loss/task-id.txt)" m1b-artifacts/response-loss
       - name: Stale group generation is rejected by broker
         id: stale_commit
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_stale_commit.sh m1b-build/current-processor m1b-artifacts/stale-commit
       - name: Clean task resources after stale-commit
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/stale-commit
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/stale-commit/task-id.txt)" m1b-artifacts/stale-commit
       - name: In-flight durable-write rebalance
         id: rebalance
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance
       - name: Clean task resources after rebalance
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/rebalance
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/rebalance/task-id.txt)" m1b-artifacts/rebalance
       - name: Topic incarnation and trusted metadata boundary
         id: generation
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation
       - name: Clean task resources after generation
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/generation
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/generation/task-id.txt)" m1b-artifacts/generation
       - name: Protected-topic compatibility and unsupported version
         id: compatibility
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility
       - name: Clean task resources after compatibility
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/compatibility
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/compatibility/task-id.txt)" m1b-artifacts/compatibility
       - name: Verify raw-topic writer and topic-administration ACLs
         id: writer_auth
         continue-on-error: true
         run: timeout 10m bash scripts/m1b_ci_writer_auth.sh m1b-build/kafkafixture m1b-artifacts/writer-auth
       - name: Clean task resources after writer-auth
         if: always()
-        run: bash scripts/m1b_ci_cleanup.sh m1b-artifacts/writer-auth
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/writer-auth/task-id.txt)" m1b-artifacts/writer-auth
       - name: Preserve outcome matrix and fail on any required scenario
         if: always()
         env:
@@ -235,7 +235,9 @@ jobs:
         if: always()
         run: |
           for dir in m1b-artifacts/{crash-recovery,db-ack-recovery,request-loss,response-loss,stale-commit,rebalance,generation,compatibility,writer-auth}; do
-            bash scripts/m1b_ci_cleanup.sh "$dir"
+            if [ -f "$dir/task-id.txt" ]; then
+              bash scripts/m1b_ci_cleanup.sh "$(cat "$dir/task-id.txt")" "$dir"
+            fi
           done
           rm -rf -- m1b-build
       - name: Upload raw commands, offsets, identities, logs and resource evidence

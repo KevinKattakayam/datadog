@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Idempotent cleanup after a timed-out fixture; only a validated task ID.
-evidence_dir=${1:?scenario evidence directory}
-file="$evidence_dir/task-id.txt"
-[ -f "$file" ] || exit 0
-id=$(cat "$file")
+# Idempotent cleanup restricted to task labels and validated generated names.
+evidence_dir=${2:?usage: m1b_ci_cleanup.sh TASK_ID EVIDENCE_DIR}
+id=${1:?task id required}
 [[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth)-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
-for name in "$id-kafka" "$id-ch"; do
-  # Full inspect includes container environment values; retain only state and
-  # enforced resource limits in CI artifacts.
-  docker inspect "$name" --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} memory={{.HostConfig.Memory}} memory_swap={{.HostConfig.MemorySwap}} nano_cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}}' > "$evidence_dir/$name-final-state.txt" 2>&1 || true
-  docker logs --tail 500 "$name" > "$evidence_dir/$name-final.log" 2>&1 || true
-  docker stop "$name" >/dev/null 2>&1 || true
-  docker rm "$name" >/dev/null 2>&1 || true
+mkdir -p "$evidence_dir"
+failed=0
+for suffix in kafka ch; do
+  name="$id-$suffix"
+  exists=$(docker ps -aq --filter "name=^/${name}$" --filter "label=m1b.task=$id")
+  if [ -n "$exists" ]; then
+    docker inspect "$name" --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} memory={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}}' > "$evidence_dir/$name-final-state.txt" || failed=1
+    docker exec "$name" sh -c 'cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; cat /sys/fs/cgroup/memory.swap.current' > "$evidence_dir/$name-final-memory.txt" 2>&1 || true
+    docker logs --tail 500 "$name" > "$evidence_dir/$name-final.log" || failed=1
+    docker rm -f "$name" >/dev/null || failed=1
+  fi
 done
-docker network rm "$id-net" >/dev/null 2>&1 || true
-rm -rf -- "/tmp/$id"
+for suffix in kafka-data ch-data; do
+  volume="$id-$suffix"
+  if docker volume inspect "$volume" >/dev/null 2>&1; then
+    owner=$(docker volume inspect -f '{{ index .Labels "m1b.task" }}' "$volume")
+    [ "$owner" = "$id" ] || { echo "refusing unowned volume $volume" >&2; failed=1; continue; }
+    docker volume rm "$volume" >/dev/null || failed=1
+  fi
+done
+network="$id-net"
+if docker network inspect "$network" >/dev/null 2>&1; then
+  labels=$(docker network inspect -f '{{ index .Labels "m1b.task" }}' "$network")
+  [ "$labels" = "$id" ] || { echo "refusing unowned network $network" >&2; failed=1; }
+  [ "$labels" != "$id" ] || docker network rm "$network" >/dev/null || failed=1
+fi
+if [ -d "/tmp/$id" ]; then rm -rf -- "/tmp/$id" || failed=1; fi
+[ "$failed" -eq 0 ] || { echo "cleanup incomplete for $id; see retained evidence" >&2; exit 1; }

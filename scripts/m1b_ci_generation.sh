@@ -38,37 +38,23 @@ stop_runner() {
   wait "$runner" 2>/dev/null || true
 }
 cleanup() {
-  set +e
-  stop_runner "$processor_pid"
-  stop_runner "$ingestor_pid"
-  cat /proc/meminfo > "$evidence_dir/host-meminfo.txt"
-  cat /proc/pressure/memory > "$evidence_dir/host-memory-pressure.txt"
-  for c in "$kafka" "$ch"; do
-    docker exec "$c" sh -c 'cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; cat /sys/fs/cgroup/memory.swap.current' > "$evidence_dir/$c-memory.txt" 2>&1
-    docker inspect "$c" --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' >> "$evidence_dir/exit-states.txt" 2>&1
-    docker logs --tail 150 "$c" > "$evidence_dir/$c.log" 2>&1
-    docker stop "$c" >/dev/null 2>&1
-    docker rm "$c" >/dev/null 2>&1
-  done
-  docker network rm "$network" >/dev/null 2>&1
-  rm -rf -- "$task_dir"
+  bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
+
 }
 trap cleanup EXIT
 
 python3 scripts/resource_preflight.py m1b-distributed-small > "$evidence_dir/preflight.json"
-docker network create "$network" >/dev/null
-mkdir -p "$task_dir/kafka" "$task_dir/ch"
-docker run -d --name "$ch" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${ch_port}:8123" --mount "type=bind,src=$task_dir/ch,dst=/var/lib/clickhouse" --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1b.xml,readonly" -e CLICKHOUSE_USER=m1b -e CLICKHOUSE_PASSWORD=m1b_local_only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:24.3-alpine >/dev/null
+docker network create --label "m1b.task=$task_id" "$network" >/dev/null
+
+docker volume create --label "m1b.task=$task_id" "${task_id}-ch-data" >/dev/null
+docker run -d --label "m1b.task=$task_id" --name "$ch" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${ch_port}:8123" --mount "type=volume,src=${task_id}-ch-data,dst=/var/lib/clickhouse" --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1b.xml,readonly" -e CLICKHOUSE_USER=m1b -e CLICKHOUSE_PASSWORD=m1b_local_only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:24.3-alpine >/dev/null
 m1b_auth_prepare "$task_dir"
 m1b_auth_start_broker "$kafka" "$network" "$task_dir" "$kafka_port" "$kafka_port"
 
-for i in $(seq 1 45); do
-  if docker exec "$ch" clickhouse-client --query 'SELECT 1' >/dev/null 2>&1 && docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --list >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-docker exec -i "$ch" clickhouse-client --multiquery < infra/clickhouse/schema.sql
+m1b_wait_ready "$kafka" "$ch" "$evidence_dir/readiness.txt"
+docker exec -i "$ch" clickhouse-client --user m1b --password m1b_local_only --multiquery < infra/clickhouse/schema.sql
 for t in "$topic" "$alerts" "$dlq"; do
-  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --create --topic "$t" --partitions 1 --replication-factor 1
+  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --create --topic "$t" --partitions 1 --replication-factor 1
 done
 m1b_auth_acls "$kafka" "$topic" "$alerts" "$dlq" "$group"
 m1b_auth_client "$task_dir" ingestor
@@ -84,7 +70,7 @@ start_processor() {
   local expected=$1
   local group_id=$2
   local label=$3
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
+  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true KAFKA_SASL_USERNAME=processor KAFKA_SASL_PASSWORD_FILE="$task_dir/creds/processor.password" PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
   processor_pid=$!
 }
 wait_ready() {
@@ -105,7 +91,7 @@ wait_frontier() {
   local target=$1
   local group_id=$2
   for i in $(seq 1 150); do
-    docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/admin.properties --group "$group_id" --describe > "$evidence_dir/broker-${group_id##*.}.txt" 2>&1 || true
+    docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group_id" --describe > "$evidence_dir/broker-${group_id##*.}.txt" 2>&1 || true
     if python3 -c 'import sys; assert any(x.split()[3:5]==[sys.argv[2],sys.argv[2]] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-${group_id##*.}.txt" "$target" 2>/dev/null; then return; fi
     sleep .2
   done
@@ -135,14 +121,14 @@ wait_frontier 2 "$group.first"
 stop_runner "$processor_pid"; processor_pid=
 stop_runner "$ingestor_pid"; ingestor_pid=
 
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --delete --topic "$topic"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --delete --topic "$topic"
 for i in $(seq 1 100); do
   if ! "$topicid_bin" "localhost:$kafka_port" "$topic" > /dev/null 2>&1; then break; fi
   sleep .2
 done
 if "$topicid_bin" "localhost:$kafka_port" "$topic" > /dev/null 2>&1; then echo 'topic not deleted' >&2; exit 1; fi
 for i in $(seq 1 100); do
-  if docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --create --topic "$topic" --partitions 1 --replication-factor 1 > "$evidence_dir/topic-recreate.txt" 2>&1; then break; fi
+  if docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --create --topic "$topic" --partitions 1 --replication-factor 1 > "$evidence_dir/topic-recreate.txt" 2>&1; then break; fi
   sleep .2
 done
 id2=$("$topicid_bin" "localhost:$kafka_port" "$topic")
@@ -166,7 +152,7 @@ for i in $(seq 1 100); do
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-stale-generation.txt"
 stop_runner "$processor_pid"; processor_pid=
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-mismatch.txt" 2>&1
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-mismatch.txt" 2>&1
 python3 -c 'import sys; assert any(x.split()[3] in ("-","0") and x.split()[4]=="1" for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-mismatch.txt"
 start_processor "$id2" "$group.second" recreated
 wait_frontier 1 "$group.second"
@@ -175,7 +161,7 @@ stop_runner "$ingestor_pid"; ingestor_pid=
 # An authorized test writer with the ingestor principal can forge a stale
 # header. The strict processor must stop without DLQ/commit. Protecting the
 # ingestor credential is part of the trusted-writer boundary.
-printf '%s\n' "$(docker exec "$ch" clickhouse-client --query "SELECT payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_generation='$id2' LIMIT 1 FORMAT TSVRaw")" | "$fixture_bin" "localhost:$kafka_port" "$topic" "tenant_id=tenant-a" "schema_version=2" "source_topic_generation=$id1" > "$evidence_dir/forged-producer-ack.txt"
+printf '%s\n' "$(docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_generation='$id2' LIMIT 1 FORMAT TSVRaw")" | "$fixture_bin" "localhost:$kafka_port" "$topic" "tenant_id=tenant-a" "schema_version=2" "source_topic_generation=$id1" > "$evidence_dir/forged-producer-ack.txt"
 start_processor "$id2" "$group.second" forged
 for i in $(seq 1 100); do
   if grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-forged.txt"; then break; fi
@@ -183,13 +169,13 @@ for i in $(seq 1 100); do
 done
 grep -q 'topic generation differs from configured broker incarnation' "$evidence_dir/processor-forged.txt"
 stop_runner "$processor_pid"; processor_pid=
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-forged.txt" 2>&1
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group.second" --describe > "$evidence_dir/broker-forged.txt" 2>&1
 python3 -c 'import sys; assert any(x.split()[3:5]==["1","2"] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-forged.txt"
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/admin.properties --topic "$dlq" > "$evidence_dir/dlq-end-offsets.txt"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-get-offsets --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --topic "$dlq" > "$evidence_dir/dlq-end-offsets.txt"
 python3 - "$evidence_dir/dlq-end-offsets.txt" "$dlq" <<'PY'
 import sys
 assert open(sys.argv[1]).read().strip()==f'{sys.argv[2]}:0:0'
 PY
-docker exec "$ch" clickhouse-client --query "SELECT tenant_id,event_id,payload_hash,source_topic,source_generation,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
-docker exec "$ch" clickhouse-client --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key='client:event:topic-reused' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,event_id,payload_hash,source_topic,source_generation,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key='client:event:topic-reused' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
 python3 scripts/m1b_ci_generation_oracle.py "$evidence_dir" "$topic" "$id1" "$id2"

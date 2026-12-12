@@ -35,42 +35,28 @@ stop_runner() {
   wait "$runner" 2>/dev/null || true
 }
 cleanup() {
-  set +e
-  stop_runner "$first_pid"
-  stop_runner "$second_pid"
-  cat /proc/meminfo > "$evidence_dir/host-meminfo.txt"
-  cat /proc/pressure/memory > "$evidence_dir/host-memory-pressure.txt"
-  for c in "$kafka" "$ch"; do
-    docker exec "$c" sh -c 'cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; cat /sys/fs/cgroup/memory.swap.current' > "$evidence_dir/$c-memory.txt" 2>&1
-    docker inspect "$c" --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' >> "$evidence_dir/exit-states.txt" 2>&1
-    docker logs --tail 150 "$c" > "$evidence_dir/$c.log" 2>&1
-    docker stop "$c" >/dev/null 2>&1
-    docker rm "$c" >/dev/null 2>&1
-  done
-  docker network rm "$network" >/dev/null 2>&1
-  rm -rf -- "$task_dir"
+  bash scripts/m1b_ci_cleanup.sh "$task_id" "$evidence_dir"
+
 }
 trap cleanup EXIT
 
 python3 scripts/resource_preflight.py m1b-distributed-rebalance > "$evidence_dir/preflight.json"
-docker network create "$network" >/dev/null
-mkdir -p "$task_dir/kafka" "$task_dir/ch"
-docker run -d --name "$ch" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${ch_port}:8123" --mount "type=bind,src=$task_dir/ch,dst=/var/lib/clickhouse" --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1b.xml,readonly" -e CLICKHOUSE_USER=m1b -e CLICKHOUSE_PASSWORD=m1b_local_only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:24.3-alpine >/dev/null
+docker network create --label "m1b.task=$task_id" "$network" >/dev/null
+
+docker volume create --label "m1b.task=$task_id" "${task_id}-ch-data" >/dev/null
+docker run -d --label "m1b.task=$task_id" --name "$ch" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${ch_port}:8123" --mount "type=volume,src=${task_id}-ch-data,dst=/var/lib/clickhouse" --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1b.xml,readonly" -e CLICKHOUSE_USER=m1b -e CLICKHOUSE_PASSWORD=m1b_local_only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:24.3-alpine >/dev/null
 m1b_auth_prepare "$task_dir"
 m1b_auth_start_broker "$kafka" "$network" "$task_dir" "$kafka_port" "$kafka_port"
 
-for i in $(seq 1 45); do
-  if docker exec "$ch" clickhouse-client --query 'SELECT 1' >/dev/null 2>&1 && docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --list >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-docker exec -i "$ch" clickhouse-client --multiquery < infra/clickhouse/schema.sql
+m1b_wait_ready "$kafka" "$ch" "$evidence_dir/readiness.txt"
+docker exec -i "$ch" clickhouse-client --user m1b --password m1b_local_only --multiquery < infra/clickhouse/schema.sql
 for t in "$topic" "$alerts" "$dlq"; do
-  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/admin.properties --create --topic "$t" --partitions 1 --replication-factor 1
+  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --create --topic "$t" --partitions 1 --replication-factor 1
 done
 m1b_auth_acls "$kafka" "$topic" "$alerts" "$dlq" "$group"
 m1b_auth_client "$task_dir" processor
 payload='{"name":"m1b.commit","value":11,"timestamp":1797000000000,"host":"commit-host"}'
-printf '%s\n' "$payload" | docker exec -i -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-console-producer --bootstrap-server localhost:9092 --producer.config /task/ingestor.properties --topic "$topic" --producer-property acks=all
+printf '%s\n' "$payload" | docker exec -i -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-console-producer --bootstrap-server localhost:9092 --producer.config /task/creds/ingestor.properties --topic "$topic" --producer-property acks=all
 printf '%s\n' "$payload" > "$evidence_dir/acknowledged-source.jsonl"
 
 
@@ -89,7 +75,7 @@ for i in $(seq 1 400); do
   sleep .1
 done
 [ -f "$barrier/durable" ] || { echo 'old processor never reached durable barrier' >&2; exit 1; }
-docker exec "$ch" clickhouse-client --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-before-revoke.jsonl"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts-before-revoke.jsonl"
 [ -s "$evidence_dir/attempts-before-revoke.jsonl" ] || { echo 'durable marker without ledger row' >&2; exit 1; }
 start_processor new PROCESSOR_METRICS_PORT=19195
 second_pid=$last_pid
@@ -97,19 +83,19 @@ for i in $(seq 1 800); do
   if grep -q 'partitions revoked' "$evidence_dir/processor-old.txt" && grep -q 'partitions assigned' "$evidence_dir/processor-new.txt"; then break; fi
   sleep .1
 done
-docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/admin.properties --group "$group" --describe --members --verbose > "$evidence_dir/group-members.txt"
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group" --describe --members --verbose > "$evidence_dir/group-members.txt"
 grep -q 'partitions revoked' "$evidence_dir/processor-old.txt" || { echo 'old owner did not observe revoke' >&2; exit 1; }
 grep -q 'partitions assigned' "$evidence_dir/processor-new.txt" || { echo 'new owner did not receive assignment' >&2; exit 1; }
 touch "$barrier/release"
 for i in $(seq 1 300); do
-  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/admin.properties --group "$group" --describe > "$evidence_dir/broker-after-rebalance.txt" 2>&1 || true
+  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-consumer-groups --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --group "$group" --describe > "$evidence_dir/broker-after-rebalance.txt" 2>&1 || true
   if grep -q 'released uncommitted batch' "$evidence_dir/processor-old.txt" && python3 -c 'import sys; assert any(x.split()[3:5]==["1","1"] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-after-rebalance.txt" 2>/dev/null; then break; fi
   sleep .1
 done
 grep -q 'released uncommitted batch' "$evidence_dir/processor-old.txt"
 python3 -c 'import sys; assert any(x.split()[3:5]==["1","1"] for x in open(sys.argv[1]) if ".raw" in x)' "$evidence_dir/broker-after-rebalance.txt"
-docker exec "$ch" clickhouse-client --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
-docker exec "$ch" clickhouse-client --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key LIKE '%$topic%' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_topic,source_partition,source_offset,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
+docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,logical_key,source_records,canonical_payload_json FROM observability.metric_events_canonical_v2 WHERE logical_key LIKE '%$topic%' FORMAT JSONEachRow" > "$evidence_dir/canonical.jsonl"
 python3 - "$evidence_dir" "$topic" <<'PY'
 import json,sys
 from pathlib import Path

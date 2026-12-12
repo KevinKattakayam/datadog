@@ -4,7 +4,9 @@
 m1b_auth_prepare() {
   local root=$1
   umask 077
-  python3 - "$root" <<'PY'
+  mkdir -p "$root/creds"
+  chmod 0711 "$root"
+  python3 - "$root/creds" <<'PY'
 import pathlib, secrets, sys
 root = pathlib.Path(sys.argv[1])
 passwords = {name: secrets.token_urlsafe(24) for name in ('broker', 'admin', 'ingestor', 'processor', 'outsider')}
@@ -16,16 +18,21 @@ server += ''.join(' user_' + name + '="' + password + '"\n' for name, password i
 for name, password in passwords.items():
     (root / (name + '.properties')).write_text('security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="' + name + '" password="' + password + '";\n')
 PY
+  chown -R "$(id -u):1000" "$root/creds"
+  chmod 0750 "$root/creds"
+  chmod 0640 "$root/creds"/*
 }
 
 m1b_auth_start_broker() {
   local broker=$1 network=$2 root=$3 host_port=$4 advertised_port=$5
-  docker run -d --name "$broker" --hostname "$broker" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${host_port}:29092" --mount "type=bind,src=$root/kafka,dst=/var/lib/kafka/data" --mount "type=bind,src=$root,dst=/task,readonly" -e KAFKA_OPTS=-Djava.security.auth.login.config=/task/kafka_server_jaas.conf -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_LISTENERS=SASL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,SASL_HOST://0.0.0.0:29092 -e KAFKA_ADVERTISED_LISTENERS="SASL://$broker:9092,SASL_HOST://localhost:$advertised_port" -e KAFKA_CONTROLLER_QUORUM_VOTERS="1@$broker:9093" -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT -e KAFKA_INTER_BROKER_LISTENER_NAME=SASL -e KAFKA_SASL_ENABLED_MECHANISMS=PLAIN -e KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN -e KAFKA_AUTHORIZER_CLASS_NAME=org.apache.kafka.metadata.authorizer.StandardAuthorizer -e KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false -e 'KAFKA_SUPER_USERS=User:admin;User:broker;User:ANONYMOUS' -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false -e KAFKA_HEAP_OPTS='-Xms256M -Xmx256M' -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk confluentinc/cp-kafka:7.6.0 >/dev/null
+  local volume="${broker%-kafka}-kafka-data"
+  docker volume create --label "m1b.task=${broker%-kafka}" "$volume" >/dev/null
+  docker run -d --label "m1b.task=${broker%-kafka}" --name "$broker" --hostname "$broker" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${host_port}:29092" --mount "type=volume,src=$volume,dst=/var/lib/kafka/data" --mount "type=bind,src=$root/creds,dst=/task/creds,readonly" -e KAFKA_OPTS=-Djava.security.auth.login.config=/task/creds/kafka_server_jaas.conf -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_LISTENERS=SASL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,SASL_HOST://0.0.0.0:29092 -e KAFKA_ADVERTISED_LISTENERS="SASL://$broker:9092,SASL_HOST://localhost:$advertised_port" -e KAFKA_CONTROLLER_QUORUM_VOTERS="1@$broker:9093" -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT -e KAFKA_INTER_BROKER_LISTENER_NAME=SASL -e KAFKA_SASL_ENABLED_MECHANISMS=PLAIN -e KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN -e KAFKA_AUTHORIZER_CLASS_NAME=org.apache.kafka.metadata.authorizer.StandardAuthorizer -e KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false -e 'KAFKA_SUPER_USERS=User:admin;User:broker;User:ANONYMOUS' -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false -e KAFKA_HEAP_OPTS='-Xms256M -Xmx256M' -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk confluentinc/cp-kafka:7.6.0 >/dev/null
 }
 
 m1b_auth_admin() {
   local broker=$1; shift
-  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$broker" "$@" --bootstrap-server localhost:9092 --command-config /task/admin.properties
+  docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$broker" "$@" --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties
 }
 
 m1b_auth_acls() {
@@ -44,4 +51,47 @@ m1b_auth_client() {
   local root=$1 principal=$2
   export KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT KAFKA_SASL_MECHANISM=PLAIN
   export KAFKA_SASL_USERNAME="$principal" KAFKA_SASL_PASSWORD_FILE="$root/$principal.password"
+}
+
+
+m1b_wait_ready() {
+  local kafka=$1 clickhouse=$2 evidence=$3
+  local ready=0
+  for _ in $(seq 1 60); do
+    local ks cs
+    ks=$(docker inspect -f '{{.State.Status}}' "$kafka" 2>/dev/null || true)
+    cs=$(docker inspect -f '{{.State.Status}}' "$clickhouse" 2>/dev/null || true)
+    if [[ "$ks" != running || "$cs" != running ]]; then
+      echo "service exited before readiness kafka=$ks clickhouse=$cs" | tee -a "$evidence" >&2
+      docker logs --tail 200 "$kafka" >> "$evidence" 2>&1 || true
+      docker logs --tail 200 "$clickhouse" >> "$evidence" 2>&1 || true
+      return 1
+    fi
+    if docker exec "$clickhouse" clickhouse-client --user m1b --password m1b_local_only --query 'SELECT 1' >/dev/null 2>&1 && docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --list >/dev/null 2>&1; then
+      echo ready >> "$evidence"; return 0
+    fi
+    sleep 1
+  done
+  echo 'Kafka/ClickHouse readiness timed out' | tee -a "$evidence" >&2
+  docker logs --tail 200 "$kafka" >> "$evidence" 2>&1 || true
+  docker logs --tail 200 "$clickhouse" >> "$evidence" 2>&1 || true
+  return 1
+}
+
+m1b_wait_kafka() {
+  local kafka=$1 evidence=$2
+  for _ in $(seq 1 60); do
+    local state
+    state=$(docker inspect -f '{{.State.Status}}' "$kafka" 2>/dev/null || true)
+    if [[ "$state" != running ]]; then
+      echo "Kafka exited before readiness: $state" | tee -a "$evidence" >&2
+      docker logs --tail 200 "$kafka" >> "$evidence" 2>&1 || true
+      return 1
+    fi
+    if docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 --command-config /task/creds/admin.properties --list >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  echo 'Kafka readiness timed out' | tee -a "$evidence" >&2
+  docker logs --tail 200 "$kafka" >> "$evidence" 2>&1 || true
+  return 1
 }

@@ -31,7 +31,7 @@ PY
   done
   chmod 0750 "$root/creds"
   chmod 0640 "$root/creds"/*
-  sudo -n chgrp -- 1000 "${files[@]}"
+  sudo -n chgrp -- 1000 "${files[@]}" || { echo 'task credential group assignment failed' >&2; return 1; }
   for file in "${files[@]}"; do
     [[ $(stat -c %u:%g "$file") == "$(id -u):1000" ]] || { echo 'credential ownership verification failed' >&2; return 1; }
   done

@@ -18,7 +18,23 @@ class FixtureLifecycleTests(unittest.TestCase):
         self.bin.mkdir()
         self.docker_log = self.temp / "docker-calls"
         self.sudo_log = self.temp / "sudo-calls"
-        (self.bin / "sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MOCK_SUDO_LOG\"\nexec \"$@\"\n")
+        (self.bin / "sudo").write_text("""#!/bin/sh
+printf '%s\\n' "$@" > "$MOCK_SUDO_LOG"
+[ "$1" = -n ] && [ "$2" = chgrp ] && [ "$3" = -- ] && [ "$4" = 1000 ] || exit 2
+[ "${MOCK_SUDO_FAIL:-0}" = 0 ]
+""")
+        (self.bin / "stat").write_text("""#!/bin/sh
+if [ "$1" = -c ] && [ "$2" = %u:%g ]; then
+  uid=$(/usr/bin/stat -c %u "$3") || exit 1
+  if [ -f "$MOCK_SUDO_LOG" ] && grep -Fxq -- "$3" "$MOCK_SUDO_LOG"; then
+    printf '%s:1000\\n' "$uid"
+  else
+    printf '%s:999\\n' "$uid"
+  fi
+else
+  exec /usr/bin/stat "$@"
+fi
+""")
         (self.bin / "docker").write_text("""#!/bin/sh
 printf '%s\\n' "$*" >> "$MOCK_DOCKER_LOG"
 case "$1 $2" in
@@ -51,7 +67,6 @@ exit 1
             self.assertEqual(result.stdout, str(root / "creds/ingestor.password"))
             self.assertEqual((root / "creds").stat().st_mode & 0o777, 0o750)
             self.assertEqual((root / "creds/ingestor.password").stat().st_mode & 0o777, 0o640)
-            self.assertEqual((root / "creds/ingestor.password").stat().st_gid, 1000)
             self.assertEqual((root / "creds/ingestor.password").stat().st_uid, os.getuid())
             for file in (root / "creds").iterdir():
                 self.assertEqual(file.stat().st_mode & 0o777, 0o640)
@@ -59,6 +74,15 @@ exit 1
             sudo_args = self.sudo_log.read_text().splitlines()
             self.assertEqual(sudo_args[:4], ["-n", "chgrp", "--", "1000"])
             self.assertEqual(set(sudo_args[4:]), {str(root / "creds"), *(str(p) for p in (root / "creds").iterdir())})
+        finally:
+            shutil.rmtree(root)
+
+    def test_failed_group_assignment_rejects_credentials(self):
+        root = pathlib.Path(subprocess.check_output(["mktemp", "-d", "/tmp/m1b-auth-ci.XXXXXX"], text=True).strip())
+        try:
+            result = self.call(["bash", "-c", 'source scripts/m1b_ci_kafka_auth.sh; m1b_auth_prepare "$1"', "bash", str(root)], MOCK_SUDO_FAIL="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(self.sudo_log.exists())
         finally:
             shutil.rmtree(root)
 

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Host-only regressions for bounded task process groups and port reuse."""
 import json
-import os
 import pathlib
-import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +26,7 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.monitors = []
 
     def tearDown(self):
+        incomplete = []
         for proc, status in self.monitors:
             if proc.poll() is None:
                 proc.terminate()
@@ -39,13 +38,12 @@ class ProcessLifecycleTests(unittest.TestCase):
             if status.exists():
                 lifecycle = json.loads(status.read_text())
                 if not lifecycle['group_stopped']:
-                    # The recorded PGID is a task-owned session. It cannot be
-                    # reused while any member is still alive.
-                    try:
-                        os.killpg(lifecycle['group_id'], signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    # The status file alone does not prove current PGID
+                    # ownership. Never signal an old numeric group ID here.
+                    incomplete.append(str(status))
         self.temp.cleanup()
+        if incomplete:
+            self.fail(f'monitors did not prove group cleanup: {incomplete}')
 
     def start(self, code):
         status = self.root / f'status-{len(self.monitors)}.json'
@@ -100,6 +98,36 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 143)
         self.assertTrue(json.loads(status.read_text())['group_stopped'])
         self.assert_port_reusable(port)
+
+    def test_status_publication_failure_reaps_child(self):
+        # A directory cannot be replaced by the monitor's status file. This
+        # exercises failure immediately after Popen, inside the cleanup block.
+        status = self.root / 'invalid-status.json'
+        status.mkdir()
+        marker = f'm1b-status-failure-{time.monotonic_ns()}'
+        code = f'import time; time.sleep(60)  # {marker}'
+        cmd = [sys.executable, str(RUNNER), '--timeout', '8', '--address-gib', '1',
+               '--reserve-gib', '2', '--rss-mib', '64', '--status-file', str(status),
+               '--', sys.executable, '-c', code]
+        result = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=12)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Is a directory', result.stderr)
+        processes = subprocess.run(['ps', '-eo', 'args='], capture_output=True, text=True, check=True)
+        self.assertFalse(any(marker in line and 'time.sleep(60)' in line
+                             for line in processes.stdout.splitlines()), processes.stdout)
+
+    def test_status_is_complete_during_shutdown(self):
+        port = free_port(); marker = self.root / 'atomic-ready'
+        proc, status = self.start(self.listener_code(port, marker))
+        self.wait_marker(marker)
+        self.assertFalse(json.loads(status.read_text())['group_stopped'])
+        proc.terminate()
+        while proc.poll() is None:
+            state = json.loads(status.read_text())
+            self.assertEqual(state['monitor_pid'], proc.pid)
+            time.sleep(.01)
+        proc.communicate(timeout=12)
+        self.assertTrue(json.loads(status.read_text())['group_stopped'])
 
     def test_registered_runner_shutdown_and_readiness(self):
         port = free_port(); marker = self.root / 'registered-ready'; status = self.root / 'registered-status.json'

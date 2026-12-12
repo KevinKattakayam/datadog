@@ -6,6 +6,7 @@ import os
 import resource
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -32,12 +33,38 @@ baseline = mem()['SwapTotal'] - mem()['SwapFree']
 limit = int(a.address_gib * 1024**3)
 def setup():
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-proc = subprocess.Popen(cmd, start_new_session=True, preexec_fn=setup)
-if a.status_file:
-    a.status_file.write_text(json.dumps({'monitor_pid': os.getpid(), 'group_id': proc.pid, 'group_stopped': False}) + '\n')
+proc = None
 start = time.monotonic()
 peak_rss = 0
 reason = None
+
+def publish_status(group_stopped):
+    if not a.status_file:
+        return
+    # A reader sees either the complete old state or the complete new state.
+    # Never write JSON in place over a previous lifecycle record.
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                         prefix=f'.{a.status_file.name}.',
+                                         dir=a.status_file.parent, delete=False) as out:
+            tmp = Path(out.name)
+            json.dump({'monitor_pid': os.getpid(), 'group_id': proc.pid,
+                       'group_stopped': group_stopped}, out)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, a.status_file)
+        # Persist the directory entry as well as the complete JSON payload.
+        directory_fd = os.open(a.status_file.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
 def on_signal(signum, _frame):
     global reason
     reason = f'signal {signum}'
@@ -72,6 +99,11 @@ def stop_group():
         raise RuntimeError(f'task process group {proc.pid} did not stop')
 
 try:
+    if reason is None:
+        proc = subprocess.Popen(cmd, start_new_session=True, preexec_fn=setup)
+        publish_status(False)
+    else:
+        raise SystemExit(128 + int(reason.split()[1]))
     while not child_exited() and reason is None:
         stats = mem()
         swapped = stats['SwapTotal'] - stats['SwapFree']
@@ -86,11 +118,11 @@ try:
         if reason is None:
             time.sleep(.5)
 finally:
-    try:
-        stop_group()
-    finally:
-        if a.status_file:
-            a.status_file.write_text(json.dumps({'monitor_pid': os.getpid(), 'group_id': proc.pid, 'group_stopped': not group_members()}) + '\n')
+    if proc is not None:
+        try:
+            stop_group()
+        finally:
+            publish_status(not group_members())
 rc = proc.wait()
 print(json.dumps({'command':cmd,'exit_code':rc,'stop_reason':reason,'peak_process_group_rss_bytes':peak_rss,'elapsed_seconds':round(time.monotonic()-start,2)}))
 raise SystemExit(124 if reason == 'timeout' else 128 + int(reason.split()[1]) if reason and reason.startswith('signal ') else 124 if reason else rc)

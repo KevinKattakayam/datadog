@@ -2,6 +2,7 @@
 """Host-only regressions for bounded task process groups and port reuse."""
 import json
 import pathlib
+import shlex
 import socket
 import subprocess
 import sys
@@ -175,6 +176,136 @@ m1b_wait_runner_file "$pid" "{ready}" proxy
             result = subprocess.run(['bash', '-c', command], cwd=REPO, capture_output=True, text=True, timeout=12)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('proxy exited before readiness', result.stderr)
+
+    def test_generation_background_monitors_identity_restart_and_port_reuse(self):
+        port = free_port()
+        root = self.root/'m1b-generation-ci.ABC123'
+        (root/'creds').mkdir(parents=True)
+        for principal in ('ingestor', 'processor'):
+            (root/'creds'/f'{principal}.password').write_text('test-only')
+        env_file = self.root/'child-environments.jsonl'
+        status_files = [self.root/f'{principal}-status.json' for principal in ('ingestor','processor')]
+        commands = []
+        for principal, status in zip(('ingestor','processor'), status_files):
+            marker = self.root/f'{principal}-ready'
+            code = ("import json,os,pathlib,socket,time;"
+                    f"s=socket.socket();s.bind(('127.0.0.1',{port}));s.listen();"
+                    f"pathlib.Path({str(env_file)!r}).open('a').write(json.dumps({{'role':os.environ['KAFKA_SASL_USERNAME'],'password_file':os.environ['KAFKA_SASL_PASSWORD_FILE']}})+'\\n');"
+                    f"pathlib.Path({str(marker)!r}).write_text('ready');time.sleep(60)")
+            commands.append(f'''m1b_generation_start {shlex.quote(str(root))} {principal} {shlex.quote(str(self.root/f'{principal}.log'))} {shlex.quote(str(status))} python3 scripts/run_bounded.py --timeout 8 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file {shlex.quote(str(status))} -- python3 -c {shlex.quote(code)}
+pid=$M1B_GENERATION_PID
+m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} {principal}
+python3 - "$pid" {shlex.quote(str(status))} <<'PY'
+import json,sys
+assert json.load(open(sys.argv[2]))['monitor_pid']==int(sys.argv[1])
+PY
+test "$KAFKA_SASL_USERNAME" = sentinel
+m1b_stop_runner "$pid"
+''')
+        command = f'''set -euo pipefail
+source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_generation_principal.sh
+source scripts/m1b_ci_processes.sh
+export KAFKA_SASL_USERNAME=sentinel KAFKA_SASL_PASSWORD_FILE=sentinel
+sleep 30 & unrelated=$!
+trap 'm1b_cleanup_processes || true; kill "$unrelated" 2>/dev/null || true; wait "$unrelated" 2>/dev/null || true' EXIT
+{commands[0]}
+kill -0 "$unrelated"
+{commands[1]}
+kill -0 "$unrelated"
+'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for status in status_files:
+            self.assertTrue(json.loads(status.read_text())['group_stopped'])
+        environments = [json.loads(line) for line in env_file.read_text().splitlines()]
+        self.assertEqual([row['role'] for row in environments], ['ingestor','processor'])
+        self.assertEqual([row['password_file'] for row in environments],
+                         [str(root/'creds'/f'{principal}.password') for principal in ('ingestor','processor')])
+        self.assert_port_reusable(port)
+        self.assertEqual(json.loads((self.root/'host-process-cleanup.json').read_text()),
+                         {'registered_count':2,'verified':True})
+
+    def test_generation_background_early_exit_and_setup_failures(self):
+        root = self.root/'m1b-generation-ci.ABC123'
+        (root/'creds').mkdir(parents=True)
+        (root/'creds/processor.password').write_text('test-only')
+        status = self.root/'early-status.json'
+        command = f'''set -euo pipefail
+source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_generation_principal.sh
+source scripts/m1b_ci_processes.sh
+if m1b_generation_start {shlex.quote(str(root))} ingestor {shlex.quote(str(self.root/'missing.log'))} {shlex.quote(str(self.root/'missing-status.json'))} true; then exit 40; fi
+m1b_generation_start {shlex.quote(str(root))} processor {shlex.quote(str(self.root/'early.log'))} {shlex.quote(str(status))} python3 scripts/run_bounded.py --timeout 8 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file {shlex.quote(str(status))} -- python3 -c 'import sys; sys.exit(7)'
+pid=$M1B_GENERATION_PID
+set +e
+wait "$pid"
+rc=$?
+set -e
+test "$rc" = 7
+m1b_stop_runner "$pid"
+m1b_cleanup_processes
+'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(status.read_text())['group_stopped'], True)
+        self.assertFalse((self.root/'missing.log').exists())
+
+    def test_generation_monitor_start_failure_is_not_verified_cleanup(self):
+        root = self.root/'m1b-generation-ci.ABC123'
+        (root/'creds').mkdir(parents=True)
+        (root/'creds/processor.password').write_text('test-only')
+        status = self.root/'missing-monitor-status.json'
+        command = f'''set -euo pipefail
+source scripts/m1b_ci_kafka_auth.sh
+source scripts/m1b_ci_generation_principal.sh
+source scripts/m1b_ci_processes.sh
+m1b_generation_start {shlex.quote(str(root))} processor {shlex.quote(str(self.root/'missing-monitor.log'))} {shlex.quote(str(status))} /definitely/not/a/monitor
+pid=$M1B_GENERATION_PID
+set +e
+wait "$pid"
+monitor_rc=$?
+m1b_cleanup_processes
+cleanup_rc=$?
+set -e
+test "$monitor_rc" -ne 0 && test "$cleanup_rc" -ne 0
+'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(status.exists())
+        self.assertEqual(json.loads((self.root/'host-process-cleanup.json').read_text()),
+                         {'registered_count':1,'verified':False})
+
+    def test_host_cleanup_gate_blocks_next_fixture_on_unverified_process(self):
+        task = self.root/'generation'
+        task.mkdir()
+        (task/'task-id.txt').write_text('m1b-generation-ci.ABC123\n')
+        status = task/'processor-status.json'
+        status.write_text(json.dumps({'monitor_pid':12345,'group_stopped':False})+'\n')
+        (task/'host-process-registered.tsv').write_text(f'12345\t{status}\n')
+        (task/'host-process-cleanup.json').write_text('{"registered_count":1,"verified":false}\n')
+        sentinel = self.root/'next-fixture-started'
+        command = f'''python3 scripts/m1b_ci_host_cleanup_gate.py {shlex.quote(str(task))} failure success && touch {shlex.quote(str(sentinel))}'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(sentinel.exists())
+        self.assertEqual(json.loads((task/'host-cleanup-gate.json').read_text())['classification'], 'cleanup_unverified')
+        status.write_text(json.dumps({'monitor_pid':12345,'group_stopped':True})+'\n')
+        (task/'host-process-cleanup.json').write_text('{"registered_count":1,"verified":true}\n')
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(sentinel.exists())
+        self.assertEqual(json.loads((task/'host-cleanup-gate.json').read_text())['classification'],
+                         'scenario_failure_cleanup_verified')
+        skipped = self.root/'skipped'
+        result = subprocess.run(['python3','scripts/m1b_ci_host_cleanup_gate.py',str(skipped),'skipped','skipped'],
+                                cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        workflow = (REPO/'.github/workflows/m1b-distributed-manual.yml').read_text()
+        self.assertLess(workflow.index('id: generation'),
+                        workflow.index('Verify generation host-process cleanup before compatibility'))
+        self.assertLess(workflow.index('Verify generation host-process cleanup before compatibility'),
+                        workflow.index('id: compatibility'))
 
 
 if __name__ == '__main__':

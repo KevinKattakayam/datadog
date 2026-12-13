@@ -55,17 +55,15 @@ printf '%s:tenant-a\n' "$(printf %s m1b-local-test-key | sha256sum | cut -d' ' -
 start_ingestor() {
   local configured=$1
   local label=$2
-  m1b_generation_as "$task_dir" ingestor env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_GENERATION="$configured" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 --status-file "$evidence_dir/ingestor-$label-status.json" -- "$ingestor_bin" > "$evidence_dir/ingestor-$label.txt" 2>&1 &
-  ingestor_pid=$!
-  m1b_register_runner "$ingestor_pid" "$evidence_dir/ingestor-$label-status.json"
+  m1b_generation_start "$task_dir" ingestor "$evidence_dir/ingestor-$label.txt" "$evidence_dir/ingestor-$label-status.json" env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_GENERATION="$configured" API_KEYS_PATH="$task_dir/keys" INGESTOR_PORT=18080 INGESTOR_DRAIN_DELAY_SECONDS=1 python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 128 --status-file "$evidence_dir/ingestor-$label-status.json" -- "$ingestor_bin"
+  ingestor_pid=$M1B_GENERATION_PID
 }
 start_processor() {
   local expected=$1
   local group_id=$2
   local label=$3
-  m1b_generation_as "$task_dir" processor env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$label-status.json" -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
-  processor_pid=$!
-  m1b_register_runner "$processor_pid" "$evidence_dir/processor-$label-status.json"
+  m1b_generation_start "$task_dir" processor "$evidence_dir/processor-$label.txt" "$evidence_dir/processor-$label-status.json" env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group_id" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_EXPECTED_TOPIC_GENERATION="$expected" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 130 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$evidence_dir/processor-$label-status.json" -- "$processor_bin"
+  processor_pid=$M1B_GENERATION_PID
 }
 wait_ready() {
   for i in $(seq 1 100); do

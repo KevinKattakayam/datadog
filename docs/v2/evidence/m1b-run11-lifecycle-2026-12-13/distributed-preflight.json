@@ -1,0 +1,147 @@
+{
+  "profile": "m1b-distributed-small",
+  "incremental_peak_estimate_gib": 2.5,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953346560,
+    "MemFree": 491016192,
+    "MemAvailable": 2916880384,
+    "Buffers": 198131712,
+    "Cached": 2864979968,
+    "SwapCached": 71069696,
+    "Active": 3298508800,
+    "Inactive": 2970386432,
+    "Active(anon)": 2848382976,
+    "Inactive(anon)": 1016971264,
+    "Active(file)": 450125824,
+    "Inactive(file)": 1953415168,
+    "Unevictable": 289923072,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1374416896,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 3547136,
+    "Writeback": 0,
+    "AnonPages": 3470725120,
+    "Mapped": 842539008,
+    "Shmem": 659570688,
+    "KReclaimable": 339238912,
+    "Slab": 632750080,
+    "SReclaimable": 339238912,
+    "SUnreclaim": 293511168,
+    "KernelStack": 19431424,
+    "PageTables": 63328256,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124150784,
+    "Committed_AS": 22709149696,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 56090624,
+    "VmallocChunk": 0,
+    "Percpu": 8880128,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 455081984,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 231645184,
+    "DirectMap2M": 5836374016,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 2916880384,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-f5444ba6-f507-4067-b867-c63d7407708f.scope",
+      "memory.max": "max",
+      "memory.current": "1058410496",
+      "memory.swap.max": "max",
+      "memory.swap.current": "18456576",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "1459912704",
+      "memory.swap.max": "max",
+      "memory.swap.current": "20602880",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "5454983168",
+      "memory.swap.max": "max",
+      "memory.swap.current": "215592960",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "6693060608",
+      "memory.swap.max": "max",
+      "memory.swap.current": "696852480",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "6695366656",
+      "memory.swap.max": "max",
+      "memory.swap.current": "699342848",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "6732517376",
+      "memory.swap.max": "max",
+      "memory.swap.current": "699670528",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    1.8974609375,
+    1.4384765625,
+    1.27490234375
+  ],
+  "disk_free_bytes": {
+    "/media/kevin/shared/datadog": 54268395520,
+    "/tmp": 31383883776
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "      3 python3         13440 83.3",
+    "      1 codex           12160 10.0",
+    "      4 ps               4224  0.0",
+    "      2 bash             3328  0.0"
+  ],
+  "docker": {
+    "exit_code": 1,
+    "stderr": "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+  },
+  "admitted": false,
+  "reasons": [
+    "insufficient memory including 2 GiB reserve",
+    "container inventory unavailable"
+  ]
+}

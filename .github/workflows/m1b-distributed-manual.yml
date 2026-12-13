@@ -184,64 +184,100 @@ jobs:
         continue-on-error: true
         run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/crash-recovery crash
       - name: Clean task resources after crash recovery
+        id: cleanup_crash
         if: ${{ always() && steps.crash_recovery.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/crash-recovery/task-id.txt)" m1b-artifacts/crash-recovery
+      - name: Verify crash host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/crash-recovery '${{ steps.crash_recovery.outcome }}' '${{ steps.cleanup_crash.outcome }}'
       - name: Lost ClickHouse acknowledgement with current authenticated processor
         id: db_ack_recovery
         continue-on-error: true
         run: timeout 12m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/db-ack-recovery db-ack
       - name: Clean task resources after database acknowledgement recovery
+        id: cleanup_db_ack
         if: ${{ always() && steps.db_ack_recovery.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/db-ack-recovery/task-id.txt)" m1b-artifacts/db-ack-recovery
+      - name: Verify database-acknowledgement host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/db-ack-recovery '${{ steps.db_ack_recovery.outcome }}' '${{ steps.cleanup_db_ack.outcome }}'
       - name: OffsetCommit request never reaches broker
         id: request_loss
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/request-loss drop-request
       - name: Clean task resources after request-loss
+        id: cleanup_request
         if: ${{ always() && steps.request_loss.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/request-loss/task-id.txt)" m1b-artifacts/request-loss
+      - name: Verify request-loss host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/request-loss '${{ steps.request_loss.outcome }}' '${{ steps.cleanup_request.outcome }}'
       - name: Broker accepts OffsetCommit but response is withheld
         id: response_loss
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_offset_commit.sh m1b-build/current-processor m1b-artifacts/response-loss drop-response
       - name: Clean task resources after response-loss
+        id: cleanup_response
         if: ${{ always() && steps.response_loss.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/response-loss/task-id.txt)" m1b-artifacts/response-loss
+      - name: Verify response-loss host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/response-loss '${{ steps.response_loss.outcome }}' '${{ steps.cleanup_response.outcome }}'
       - name: Stale group generation is rejected by broker
         id: stale_commit
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_stale_commit.sh m1b-build/current-processor m1b-artifacts/stale-commit
       - name: Clean task resources after stale-commit
+        id: cleanup_stale
         if: ${{ always() && steps.stale_commit.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/stale-commit/task-id.txt)" m1b-artifacts/stale-commit
+      - name: Verify stale-commit host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/stale-commit '${{ steps.stale_commit.outcome }}' '${{ steps.cleanup_stale.outcome }}'
       - name: In-flight durable-write rebalance
         id: rebalance
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_rebalance.sh m1b-build/current-processor m1b-artifacts/rebalance m1b-build/kafkafixture m1b-build/groupoffset
       - name: Clean task resources after rebalance
+        id: cleanup_rebalance
         if: ${{ always() && steps.rebalance.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/rebalance/task-id.txt)" m1b-artifacts/rebalance
+      - name: Verify rebalance host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/rebalance '${{ steps.rebalance.outcome }}' '${{ steps.cleanup_rebalance.outcome }}'
       - name: Topic incarnation and trusted metadata boundary
         id: generation
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_generation.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/generation m1b-build/groupoffset
       - name: Clean task resources after generation
+        id: cleanup_generation
         if: ${{ always() && steps.generation.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/generation/task-id.txt)" m1b-artifacts/generation
+      - name: Verify generation host-process cleanup before compatibility
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/generation '${{ steps.generation.outcome }}' '${{ steps.cleanup_generation.outcome }}'
       - name: Protected-topic compatibility and unsupported version
         id: compatibility
         continue-on-error: true
         run: timeout 18m bash scripts/m1b_ci_compat.sh m1b-build/current-processor m1b-build/current-ingestor m1b-build/baseline-processor m1b-build/baseline-ingestor m1b-build/topicid m1b-build/kafkafixture m1b-artifacts/compatibility m1b-build/dlqobserver
       - name: Clean task resources after compatibility
+        id: cleanup_compatibility
         if: ${{ always() && steps.compatibility.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/compatibility/task-id.txt)" m1b-artifacts/compatibility
+      - name: Verify compatibility host-process cleanup before next fixture
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/compatibility '${{ steps.compatibility.outcome }}' '${{ steps.cleanup_compatibility.outcome }}'
       - name: Verify raw-topic writer and topic-administration ACLs
         id: writer_auth
         continue-on-error: true
         run: timeout 10m bash scripts/m1b_ci_writer_auth.sh m1b-build/kafkafixture m1b-artifacts/writer-auth
       - name: Clean task resources after writer-auth
+        id: cleanup_writer_auth
         if: ${{ always() && steps.writer_auth.outcome != 'skipped' }}
         run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-artifacts/writer-auth/task-id.txt)" m1b-artifacts/writer-auth
+      - name: Verify writer-auth host-process cleanup
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-artifacts/writer-auth '${{ steps.writer_auth.outcome }}' '${{ steps.cleanup_writer_auth.outcome }}'
       - name: Preserve outcome matrix and fail on any required scenario
         if: always()
         env:

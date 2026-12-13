@@ -29,6 +29,15 @@ def rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
+def validate_forged_source(directory):
+    d = Path(directory)
+    payload = json.loads((d/'forged-source.json').read_text())
+    source = json.loads((d/'input.json').read_text())
+    assert payload['tenant_id'] == 'tenant-a' and payload['event_id'] == source['event_id']
+    assert payload['payload_hash'] == semantic_hash(source, 'tenant-a')
+    assert all(payload[k] == source[k] for k in ('name', 'value', 'unit', 'tags', 'timestamp', 'host'))
+
+
 def main(directory, topic, first, second):
     d = Path(directory)
     input_payload = json.loads((d/'input.json').read_text())

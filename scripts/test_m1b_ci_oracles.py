@@ -2,6 +2,8 @@
 import base64
 import json
 import pathlib
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -12,6 +14,7 @@ from m1b_ci_offset_evidence import check as check_offset
 from m1b_ci_rebalance_oracle import callback_partitions, released_partition, transfer, RELEASE_MESSAGE
 from m1b_ci_compat_oracle import check_dlq, compat_input_path
 from m1b_ci_http_inputs import write_inputs
+from m1b_ci_generation_oracle import semantic_hash, validate_forged_source
 
 
 def log_event(message, level='INFO', **fields):
@@ -94,6 +97,64 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(compatibility['input-v2-client.json']['event_id'], 'event:compat-v2')
         self.assertEqual(compatibility['input-legacy-client.json']['name'], 'm1b.compat.legacyclient')
         with self.assertRaises(ValueError): write_inputs(self.d, 'generation', now * 1000)
+
+    def test_generation_principal_transitions_and_failed_publication(self):
+        root = self.d/'task'
+        (root/'creds').mkdir(parents=True)
+        for principal in ('ingestor', 'processor'):
+            (root/'creds'/f'{principal}.password').write_text('test-only')
+        mock = self.d/'kafka-command'
+        mock.write_text('''#!/usr/bin/env bash
+printf '%s %s %s\\n' "$1" "$KAFKA_SASL_USERNAME" "$KAFKA_SASL_PASSWORD_FILE" >> "$MOCK_CALLS"
+if [ "$1" = producer ]; then
+  [ "${MOCK_FAIL_PRODUCER:-0}" = 0 ] || exit 17
+  printf 'acknowledged partition=0 offset=1\\n'
+fi
+''')
+        mock.chmod(0o755)
+        calls = self.d/'calls'
+        auth = pathlib.Path(__file__).parent/'m1b_ci_kafka_auth.sh'
+        helper = pathlib.Path(__file__).parent/'m1b_ci_generation_principal.sh'
+        env = {**os.environ, 'MOCK_CALLS': str(calls)}
+        script = f'''set -euo pipefail
+source "{auth}"
+source "{helper}"
+m1b_generation_as "$1" processor "$2" offset
+m1b_generation_as "$1" ingestor "$2" producer > "$3"
+m1b_generation_as "$1" processor "$2" offset
+m1b_generation_as "$1" processor "$2" processor
+'''
+        ack = self.d/'ack'
+        result = subprocess.run(['bash', '-c', script, 'bash', str(root), str(mock), str(ack)],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(ack.read_text(), 'acknowledged partition=0 offset=1\n')
+        observed = [line.split() for line in calls.read_text().splitlines()]
+        self.assertEqual([line[:2] for line in observed],
+                         [['offset','processor'], ['producer','ingestor'],
+                          ['offset','processor'], ['processor','processor']])
+        for command, principal, password_file in observed:
+            self.assertEqual(password_file, str(root/'creds'/f'{principal}.password'))
+        calls.write_text('')
+        ack.unlink()
+        failed = subprocess.run(['bash', '-c', script, 'bash', str(root), str(mock), str(ack)],
+                                env={**env, 'MOCK_FAIL_PRODUCER': '1'}, capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 17)
+        self.assertEqual(ack.read_text(), '')
+        self.assertEqual([line.split()[0] for line in calls.read_text().splitlines()],
+                         ['offset', 'producer'])
+
+    def test_forged_source_requires_preserved_authorized_payload(self):
+        source = write_inputs(self.d, 'generation', int(time.time()))['input.json']
+        payload = {**source, 'tenant_id':'tenant-a',
+                   'payload_hash': semantic_hash(source, 'tenant-a')}
+        self.write('forged-source.json', json.dumps(payload) + '\n')
+        validate_forged_source(self.d)
+        payload['value'] = 99
+        self.write('forged-source.json', json.dumps(payload) + '\n')
+        with self.assertRaises(AssertionError): validate_forged_source(self.d)
+        self.write('forged-source.json', '')
+        with self.assertRaises(ValueError): validate_forged_source(self.d)
 
     def test_compat_fixture_filenames_and_exact_dlq_bytes(self):
         # Resolve the actual files the oracle reads, including both client names.

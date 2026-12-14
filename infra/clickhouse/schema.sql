@@ -37,6 +37,48 @@ PARTITION BY toYYYYMM(toDateTime(intDiv(event_ts_ms, 1000)))
 ORDER BY (tenant_id, logical_key, source_topic, source_generation, source_partition, source_offset)
 SETTINGS index_granularity = 8192;
 
+-- M1C C4 additive, append-only publication storage. No legacy rollup reads
+-- or processor writes are changed. Readers validate a referenced rebuild;
+-- an unreferenced staged rebuild is never authoritative.
+CREATE TABLE IF NOT EXISTS observability.m1c_rebuilds_v1
+(
+    rebuild_id String,
+    snapshot_id String,
+    manifest_json String,
+    rows_json String,
+    manifest_sha256 String,
+    output_sha256 String,
+    semantic_sha256 String,
+    row_count UInt32
+)
+ENGINE = MergeTree()
+ORDER BY rebuild_id;
+
+CREATE TABLE IF NOT EXISTS observability.m1c_rows_v1
+(
+    rebuild_id String,
+    ordinal UInt32,
+    tenant_id String,
+    row_json String,
+    row_sha256 String
+)
+ENGINE = MergeTree()
+ORDER BY (rebuild_id, ordinal);
+
+CREATE TABLE IF NOT EXISTS observability.m1c_publications_v1
+(
+    scope_id String,
+    revision UInt64,
+    predecessor UInt64,
+    rebuild_id String,
+    publication_id String,
+    kind LowCardinality(String),
+    actor String,
+    record_json String
+)
+ENGINE = MergeTree()
+ORDER BY (scope_id, revision, publication_id);
+
 -- Read-time projection sees late conflicts immediately on the next query.
 -- A single hash is eligible; no insertion/merge order chooses a winner.
 -- These views are NOT a materialized publication or tenant authorization API.

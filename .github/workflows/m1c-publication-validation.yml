@@ -1,0 +1,165 @@
+name: M1C staged publication validation
+
+on:
+  push:
+    branches: [development/m1c-replay-safe-rollups]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1c-publication-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record exact source and commands
+        id: metadata
+        run: |
+          mkdir -p m1c-publication-artifacts
+          git rev-parse HEAD > m1c-publication-artifacts/revision.txt
+          python3 --version > m1c-publication-artifacts/python-version.txt 2>&1
+          go version > m1c-publication-artifacts/go-version.txt 2>&1
+          sha256sum scripts/m1c_publication.py scripts/m1c_publication_roles.py scripts/m1c_ci_tenant_readers.py scripts/m1c_ci_publication.sh scripts/m1c_ch_client.sh scripts/test_m1c_publication.py scripts/m1c_reference.py scripts/m1c_snapshot_export.py tools/m1c-reducer/main.go infra/clickhouse/schema.sql > m1c-publication-artifacts/source-sha256.txt
+          cp .github/workflows/m1c-publication-validation.yml m1c-publication-artifacts/workflow.yml
+          cat > m1c-publication-artifacts/commands.txt <<'EOF'
+          python3 scripts/resource_preflight.py static
+          python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_publication.py
+          python3 scripts/resource_preflight.py go
+          (cd tools/m1c-reducer && GOMAXPROCS=2 GOPROXY=off go test -p 1 -count=1 ./...)
+          (cd tools/m1c-reducer && GOMAXPROCS=2 GOPROXY=off go build -p 1 -o TASK/reducer .)
+          M1C_REDUCER_BIN=TASK/reducer python3 -m unittest -v scripts/test_m1c_reducer.py
+          bash scripts/m1c_ci_publication.sh m1c-publication-artifacts/fixture TASK/reducer
+          python3 scripts/m1c_benchmark_integrity.py m1c-publication-artifacts/benchmark-integrity.json
+          EOF
+      - name: Static admission and Python compile
+        id: static
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py static > m1c-publication-artifacts/static-preflight.json 2>&1
+          admission=$?
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/m1c-c4-pycache"
+          compile=2
+          if [ "$admission" -eq 0 ]; then
+            python3 -m py_compile scripts/m1c_publication.py scripts/m1c_publication_roles.py scripts/m1c_ci_tenant_readers.py scripts/m1c_publication_lock_probe.py scripts/test_m1c_publication.py scripts/m1c_reference.py scripts/m1c_snapshot_export.py scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_reducer.py > m1c-publication-artifacts/compile.txt 2>&1
+            compile=$?
+          fi
+          set -e
+          cat m1c-publication-artifacts/static-preflight.json
+          test ! -f m1c-publication-artifacts/compile.txt || cat m1c-publication-artifacts/compile.txt
+          printf 'admission=%s compile=%s\n' "$admission" "$compile" > m1c-publication-artifacts/static-exits.txt
+          test "$admission" -eq 0 && test "$compile" -eq 0
+      - name: C1, C2 and C4 host-only regressions
+        id: python_tests
+        if: ${{ steps.static.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_publication.py > m1c-publication-artifacts/python-tests.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-publication-artifacts/python-tests.txt
+          printf '%s\n' "$rc" > m1c-publication-artifacts/python-tests-exit.txt
+          test "$rc" -eq 0
+          grep -Eq '^Ran 30 tests in ' m1c-publication-artifacts/python-tests.txt
+          grep -Fxq 'OK' m1c-publication-artifacts/python-tests.txt
+      - name: Go admission, unit tests and bounded build
+        id: go
+        if: ${{ steps.python_tests.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GOMAXPROCS: '2'
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set +e
+          export GOCACHE="$RUNNER_TEMP/m1c-c4-gocache"
+          mkdir -p "$GOCACHE" "$RUNNER_TEMP/m1c-c4-bin"
+          python3 scripts/resource_preflight.py go > m1c-publication-artifacts/go-preflight.json 2>&1
+          admission=$?
+          tests=2 build_admission=2 build=2
+          if [ "$admission" -eq 0 ]; then
+            (cd tools/m1c-reducer && go test -p 1 -count=1 ./...) > m1c-publication-artifacts/go-tests.txt 2>&1
+            tests=$?
+            if [ "$tests" -eq 0 ]; then
+              python3 scripts/resource_preflight.py go > m1c-publication-artifacts/go-build-preflight.json 2>&1
+              build_admission=$?
+              if [ "$build_admission" -eq 0 ]; then
+                (cd tools/m1c-reducer && go build -p 1 -o "$RUNNER_TEMP/m1c-c4-bin/reducer" .) > m1c-publication-artifacts/go-build.txt 2>&1
+                build=$?
+              fi
+            fi
+          fi
+          set -e
+          for file in go-preflight.json go-tests.txt go-build-preflight.json go-build.txt; do
+            test ! -f "m1c-publication-artifacts/$file" || cat "m1c-publication-artifacts/$file"
+          done
+          printf 'admission=%s tests=%s build_admission=%s build=%s\n' "$admission" "$tests" "$build_admission" "$build" > m1c-publication-artifacts/go-exits.txt
+          test "$admission" -eq 0 && test "$tests" -eq 0 && test "$build_admission" -eq 0 && test "$build" -eq 0
+      - name: Accepted C3 exact differential regressions
+        id: c3
+        if: ${{ steps.go.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          M1C_REDUCER_BIN: ${{ runner.temp }}/m1c-c4-bin/reducer
+        run: |
+          set +e
+          python3 -m unittest -v scripts/test_m1c_reducer.py > m1c-publication-artifacts/c3-tests.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-publication-artifacts/c3-tests.txt
+          printf '%s\n' "$rc" > m1c-publication-artifacts/c3-tests-exit.txt
+          test "$rc" -eq 0
+          grep -Eq '^Ran 8 tests in ' m1c-publication-artifacts/c3-tests.txt
+          grep -Fxq 'OK' m1c-publication-artifacts/c3-tests.txt
+      - name: Pinned ClickHouse 24.3 publication fixture
+        id: fixture
+        if: ${{ steps.c3.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          bash scripts/m1c_ci_publication.sh m1c-publication-artifacts/fixture "$RUNNER_TEMP/m1c-c4-bin/reducer" > m1c-publication-artifacts/fixture-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-publication-artifacts/fixture-output.txt
+          printf '%s\n' "$rc" > m1c-publication-artifacts/fixture-exit.txt
+          exit "$rc"
+      - name: Historical benchmark byte counts and hashes
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/m1c_benchmark_integrity.py m1c-publication-artifacts/benchmark-integrity.json > m1c-publication-artifacts/benchmark-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-publication-artifacts/benchmark-output.txt
+          printf '%s\n' "$rc" > m1c-publication-artifacts/benchmark-exit.txt
+          exit "$rc"
+      - name: Fail unless all mandatory C4 gates passed
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          STATIC: ${{ steps.static.outcome }}
+          PYTHON_TESTS: ${{ steps.python_tests.outcome }}
+          GO: ${{ steps.go.outcome }}
+          C3: ${{ steps.c3.outcome }}
+          FIXTURE: ${{ steps.fixture.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'metadata=%s static=%s python_tests=%s go=%s c3=%s fixture=%s benchmarks=%s\n' "$METADATA" "$STATIC" "$PYTHON_TESTS" "$GO" "$C3" "$FIXTURE" "$BENCHMARKS" | tee m1c-publication-artifacts/outcomes.txt
+          test "$METADATA" = success && test "$STATIC" = success && test "$PYTHON_TESTS" = success && test "$GO" = success && test "$C3" = success && test "$FIXTURE" = success && test "$BENCHMARKS" = success
+          grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' m1c-publication-artifacts/fixture/exits.txt
+          grep -Fq 'stored_corruption=denied' m1c-publication-artifacts/fixture/assertions.txt
+      - name: Upload bounded sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1c-publication-${{ github.run_id }}
+          path: m1c-publication-artifacts/
+          retention-days: 7

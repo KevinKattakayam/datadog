@@ -1,8 +1,7 @@
 name: M1C deterministic reducer validation
 
 on:
-  push:
-    branches: [development/m1c-replay-safe-rollups]
+  workflow_dispatch:
 
 permissions:
   contents: read

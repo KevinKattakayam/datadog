@@ -3,9 +3,9 @@ set -euo pipefail
 # Idempotent cleanup restricted to task labels and validated generated names.
 evidence_dir=${2:?usage: m1b_ci_cleanup.sh TASK_ID EVIDENCE_DIR}
 id=${1:?task id required}
-[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m1c-snapshot-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
+[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m1c-(snapshot|publish)-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
 label=m1b.task
-[[ "$id" == m1c-snapshot-ci.* ]] && label=m1c.task
+[[ "$id" == m1c-*-ci.* ]] && label=m1c.task
 mkdir -p "$evidence_dir"
 failed=0
 for suffix in kafka ch; do

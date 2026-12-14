@@ -259,3 +259,13 @@ See `evidence/m1b-manual-workflow-commands.txt` and `M1B_REMOTE_VALIDATION.md`. 
 | Tenant-scoped ClickHouse reads | **GENUINE BLOCKER** | Shared `grafana_ro` can still read legacy dashboard tables across tenants. Require a server-side tenant query boundary and positive own-tenant/negative cross-tenant tests before any tenant-facing release. |
 | Topic recreation | **PASS sequentially; explicit limitation** | Old/new UUID reconciliation passed. Metadata lookup and Produce are not atomic; privileged concurrent recreation requires the documented stop/drain/recreate/restart protocol. |
 | Overall M1B / M1C entry | **DISTRIBUTED GATE PASS; FULL M1B NOT ACCEPTED** | Production-equivalent TLS and tenant/deployment authorization evidence remain. Ledger disabled; M1C entry not satisfied. |
+
+### Focused M1B security implementation candidate — current local branch
+
+| Gate | Status | Evidence / remaining condition |
+| --- | --- | --- |
+| TLS and tenant executable fixtures | **IMPLEMENTED, SERVICE RUNTIME UNVERIFIED** | Separate `validation/m1b-security` workflow; local broker/ClickHouse admissions denied. See `evidence/m1b-security-2026-12-14/README.md`. |
+| Lightweight regressions and current Go fixture binaries | **LOCAL PASS** | 37 tests passed with loopback permission; four required Go binaries built under go admission. Rust build denied by unchanged resource profile. |
+| ClickHouse tenant boundary | **SOURCE CANDIDATE, PINNED RUNTIME PENDING** | Dedicated tenant reader identities with restrictive row policies on five tenant-bearing tables; no DLQ/V2 grants. Operator Grafana remains cross-tenant and must stay operator-only. Fresh/additive and direct SQL negative fixture prepared. |
+| Secure Helm activation | **STATIC PASS** | SASL_SSL, CA and separate Secrets rendered; default ledger false and six invalid V2 configurations rejected. Running deployment unverified. |
+| Overall | **FULL M1B NOT ACCEPTED** | Hosted focused fixture results and deployed controls remain required; nine-scenario correctness baseline retained. |

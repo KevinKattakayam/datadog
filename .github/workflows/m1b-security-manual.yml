@@ -1,0 +1,164 @@
+name: M1B focused security acceptance (candidate branch)
+
+on:
+  push:
+    branches: [validation/m1b-security]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1b-security-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev openssl python3-yaml
+      - name: Record revision and fixture source hashes
+        run: |
+          mkdir -p m1b-security-artifacts m1b-security-build
+          git rev-parse HEAD > m1b-security-artifacts/revision.txt
+          cp .github/workflows/m1b-security-manual.yml m1b-security-artifacts/workflow.yml
+          cat > m1b-security-artifacts/commands.txt <<'EOF'
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py
+          (cd processor && cargo build --locked -j 1)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/ingestor ./cmd/server)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/topicid ./cmd/topicid)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/kafkafixture ./cmd/kafkafixture)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/groupoffset ./cmd/groupoffset)
+          bash scripts/m1b_ci_tls_security.sh m1b-security-build/processor m1b-security-build/ingestor m1b-security-build/topicid m1b-security-build/kafkafixture m1b-security-build/groupoffset m1b-security-artifacts/tls
+          bash scripts/m1b_ci_tenant_access.sh m1b-security-artifacts/tenant
+          helm lint helm/observability-pipeline
+          helm template m1b helm/observability-pipeline --set processor.config.eventLedgerV2=true --set kafka.security.protocol=SASL_SSL --set kafka.security.mechanism=PLAIN --set kafka.security.trustedWriterAclVerified=true --set kafka.security.ingestorUsername=ingestor --set kafka.security.processorUsername=processor --set kafka.security.ingestorPasswordSecret=ingestor-secret --set kafka.security.processorPasswordSecret=processor-secret --set kafka.security.caSecret=kafka-ca --set kafka.rawTopicGeneration=broker-id --set processor.config.expectedTopicGeneration=kafka-id:0123456789abcdef0123456789abcdef > m1b-security-artifacts/helm-secure.yaml
+          python3 scripts/m1b_ci_helm_security.py m1b-security-artifacts/helm-secure.yaml
+          EOF
+          sha256sum scripts/m1b_ci_tls_security.sh scripts/m1b_ci_tls_cert.sh scripts/m1b_ci_tls_oracle.py scripts/m1b_ci_sanitize.py scripts/m1b_ci_tenant_access.sh infra/clickhouse/provision_tenant_reader.py infra/clickhouse/bootstrap.sh infra/clickhouse/init.sh > m1b-security-artifacts/source-sha256.txt
+          uname -a > m1b-security-artifacts/environment.txt
+          go version >> m1b-security-artifacts/environment.txt
+          rustc --version >> m1b-security-artifacts/environment.txt
+          docker version >> m1b-security-artifacts/environment.txt
+      - name: Lightweight security and lifecycle regressions
+        id: lightweight
+        run: |
+          python3 scripts/resource_preflight.py static > m1b-security-artifacts/lightweight-preflight.json
+          set +e
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py > m1b-security-artifacts/lightweight-tests.txt 2>&1
+          rc=$?
+          set -e
+          cat m1b-security-artifacts/lightweight-tests.txt
+          exit "$rc"
+      - name: Build current production clients and fixture observers
+        id: build
+        run: |
+          python3 scripts/resource_preflight.py rust-full > m1b-security-artifacts/rust-preflight.json
+          export CARGO_TARGET_DIR="$PWD/m1b-security-build/target"
+          (cd processor && cargo build --locked -j 1)
+          cp "$CARGO_TARGET_DIR/debug/processor" m1b-security-build/processor
+          rm -rf -- "$CARGO_TARGET_DIR"
+          python3 scripts/resource_preflight.py go > m1b-security-artifacts/go-preflight.json
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/ingestor ./cmd/server)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/topicid ./cmd/topicid)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/kafkafixture ./cmd/kafkafixture)
+          (cd ingestor && go build -p 1 -o ../m1b-security-build/groupoffset ./cmd/groupoffset)
+          sha256sum m1b-security-build/{processor,ingestor,topicid,kafkafixture,groupoffset} > m1b-security-artifacts/binary-sha256.txt
+      - name: Production-client SASL_SSL and broker ACL fixture
+        id: tls
+        continue-on-error: true
+        run: timeout 18m bash scripts/m1b_ci_tls_security.sh m1b-security-build/processor m1b-security-build/ingestor m1b-security-build/topicid m1b-security-build/kafkafixture m1b-security-build/groupoffset m1b-security-artifacts/tls
+      - name: Clean TLS task resources
+        id: cleanup_tls
+        if: ${{ always() && steps.tls.outcome != 'skipped' }}
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-security-artifacts/tls/task-id.txt)" m1b-security-artifacts/tls
+      - name: Verify TLS host-process and Docker cleanup
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-security-artifacts/tls '${{ steps.tls.outcome }}' '${{ steps.cleanup_tls.outcome }}'
+      - name: Pinned ClickHouse tenant authorization and migration fixture
+        id: tenant
+        continue-on-error: true
+        run: timeout 12m bash scripts/m1b_ci_tenant_access.sh m1b-security-artifacts/tenant
+      - name: Clean tenant task resources
+        id: cleanup_tenant
+        if: ${{ always() && steps.tenant.outcome != 'skipped' }}
+        run: bash scripts/m1b_ci_cleanup.sh "$(cat m1b-security-artifacts/tenant/task-id.txt)" m1b-security-artifacts/tenant
+      - name: Verify tenant task cleanup
+        if: always()
+        run: python3 scripts/m1b_ci_host_cleanup_gate.py m1b-security-artifacts/tenant '${{ steps.tenant.outcome }}' '${{ steps.cleanup_tenant.outcome }}'
+      - name: Helm secure and negative activation renders
+        id: helm
+        run: |
+          python3 scripts/resource_preflight.py static > m1b-security-artifacts/helm-preflight.json
+          helm lint helm/observability-pipeline
+          helm template m1b helm/observability-pipeline --set processor.config.eventLedgerV2=true --set kafka.security.protocol=SASL_SSL --set kafka.security.mechanism=PLAIN --set kafka.security.trustedWriterAclVerified=true --set kafka.security.ingestorUsername=ingestor --set kafka.security.processorUsername=processor --set kafka.security.ingestorPasswordSecret=ingestor-secret --set kafka.security.processorPasswordSecret=processor-secret --set kafka.security.caSecret=kafka-ca --set kafka.rawTopicGeneration=broker-id --set processor.config.expectedTopicGeneration=kafka-id:0123456789abcdef0123456789abcdef > m1b-security-artifacts/helm-secure.yaml
+          python3 scripts/m1b_ci_helm_security.py m1b-security-artifacts/helm-secure.yaml
+      - name: Fail on any mandatory fixture or cleanup result
+        if: always()
+        env:
+          LIGHTWEIGHT: ${{ steps.lightweight.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          TLS: ${{ steps.tls.outcome }}
+          TLS_CLEANUP: ${{ steps.cleanup_tls.outcome }}
+          TENANT: ${{ steps.tenant.outcome }}
+          TENANT_CLEANUP: ${{ steps.cleanup_tenant.outcome }}
+          HELM: ${{ steps.helm.outcome }}
+        run: |
+          printf 'lightweight=%s build=%s tls=%s tls_cleanup=%s tenant=%s tenant_cleanup=%s helm=%s\n' "$LIGHTWEIGHT" "$BUILD" "$TLS" "$TLS_CLEANUP" "$TENANT" "$TENANT_CLEANUP" "$HELM" | tee m1b-security-artifacts/outcomes.txt
+          test "$LIGHTWEIGHT" = success && test "$BUILD" = success && test "$TLS" = success && test "$TLS_CLEANUP" = success && test "$TENANT" = success && test "$TENANT_CLEANUP" = success && test "$HELM" = success
+      - name: Retain sanitized security assertions and resources
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1b-security-${{ github.run_id }}
+          path: |
+            m1b-security-artifacts/revision.txt
+            m1b-security-artifacts/workflow.yml
+            m1b-security-artifacts/commands.txt
+            m1b-security-artifacts/source-sha256.txt
+            m1b-security-artifacts/binary-sha256.txt
+            m1b-security-artifacts/environment.txt
+            m1b-security-artifacts/*-preflight.json
+            m1b-security-artifacts/lightweight-tests.txt
+            m1b-security-artifacts/helm-secure.yaml
+            m1b-security-artifacts/outcomes.txt
+            m1b-security-artifacts/tls/assertions.txt
+            m1b-security-artifacts/tls/task-id.txt
+            m1b-security-artifacts/tls/certificate-metadata.txt
+            m1b-security-artifacts/tls/certificate-verification.txt
+            m1b-security-artifacts/tls/reconciliation.txt
+            m1b-security-artifacts/tls/sanitized-diagnostics.txt
+            m1b-security-artifacts/tls/input.json
+            m1b-security-artifacts/tls/attempts.jsonl
+            m1b-security-artifacts/tls/canonical.jsonl
+            m1b-security-artifacts/tls/topic-id.txt
+            m1b-security-artifacts/tls/preflight.json
+            m1b-security-artifacts/tls/http-code.txt
+            m1b-security-artifacts/tls/offset-*.json
+            m1b-security-artifacts/tls/end-*.txt
+            m1b-security-artifacts/tls/host-process-registered.tsv
+            m1b-security-artifacts/tls/host-process-cleanup.json
+            m1b-security-artifacts/tls/host-cleanup-gate.json
+            m1b-security-artifacts/tls/*-final-state.txt
+            m1b-security-artifacts/tls/*-final-memory.txt
+            m1b-security-artifacts/tenant/assertions.txt
+            m1b-security-artifacts/tenant/task-id.txt
+            m1b-security-artifacts/tenant/preflight.json
+            m1b-security-artifacts/tenant/host-cleanup-gate.json
+            m1b-security-artifacts/tenant/*-final-state.txt
+            m1b-security-artifacts/tenant/*-final-memory.txt
+          retention-days: 7

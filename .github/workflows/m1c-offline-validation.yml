@@ -1,8 +1,7 @@
 name: M1C offline oracle validation (candidate branch)
 
 on:
-  push:
-    branches: [development/m1c-replay-safe-rollups]
+  workflow_dispatch:
 
 permissions:
   contents: read

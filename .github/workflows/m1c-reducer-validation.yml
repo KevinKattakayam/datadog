@@ -1,0 +1,159 @@
+name: M1C deterministic reducer validation
+
+on:
+  push:
+    branches: [development/m1c-replay-safe-rollups]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1c-reducer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  reducer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record exact revision and source hashes
+        id: metadata
+        run: |
+          mkdir -p m1c-reducer-artifacts
+          git rev-parse HEAD > m1c-reducer-artifacts/revision.txt
+          python3 --version > m1c-reducer-artifacts/python-version.txt 2>&1
+          go version > m1c-reducer-artifacts/go-version.txt 2>&1
+          sha256sum tools/m1c-reducer/go.mod tools/m1c-reducer/main.go tools/m1c-reducer/main_test.go scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_snapshot_export.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_reducer.py scripts/m1c_reducer_evidence.py > m1c-reducer-artifacts/source-sha256.txt
+          cp .github/workflows/m1c-reducer-validation.yml m1c-reducer-artifacts/workflow.yml
+      - name: Unchanged static resource admission
+        id: static
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py static > m1c-reducer-artifacts/static-preflight.json 2>&1
+          rc=$?
+          set -e
+          cat m1c-reducer-artifacts/static-preflight.json
+          printf '%s\n' "$rc" > m1c-reducer-artifacts/static-exit.txt
+          exit "$rc"
+      - name: Compile Python and run accepted C1 and C2 tests
+        id: prior
+        if: ${{ steps.static.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/m1c-reducer-pycache"
+          python3 -m py_compile scripts/m1c_reference.py scripts/m1c_snapshot_export.py scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_reducer.py scripts/m1c_reducer_evidence.py > m1c-reducer-artifacts/python-compile.txt 2>&1
+          compile_rc=$?
+          python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py > m1c-reducer-artifacts/prior-tests.txt 2>&1
+          tests_rc=$?
+          set -e
+          cat m1c-reducer-artifacts/python-compile.txt m1c-reducer-artifacts/prior-tests.txt
+          printf 'compile=%s tests=%s\n' "$compile_rc" "$tests_rc" > m1c-reducer-artifacts/prior-exits.txt
+          test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0
+          grep -Eq '^Ran 25 tests in ' m1c-reducer-artifacts/prior-tests.txt
+          grep -Fxq 'OK' m1c-reducer-artifacts/prior-tests.txt
+      - name: Unchanged Go resource admission
+        id: go_admission
+        if: ${{ steps.prior.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py go > m1c-reducer-artifacts/go-preflight.json 2>&1
+          rc=$?
+          set -e
+          cat m1c-reducer-artifacts/go-preflight.json
+          printf '%s\n' "$rc" > m1c-reducer-artifacts/go-preflight-exit.txt
+          exit "$rc"
+      - name: Go unit tests and bounded build
+        id: build
+        if: ${{ steps.go_admission.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GOMAXPROCS: '2'
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set +e
+          export GOCACHE="$RUNNER_TEMP/m1c-reducer-gocache"
+          mkdir -p "$GOCACHE" "$RUNNER_TEMP/m1c-reducer-bin"
+          (cd tools/m1c-reducer && go test -p 1 -count=1 ./...) > m1c-reducer-artifacts/go-tests.txt 2>&1
+          tests_rc=$?
+          build_admission_rc=2
+          build_rc=2
+          if [ "$tests_rc" -eq 0 ]; then
+            python3 scripts/resource_preflight.py go > m1c-reducer-artifacts/go-build-preflight.json 2>&1
+            build_admission_rc=$?
+            if [ "$build_admission_rc" -eq 0 ]; then
+              (cd tools/m1c-reducer && go build -p 1 -o "$RUNNER_TEMP/m1c-reducer-bin/reducer" .) > m1c-reducer-artifacts/go-build.txt 2>&1
+              build_rc=$?
+            fi
+          fi
+          set -e
+          cat m1c-reducer-artifacts/go-tests.txt
+          test ! -f m1c-reducer-artifacts/go-build-preflight.json || cat m1c-reducer-artifacts/go-build-preflight.json
+          test ! -f m1c-reducer-artifacts/go-build.txt || cat m1c-reducer-artifacts/go-build.txt
+          printf 'tests=%s build_admission=%s build=%s\n' "$tests_rc" "$build_admission_rc" "$build_rc" > m1c-reducer-artifacts/go-exits.txt
+          test "$tests_rc" -eq 0 && test "$build_admission_rc" -eq 0 && test "$build_rc" -eq 0
+      - name: Exact C1 differential and failure tests
+        id: differential
+        if: ${{ steps.build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          M1C_REDUCER_BIN: ${{ runner.temp }}/m1c-reducer-bin/reducer
+        run: |
+          set +e
+          python3 -m unittest -v scripts/test_m1c_reducer.py > m1c-reducer-artifacts/differential-tests.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-reducer-artifacts/differential-tests.txt
+          printf '%s\n' "$rc" > m1c-reducer-artifacts/differential-exit.txt
+          test "$rc" -eq 0
+          grep -Eq '^Ran 8 tests in ' m1c-reducer-artifacts/differential-tests.txt
+          grep -Fxq 'OK' m1c-reducer-artifacts/differential-tests.txt
+      - name: Retain representative sealed inputs and exact outputs
+        id: evidence
+        if: ${{ steps.differential.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/m1c_reducer_evidence.py m1c-reducer-artifacts/representative "$RUNNER_TEMP/m1c-reducer-bin/reducer" "$(git rev-parse HEAD)" > m1c-reducer-artifacts/evidence-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-reducer-artifacts/evidence-output.txt
+          printf '%s\n' "$rc" > m1c-reducer-artifacts/evidence-exit.txt
+          exit "$rc"
+      - name: Verify all 25 historical benchmark files
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/m1c_benchmark_integrity.py m1c-reducer-artifacts/benchmark-integrity.json > m1c-reducer-artifacts/benchmark-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-reducer-artifacts/benchmark-output.txt
+          printf '%s\n' "$rc" > m1c-reducer-artifacts/benchmark-exit.txt
+          exit "$rc"
+      - name: Fail unless every mandatory gate passed
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          STATIC: ${{ steps.static.outcome }}
+          PRIOR: ${{ steps.prior.outcome }}
+          GO_ADMISSION: ${{ steps.go_admission.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          DIFFERENTIAL: ${{ steps.differential.outcome }}
+          EVIDENCE: ${{ steps.evidence.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'metadata=%s static=%s prior=%s go_admission=%s build=%s differential=%s evidence=%s benchmarks=%s\n' "$METADATA" "$STATIC" "$PRIOR" "$GO_ADMISSION" "$BUILD" "$DIFFERENTIAL" "$EVIDENCE" "$BENCHMARKS" | tee m1c-reducer-artifacts/outcomes.txt
+          test "$METADATA" = success && test "$STATIC" = success && test "$PRIOR" = success && test "$GO_ADMISSION" = success && test "$BUILD" = success && test "$DIFFERENTIAL" = success && test "$EVIDENCE" = success && test "$BENCHMARKS" = success
+      - name: Upload bounded synthetic evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1c-reducer-${{ github.run_id }}
+          path: m1c-reducer-artifacts/
+          retention-days: 7

@@ -15,3 +15,7 @@ Status: Phase 0 plan only. Each checkpoint starts only after the earlier gate pa
 Every gate records exact source revision, command, admission result, exit status, hashes, fixture inputs and limitations in a new dated evidence directory. A failed/skipped gate is not a pass. C2–C6 cannot infer correctness from aggregate counts alone. If any checkpoint changes M1B production write or storage contracts, identify and rerun the **affected** distributed/security gates rather than automatically repeating all nine.
 
 No expensive benchmark is required to establish semantic correctness. A separate admitted benchmark may later measure rebuild cost, input size, memory and publication latency without changing the correctness oracle. Detector state/order, anomaly revisions, alert fanout, OTLP and resource-adaptive streaming remain outside this M1C rollup sequence.
+
+## Current checkpoint status
+
+C1 is accepted for `62fec0ea8c143ac3b14c59461d460bc71e621328`; C2 is accepted for the **isolated ClickHouse** capture at `ed4c78987a1502dafce99aff9b4677229078c5b8`, hosted run 49251255681. C3 reducer source, tests and focused hosted workflow are implemented locally but have no executable acceptance yet. C3 may be accepted only after its Go profile admits compilation and the C1/C2 regressions, Go units, exact C1 differential, synthetic C2 A/B checksum evidence, benchmark integrity and final outcome matrix all pass. C4 remains unauthorized until C3 artifacts are reviewed. The live broker/processor boundary is still C5, not inferred from C2 or C3.

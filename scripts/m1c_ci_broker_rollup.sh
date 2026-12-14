@@ -11,6 +11,8 @@ groupoffset_bin=${4:?groupoffset binary}
 rawobserver_bin=${5:?rawobserver binary}
 reducer_bin=${6:?reducer binary}
 evidence_dir=${7:?evidence directory}
+read_hook=${8:-}
+[[ -z "$read_hook" || "$read_hook" == c6 ]] || { echo 'unsupported read hook' >&2; exit 2; }
 mkdir -p "$evidence_dir"
 task_dir=$(mktemp -d /tmp/m1c-c5-ci.XXXXXX)
 task_id=${task_dir##*/}
@@ -21,8 +23,11 @@ processor_pid= ingestor_pid=
 cleanup() {
   local fixture_rc=$? host_rc=0 docker_rc=0
   m1b_cleanup_processes || host_rc=$?
-  for file in host-process-cleanup.json host-process-registered.tsv ingestor-first-status.json ingestor-conflict-status.json processor-baseline-status.json processor-fault-status.json processor-recovery-status.json processor-conflict-status.json; do
+  for file in host-process-cleanup.json host-process-registered.tsv; do
     [[ ! -f "$task_dir/$file" ]] || cp -- "$task_dir/$file" "$evidence_dir/$file" || host_rc=1
+  done
+  for status in "$task_dir"/*-status.json; do
+    [[ ! -f "$status" ]] || cp -- "$status" "$evidence_dir/${status##*/}" || host_rc=1
   done
   if [[ -d "$task_dir" ]]; then
     python3 - "$task_dir" "$evidence_dir" <<'PY' || host_rc=1
@@ -272,4 +277,7 @@ admin --query 'SELECT * FROM observability.m1c_rebuilds_v1 FORMAT JSONEachRow' >
 python3 scripts/m1c_c5_oracle.py "$evidence_dir" "$snapshot_a" "$(snapshot_dir replay)" "$snapshot_b" "$rebuild_a" "$(cat "$evidence_dir/rebuild-replay-path.txt")" "$rebuild_b" "$topic" "$id" > "$evidence_dir/assertions.json"
 mkdir -p "$evidence_dir/sealed"
 cp -a -- "$snapshot_a" "$(snapshot_dir replay)" "$snapshot_b" "$rebuild_a" "$(cat "$evidence_dir/rebuild-replay-path.txt")" "$rebuild_b" "$evidence_dir/sealed/"
+if [[ "$read_hook" == c6 ]]; then
+  source scripts/m1c_ci_read_hook.sh
+fi
 printf 'broker_capture=PASS durable_uncommitted=PASS concurrent_exclusion=PASS replay=PASS late_conflict=PASS publication=PASS rollback=PASS\n' > "$evidence_dir/outcome.txt"

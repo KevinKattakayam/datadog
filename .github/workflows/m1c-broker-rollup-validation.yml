@@ -1,8 +1,7 @@
 name: M1C broker-backed rollup validation
 
 on:
-  push:
-    branches: [development/m1c-replay-safe-rollups]
+  workflow_dispatch:
 
 permissions:
   contents: read

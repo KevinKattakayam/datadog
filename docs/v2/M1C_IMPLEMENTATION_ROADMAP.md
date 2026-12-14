@@ -1,6 +1,6 @@
 # M1C implementation checkpoints — proposed
 
-Status: Phase 0 plan only. Each checkpoint starts only after the earlier gate passes. Use the unchanged `scripts/resource_preflight.py` profile immediately before executable work; exit 2 blocks it. Preserve the 2 GiB host reserve, one heavy task at a time, task ownership and retained evidence. Local estimates below are incremental profiles, not measured peaks. The accepted M1B workflows are not rerun as a planning exercise.
+Historical Phase 0 plan: Each checkpoint starts only after the earlier gate passes. Use the unchanged `scripts/resource_preflight.py` profile immediately before executable work; exit 2 blocks it. Preserve the 2 GiB host reserve, one heavy task at a time, task ownership and retained evidence. Local estimates below are incremental profiles, not measured peaks. The accepted M1B workflows are not rerun as a planning exercise.
 
 | Gate | Scope and likely files | Invariant and executable acceptance | Admission |
 | --- | --- | --- | --- |
@@ -17,6 +17,8 @@ Every gate records exact source revision, command, admission result, exit status
 No expensive benchmark is required to establish semantic correctness. A separate admitted benchmark may later measure rebuild cost, input size, memory and publication latency without changing the correctness oracle. Detector state/order, anomaly revisions, alert fanout, OTLP and resource-adaptive streaming remain outside this M1C rollup sequence.
 
 ## Current checkpoint status
+
+C5 is **ACCEPTED** on `be6537d516f1dfdd6fa0319698cfdc9badc24cd5`, hosted run `49313069105` attempt 2, for the controlled task-owned quiet point and exact replay/late-conflict rollups described in `M1C_BROKER_VALIDATION.md`. C6 authenticated tenant reads and bounded strict-current verification are implemented as a source candidate. The focused `.github/workflows/m1c-read-validation.yml` and `M1C_READ_VALIDATION.md` define its hosted acceptance gate. Local executable validation remains blocked by the prior swap admission; C6 and M1C are **not accepted** until hosted results and raw evidence are reviewed. The paragraphs below are historical checkpoint notes.
 
 Latest checkpoint: C4 is accepted on hosted run `49288341781` for the exact single-host C4 revision and the limits recorded in `M1C_PUBLICATION_VALIDATION.md`. C5 broker-backed capture and end-to-end replay validation are implemented as a focused source candidate in `scripts/m1c_ci_broker_rollup.sh` and `.github/workflows/m1c-broker-rollup-validation.yml`. Its static/Go/Rust and pinned Kafka–ClickHouse gates remain unexecuted locally under the prior swap denial; C5 cannot be accepted before actual hosted package, frontier, cleanup and publication reconciliation. C6's tenant-facing current-read refusal is still separate and not started.
 

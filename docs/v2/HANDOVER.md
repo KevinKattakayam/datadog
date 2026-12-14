@@ -1,5 +1,11 @@
 # Milestone 0 handover
 
+### M1C C5 accepted; C6 read-path candidate
+
+C5 is **ACCEPTED** for `be6537d516f1dfdd6fa0319698cfdc9badc24cd5`, run `49313069105` attempt 2, artifact `16766638368`, developer-supplied independently verified SHA-256 `96a88ccdb5ffa161d3c7725a82f223dc0ac4f533545ec099b04ad9dda493474a`. The archive was not freshly inspected locally. Hosted C1–C5 regressions, current clients, broker-backed replay/conflict/publication assertions, 25 historical benchmark checks and complete cleanup passed. Exact snapshots/checksums and controlled quiet-point limitations are in `M1C_BROKER_VALIDATION.md`. Attempt 1 had Docker admission failure before service startup; attempt 2 passed unchanged source.
+
+C6 now has a **source-only candidate**: an opt-in authenticated loopback tenant read service, C4 revision-pinned as-of results, C5 controlled-boundary strict-current recapture and fail-closed stale/unavailable responses, seven host-only tests, a focused C5+C6 broker/ClickHouse hook and hosted workflow. `M1C_READ_VALIDATION.md` records exact commands, behavior, exclusions and remaining gate. The prior swap denial was not retried; executable checks are blocked/not run locally. C6 and full M1C closure require admitted hosted execution and independent artifact review. V2 remains disabled by default; no merge, deployment, dashboard switch or public current-read guarantee is implied.
+
 Checkpoint: assessment and safe static baseline complete; application behavior baseline blocked. Stop here. No Milestone 1 feature work has been authorized or implemented.
 
 Audited revision: `955b703757c959284e31420b17e734df37bf9753` on `throughput-3000-3500`. Initial tree clean. Previous remote assessment target `8954c720da7a1170fbe2c25dae203274e0f63967` has an identical tree. Local remote-tracking branches were inspected without network fetch. The assessment adds AGENTS.md, four docs/v2 documents, evidence and scripts/resource_preflight.py; no existing application, deployment or historical benchmark files changed. Changes are left uncommitted for review.

@@ -1,0 +1,179 @@
+name: M1C authoritative read validation
+
+on:
+  push:
+    branches: [development/m1c-replay-safe-rollups]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1c-authoritative-read-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  broker-rollup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install pinned native Rust build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          pkg-config --exists openssl libcurl libsasl2
+      - name: Record revision and fixture sources
+        id: metadata
+        run: |
+          mkdir -p m1c-c6-artifacts m1c-c6-build
+          git rev-parse HEAD > m1c-c6-artifacts/revision.txt
+          python3 --version > m1c-c6-artifacts/python-version.txt 2>&1
+          go version > m1c-c6-artifacts/go-version.txt 2>&1
+          rustc --version > m1c-c6-artifacts/rust-version.txt 2>&1
+          sha256sum scripts/m1c_snapshot_export.py scripts/m1c_broker_capture.py scripts/m1c_c5_oracle.py scripts/m1c_ci_broker_rollup.sh scripts/m1c_ci_read_hook.sh scripts/m1c_ci_read_oracle.py scripts/m1c_read_service.py scripts/test_m1c_read_service.py scripts/m1c_publication.py scripts/m1c_publication_roles.py scripts/m1c_ch_client.sh scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh tools/m1c-reducer/main.go processor/src/consumer.rs ingestor/cmd/rawobserver/main.go infra/clickhouse/schema.sql > m1c-c6-artifacts/source-sha256.txt
+          cp .github/workflows/m1c-read-validation.yml m1c-c6-artifacts/workflow.yml
+          cat > m1c-c6-artifacts/commands.txt <<'EOF'
+          python3 scripts/resource_preflight.py static
+          python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py scripts/test_m1c_read_service.py
+          python3 scripts/resource_preflight.py go
+          (cd tools/m1c-reducer && GOPROXY=off go test -p 1 -count=1 ./...)
+          M1C_REDUCER_BIN=BUILD/reducer python3 -m unittest -v scripts/test_m1c_reducer.py
+          python3 scripts/resource_preflight.py rust-full
+          (cd processor && cargo build --locked -j 1)
+          bash scripts/m1c_ci_broker_rollup.sh BUILD/processor BUILD/ingestor BUILD/topicid BUILD/groupoffset BUILD/rawobserver BUILD/reducer EVIDENCE_DIR c6
+          python3 scripts/m1c_benchmark_integrity.py EVIDENCE/benchmark-integrity.json
+          EOF
+      - name: Static admission and all C1-C6 host regressions
+        id: host
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py static > m1c-c6-artifacts/static-preflight.json 2>&1
+          admission=$?
+          tests=2 compile=2
+          if [ "$admission" -eq 0 ]; then
+            export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/m1c-c6-pycache"
+            python3 -m py_compile scripts/m1c_reference.py scripts/m1c_snapshot_export.py scripts/m1c_broker_capture.py scripts/m1c_c5_oracle.py scripts/m1c_ci_read_oracle.py scripts/m1c_read_service.py scripts/m1c_publication.py scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py scripts/test_m1c_read_service.py > m1c-c6-artifacts/compile.txt 2>&1
+            compile=$?
+            if [ "$compile" -eq 0 ]; then
+              python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py scripts/test_m1c_read_service.py > m1c-c6-artifacts/host-tests.txt 2>&1
+              tests=$?
+            fi
+          fi
+          set -e
+          cat m1c-c6-artifacts/static-preflight.json
+          test ! -f m1c-c6-artifacts/compile.txt || cat m1c-c6-artifacts/compile.txt
+          test ! -f m1c-c6-artifacts/host-tests.txt || cat m1c-c6-artifacts/host-tests.txt
+          printf 'admission=%s compile=%s tests=%s\n' "$admission" "$compile" "$tests" > m1c-c6-artifacts/host-exits.txt
+          test "$admission" -eq 0 && test "$compile" -eq 0 && test "$tests" -eq 0
+          grep -Eq '^Ran 41 tests in ' m1c-c6-artifacts/host-tests.txt
+          grep -Fxq OK m1c-c6-artifacts/host-tests.txt
+      - name: Build accepted C3 reducer and run exact differential
+        id: reducer
+        if: ${{ steps.host.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py go > m1c-c6-artifacts/go-reducer-preflight.json 2>&1
+          admission=$?
+          tests=2 build=2 differential=2
+          if [ "$admission" -eq 0 ]; then
+            (cd tools/m1c-reducer && GOMAXPROCS=2 GOPROXY=off go test -p 1 -count=1 ./...) > m1c-c6-artifacts/reducer-unit.txt 2>&1
+            tests=$?
+            if [ "$tests" -eq 0 ]; then
+              (cd tools/m1c-reducer && GOMAXPROCS=2 GOPROXY=off go build -p 1 -o "$GITHUB_WORKSPACE/m1c-c6-build/reducer" .) > m1c-c6-artifacts/reducer-build.txt 2>&1
+              build=$?
+              if [ "$build" -eq 0 ]; then
+                M1C_REDUCER_BIN="$GITHUB_WORKSPACE/m1c-c6-build/reducer" python3 -m unittest -v scripts/test_m1c_reducer.py > m1c-c6-artifacts/reducer-differential.txt 2>&1
+                differential=$?
+              fi
+            fi
+          fi
+          set -e
+          for file in go-reducer-preflight.json reducer-unit.txt reducer-build.txt reducer-differential.txt; do test ! -f "m1c-c6-artifacts/$file" || cat "m1c-c6-artifacts/$file"; done
+          printf 'admission=%s unit=%s build=%s differential=%s\n' "$admission" "$tests" "$build" "$differential" > m1c-c6-artifacts/reducer-exits.txt
+          test "$admission" -eq 0 && test "$tests" -eq 0 && test "$build" -eq 0 && test "$differential" -eq 0
+          grep -Eq '^Ran 8 tests in ' m1c-c6-artifacts/reducer-differential.txt
+      - name: Build current production clients for isolated fixture
+        id: clients
+        if: ${{ steps.reducer.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py go > m1c-c6-artifacts/go-clients-preflight.json 2>&1
+          go_admission=$?
+          go_build=2 rust_admission=2 rust_build=2
+          if [ "$go_admission" -eq 0 ]; then
+            (cd ingestor && go build -p 1 -o ../m1c-c6-build/ingestor ./cmd/server && go build -p 1 -o ../m1c-c6-build/topicid ./cmd/topicid && go build -p 1 -o ../m1c-c6-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../m1c-c6-build/rawobserver ./cmd/rawobserver) > m1c-c6-artifacts/go-clients-build.txt 2>&1
+            go_build=$?
+            if [ "$go_build" -eq 0 ]; then
+              python3 scripts/resource_preflight.py rust-full > m1c-c6-artifacts/rust-preflight.json 2>&1
+              rust_admission=$?
+              if [ "$rust_admission" -eq 0 ]; then
+                (cd processor && CARGO_BUILD_JOBS=1 cargo build --locked -j 1) > m1c-c6-artifacts/rust-build.txt 2>&1
+                rust_build=$?
+                if [ "$rust_build" -eq 0 ]; then cp processor/target/debug/processor m1c-c6-build/processor; fi
+              fi
+            fi
+          fi
+          set -e
+          for file in go-clients-preflight.json go-clients-build.txt rust-preflight.json rust-build.txt; do test ! -f "m1c-c6-artifacts/$file" || cat "m1c-c6-artifacts/$file"; done
+          printf 'go_admission=%s go_build=%s rust_admission=%s rust_build=%s\n' "$go_admission" "$go_build" "$rust_admission" "$rust_build" > m1c-c6-artifacts/client-exits.txt
+          test "$go_admission" -eq 0 && test "$go_build" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_build" -eq 0
+      - name: Run pinned broker, ledger and publication fixture
+        id: fixture
+        if: ${{ steps.clients.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          bash scripts/m1c_ci_broker_rollup.sh m1c-c6-build/processor m1c-c6-build/ingestor m1c-c6-build/topicid m1c-c6-build/groupoffset m1c-c6-build/rawobserver m1c-c6-build/reducer m1c-c6-artifacts/fixture c6 > m1c-c6-artifacts/fixture-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-c6-artifacts/fixture-output.txt
+          printf '%s\n' "$rc" > m1c-c6-artifacts/fixture-exit.txt
+          exit "$rc"
+      - name: Verify all 25 historical benchmark files
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 scripts/m1c_benchmark_integrity.py m1c-c6-artifacts/benchmark-integrity.json > m1c-c6-artifacts/benchmark-output.txt 2>&1
+          rc=$?
+          cat m1c-c6-artifacts/benchmark-output.txt
+          printf '%s\n' "$rc" > m1c-c6-artifacts/benchmark-exit.txt
+          exit "$rc"
+      - name: Fail unless every mandatory C6 gate passed
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          HOST: ${{ steps.host.outcome }}
+          REDUCER: ${{ steps.reducer.outcome }}
+          CLIENTS: ${{ steps.clients.outcome }}
+          FIXTURE: ${{ steps.fixture.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'metadata=%s host=%s reducer=%s clients=%s fixture=%s benchmarks=%s\n' "$METADATA" "$HOST" "$REDUCER" "$CLIENTS" "$FIXTURE" "$BENCHMARKS" | tee m1c-c6-artifacts/outcomes.txt
+          test "$METADATA" = success && test "$HOST" = success && test "$REDUCER" = success && test "$CLIENTS" = success && test "$FIXTURE" = success && test "$BENCHMARKS" = success
+          grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' m1c-c6-artifacts/fixture/exits.txt
+          grep -Fq 'broker_capture=PASS durable_uncommitted=PASS concurrent_exclusion=PASS replay=PASS late_conflict=PASS publication=PASS rollback=PASS' m1c-c6-artifacts/fixture/outcome.txt
+          grep -Fq '"status": "PASS"' m1c-c6-artifacts/fixture/assertions.json
+          grep -Fq '"status": "PASS"' m1c-c6-artifacts/fixture/c6/assertions.json
+          grep -Fq 'authentication=PASS tenant_scope=PASS historical=PASS current=PASS' m1c-c6-artifacts/fixture/c6/outcome.txt
+      - name: Upload bounded sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1c-authoritative-read-${{ github.run_id }}
+          path: m1c-c6-artifacts/
+          retention-days: 7

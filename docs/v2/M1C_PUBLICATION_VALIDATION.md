@@ -1,6 +1,10 @@
-# M1C C4 publication candidate
+# M1C C4 publication validation
 
-Status: **implemented locally, not executable-accepted**. C3's exact hosted revision and artifact provenance are recorded in `M1C_REDUCER_VALIDATION.md`. No live broker capture, public API, Grafana integration or production activation is claimed.
+**Accepted isolated checkpoint:** commit `694a387e8bbfee6eac6ab9f602f543ebfc07f347`, hosted run `49288341781`, artifact `16750429989`, SHA-256 `7a723344780f7a2e248392e5e3650ca887f6442aa48d3b7b183e2a95499a3311`. The developer independently inspected the 47,534-byte archive, recalculated both output and semantic hashes, compared eight legitimate rows and five publication predecessor records, and confirmed all mandatory tests and cleanup. Archive bytes were not freshly inspected locally during C5 implementation. The candidate instructions below are historical. C4 acceptance is limited to one authorized publisher host and internal revision-pinned as-of reads; it supplies no distributed fencing or deployed-system proof.
+
+The accepted history is revision 1 publish A, 2 publish B, 3 rollback A, 4 publish B and 5 rollback A after a marker-stage process exit. Rebuild A `535b6214db11705b7eada073a87aba3ba2ace6e76cd266fbba163d147f4dbf14` has semantic checksum `7f729158dfea4d9e8e314539955e0f2eef57b85255544b282af9bb54d9eb399b`; rebuild B `f35da2a92b25ad7a5ce3068739ee961afc23d1c5a0387d2e837752c127293d7a` has checksum `0ce2f8a3af6aac73420f21200b1509066eef2bdbf5e6f1179dcc8a3f2278dcfd`. Hosted C1/C2/C3/C4 tests passed 16/9/8/5, Go units/build and pinned ClickHouse fixture passed, all 25 historical files matched, and fixture, host cleanup and Docker cleanup exited zero. Partial stage, ambiguous acknowledgement, stale predecessor, single-host contention, pinned read, corrupt row, tenant authorization and existing-volume migration were checked. No fresh local C4 execution was performed during this C5 work.
+
+Historical preparation status for the original C4 candidate: **implemented locally, then executable-accepted on the hosted run above**. C3's exact hosted revision and artifact provenance are recorded in `M1C_REDUCER_VALIDATION.md`. C4 acceptance did not include live broker capture, public API, Grafana integration or production activation.
 
 ## Storage and package contract
 

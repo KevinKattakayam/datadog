@@ -102,7 +102,7 @@ def literal(value: str) -> str:
 
 class Client:
     def __init__(self, container: str, user: str, password_path: str):
-        if not re.fullmatch(r"m1c-publish-ci\.[A-Za-z0-9]{6}-ch", container):
+        if not re.fullmatch(r"m1c-(?:publish|c5)-ci\.[A-Za-z0-9]{6}-ch", container):
             raise PublicationError("unowned C4 container")
         if user not in ("m1c_publisher", "m1c_internal_reader", "m1c") and not re.fullmatch(
                 r"tenant_[a-z][a-z0-9_]{0,31}_ro", user):
@@ -117,9 +117,10 @@ class Client:
             raise PublicationError("task-owned ClickHouse container unavailable")
         info = parse_json(inspected.stdout)[0]
         task_id = container.removesuffix("-ch")
+        required_network = "none" if "-publish-ci." in container else task_id + "-net"
         if (info["Name"] != "/" + container or not info["State"]["Running"]
                 or info["Config"]["Labels"].get("m1c.task") != task_id
-                or info["HostConfig"]["NetworkMode"] != "none"):
+                or info["HostConfig"]["NetworkMode"] != required_network):
             raise PublicationError("ClickHouse task ownership or isolation mismatch")
         self.container, self.user, self.password_path = container, user, password_path
 

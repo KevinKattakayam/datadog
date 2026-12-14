@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""C2 bounded, task-owned ClickHouse attempt-ledger snapshot capture.
+"""Bounded, task-owned ClickHouse attempt-ledger snapshot capture.
 
-The only implemented quiescence adapter is an isolated, networkless, task-owned
-ClickHouse container. It is deliberately not a broker/processor quiet-point
-claim. The C1 reference oracle is not imported here.
+C2 uses an isolated networkless writer guard. C5 supplies a separate broker
+quiet-point guard; both retain the accepted version-one snapshot encoding.
+The C1 reference oracle is not imported here.
 """
 
 from __future__ import annotations
@@ -233,18 +233,22 @@ class IsolatedDockerGuard:
 
 
 class DockerScanner:
-    def __init__(self, container: str, password_path: str, tenants: list[str], max_rows: int):
+    def __init__(self, container: str, password_path: str, tenants: list[str], max_rows: int,
+                 user: str = "m1c"):
         self.container = container
         self.password_path = password_path
         self.max_rows = max_rows
+        if user not in ("m1c", "m1b"):
+            raise CaptureError("unsupported snapshot reader principal")
+        self.user = user
         where = ",".join("unhex('" + tenant.encode().hex() + "')" for tenant in tenants)
         self.predicate = "tenant_id IN (" + where + ")"
 
     def command(self, query: str) -> list[str]:
         script = ('CLICKHOUSE_PASSWORD="$(cat "$1")"; export CLICKHOUSE_PASSWORD; '
-                  'exec clickhouse-client --user m1c --query "$2"')
+                  'exec clickhouse-client --user "$2" --query "$3"')
         return ["docker", "exec", self.container, "sh", "-c", script,
-                "sh", self.password_path, query]
+                "sh", self.password_path, self.user, query]
 
     def count(self) -> int:
         raw = run_checked(self.command(
@@ -370,6 +374,42 @@ def durable_partitions(source_set: list[dict]) -> list[dict]:
             for (topic, generation, known, partition), offsets in sorted(groups.items())]
 
 
+def validate_broker_frontiers(frontiers: object, sources: list[dict]) -> None:
+    """Check independently observed offsets without treating them as membership."""
+    if not isinstance(frontiers, list) or len(frontiers) > 128:
+        raise CaptureError("invalid broker frontier inventory")
+    expected = {tuple(s[key] for key in ("source_topic", "source_generation",
+                "generation_known", "source_partition")) for s in sources}
+    observed = {}
+    fields = {"source_topic", "source_generation", "generation_known", "source_partition",
+              "committed_next_offset", "log_end_next_offset"}
+    for row in frontiers:
+        if not isinstance(row, dict) or set(row) != fields:
+            raise CaptureError("malformed broker frontier")
+        topic, generation = row["source_topic"], row["source_generation"]
+        if not isinstance(topic, str) or not topic or not isinstance(generation, str) or not re.fullmatch(r"kafka-id:[0-9a-f]{32}", generation):
+            raise CaptureError("unknown broker topic generation")
+        if (type(row["generation_known"]) is not int or row["generation_known"] != 1
+                or type(row["source_partition"]) is not int
+                or not 0 <= row["source_partition"] < (1 << 31)):
+            raise CaptureError("invalid broker partition")
+        commit, end = row["committed_next_offset"], row["log_end_next_offset"]
+        if (type(commit) is not int or type(end) is not int or commit < -1
+                or end < 0 or commit > end):
+            raise CaptureError("invalid broker offsets")
+        key = (topic, generation, 1, row["source_partition"])
+        if key in observed:
+            raise CaptureError("duplicate broker frontier")
+        observed[key] = end
+    if not expected <= observed.keys():
+        raise CaptureError("broker observation missing a durable partition")
+    for source in sources:
+        key = tuple(source[k] for k in ("source_topic", "source_generation",
+                    "generation_known", "source_partition"))
+        if source["source_offset"] >= observed[key]:
+            raise CaptureError("durable source beyond observed broker log end")
+
+
 def split_chunks(scan_path: Path, directory: Path, chunk_bytes: int) -> list[dict]:
     directory.mkdir()
     chunks = []
@@ -445,6 +485,26 @@ def verify(directory: Path, *, allow_stage: bool = False) -> dict:
            ("count_before", "count_between", "count_after")):
         raise CaptureError("quiet-point count evidence mismatch")
     sources, canonical_set, conflicts = memberships(rows, semantic["tenant_scope"])
+    if not isinstance(semantic.get("broker_frontiers"), list):
+        raise CaptureError("missing broker frontier field")
+    if semantic["broker_frontiers"]:
+        validate_broker_frontiers(semantic["broker_frontiers"], sources)
+    if execution.get("kind") == "broker-quiet-v1":
+        if not execution.get("broker_frontiers_observed") or not semantic["broker_frontiers"]:
+            raise CaptureError("broker-backed seal has no independently observed frontiers")
+        before_frontiers = execution.get("broker_frontiers_before")
+        validate_broker_frontiers(before_frontiers, sources)
+        before_keys = [(row["source_topic"], row["source_generation"], row["source_partition"])
+                       for row in before_frontiers]
+        after_keys = [(row["source_topic"], row["source_generation"], row["source_partition"])
+                      for row in semantic["broker_frontiers"]]
+        if before_keys != after_keys or any(
+                after["log_end_next_offset"] < before["log_end_next_offset"]
+                or after["committed_next_offset"] != before["committed_next_offset"]
+                for before, after in zip(before_frontiers, semantic["broker_frontiers"])):
+            raise CaptureError("broker frontier regressed or commit changed during quiet capture")
+    elif execution.get("kind") not in ("isolated-clickhouse-only", "isolated-fixture") or semantic["broker_frontiers"]:
+        raise CaptureError("unsupported snapshot execution boundary")
     if semantic["durable_partitions"] != durable_partitions(sources):
         raise CaptureError("durable partition inventory mismatch")
     for name, values in (("sources", sources), ("canonical", canonical_set),
@@ -480,6 +540,10 @@ def capture(scanner, guard, output_root: Path, tenants: list[str], window: tuple
     stage.mkdir(mode=0o700)
     try:
         with guard.hold() as boundary:
+            broker_backed = hasattr(guard, "frontiers")
+            broker_before = guard.frontiers() if broker_backed else []
+            if broker_backed and not broker_before:
+                raise CaptureError("broker-backed capture has no frontier observation")
             before = scanner.count()
             if before > max_rows:
                 raise CaptureError("ledger count exceeds bounded row limit")
@@ -498,6 +562,16 @@ def capture(scanner, guard, output_root: Path, tenants: list[str], window: tuple
             if first_rows != second_rows:
                 raise CaptureError("physical row membership changed across scans")
             source_set, canonical_set, conflicts = memberships(first_rows, tenants)
+            broker_after = guard.frontiers() if broker_backed else []
+            if broker_backed and not broker_after:
+                raise CaptureError("broker-backed capture lost frontier observation")
+            if broker_backed:
+                validate_broker_frontiers(broker_before, source_set)
+                validate_broker_frontiers(broker_after, source_set)
+                if [(r["source_topic"], r["source_generation"], r["source_partition"])
+                    for r in broker_before] != [(r["source_topic"], r["source_generation"], r["source_partition"])
+                    for r in broker_after]:
+                    raise CaptureError("broker topic generation or partition inventory changed during capture")
             chunks = split_chunks(stage / "scan-1.jsonl", stage / "chunks", chunk_bytes)
             sync_directory(stage / "chunks")
             source_file = file_record(stage, "sources.json", source_set)
@@ -511,15 +585,17 @@ def capture(scanner, guard, output_root: Path, tenants: list[str], window: tuple
                         "physical_scan_sha256": first["sha256"],
                         "chunks": chunks, "sources": source_file,
                         "canonical": canonical_file, "conflicts": conflict_file,
-                        "broker_frontiers": [],
+                        "broker_frontiers": broker_after,
                         "durable_partitions": durable_partitions(source_set)}
             snapshot_id = snapshot_digest(semantic)
             manifest = {"format_version": 1, "status": "sealed", "snapshot_id": snapshot_id,
                         "semantic": semantic,
-                        "execution": {"kind": "isolated-clickhouse-only", "boundary": boundary,
+                        "execution": {"kind": "broker-quiet-v1" if broker_after else "isolated-clickhouse-only",
+                                      "boundary": boundary,
                                       "count_before": before, "count_between": middle,
                                       "count_after": after,
-                                      "broker_frontiers_observed": False}}
+                                      "broker_frontiers_observed": bool(broker_after),
+                                      "broker_frontiers_before": broker_before}}
             write_bytes(stage / "manifest.json", canonical(manifest) + b"\n")
             (stage / "scan-1.jsonl").unlink()
             (stage / "scan-2.jsonl").unlink()

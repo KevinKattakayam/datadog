@@ -80,34 +80,73 @@ class ReadTests(unittest.TestCase):
 
     def fixture(self):
         envelope = {"tenant_scope": ["tenant-a", "tenant-b"], "window": WINDOW,
-                    "dimensions": [], "snapshot_id": "s", "broker_frontiers": [{}]}
+                    "dimensions": [], "snapshot_id": "s2", "rebuild_id": "b2",
+                    "broker_frontiers": [{}]}
         scope = scope_id(envelope)
         body = {"scope": {key: envelope[key] for key in ("tenant_scope", "window", "dimensions")}}
         marker = {"scope_id": scope, "revision": 2, "publication_id": "p2",
                   "rebuild_id": "b2", "record_json": json.dumps(body)}
         row = {"tenant_id": "tenant-a", "window": "hour", "name": "m", "unit": "1",
                "host": "h", "tag_dimensions": [], "sum_bits": "4000000000000000"}
-        pinned = {"revision": 2, "rebuild_id": "b2", "snapshot_id": "s", "rows": [row]}
+        pinned = {"scope_id": scope, "revision": 2, "rebuild_id": "b2",
+                  "snapshot_id": "s2", "rows": [row]}
         return scope, marker, pinned, envelope
 
     def test_latest_and_historical_pin_one_revision_without_scope_leak(self):
-        scope, marker, pinned, envelope = self.fixture()
+        scope, marker2, pinned2, envelope2 = self.fixture()
+        marker1 = {**marker2, "revision": 1, "publication_id": "p1", "rebuild_id": "b1"}
+        row1 = {**pinned2["rows"][0], "sum_bits": "3ff0000000000000"}
+        pinned1 = {**pinned2, "revision": 1, "rebuild_id": "b1",
+                   "snapshot_id": "s1", "rows": [row1]}
+        envelope1 = {**envelope2, "rebuild_id": "b1", "snapshot_id": "s1"}
+        other_scope_body = {"tenant_scope": ["tenant-b"],
+                            "window": {"start_ms": 3_600_000, "end_ms": 7_200_000},
+                            "dimensions": []}
+        other_scope = scope_id(other_scope_body)
+        other_marker = {**marker2, "scope_id": other_scope,
+                        "record_json": json.dumps({"scope": other_scope_body})}
+        history = [marker1, marker2, other_marker]
+
+        def publication_markers(_reader, target_scope=None):
+            return [item for item in history
+                    if target_scope is None or item["scope_id"] == target_scope]
+
+        def selected_revision(_reader, requested_scope, revision, tenant):
+            self.assertEqual((requested_scope, tenant), (scope, "tenant-a"))
+            return {1: pinned1, 2: pinned2}[revision]
+
+        def stored(_reader, rebuild_id):
+            return {"envelope": {"b1": envelope1, "b2": envelope2}[rebuild_id],
+                    "rows": {"b1": [row1, {**row1, "tenant_id": "tenant-b"}],
+                             "b2": [pinned2["rows"][0],
+                                    {**pinned2["rows"][0], "tenant_id": "tenant-b"}]}[rebuild_id]}
+
         service = read.ReadService("m1c-c5-ci.ABC123-ch", Path("/private"))
         with patch.object(read, "credentials", return_value=[]), patch.object(read, "authenticate", return_value=("tenant_tenanta_ro", "tenant-a")), \
-             patch.object(read, "Client", return_value=FakeClient()), patch.object(read, "markers", return_value=[marker]), \
-             patch.object(read, "read_revision", return_value=pinned) as selected, \
-             patch.object(read, "stored_rebuild", return_value={"envelope": envelope}):
-            result = service.query(query(), "Bearer " + "a" * 32)
-            self.assertEqual(result["revision"], 2)
-            self.assertTrue(result["as_of"])
-            self.assertNotIn("scope_id", result)
-            self.assertNotIn("snapshot_id", result)
-            self.assertEqual(result["rows"], pinned["rows"])
-            self.assertEqual(selected.call_args.args[2:], (2, "tenant-a"))
-            service.query(query("historical", 1), "Bearer " + "a" * 32)
-            self.assertEqual(selected.call_args.args[2:], (1, "tenant-a"))
+             patch.object(read, "Client", return_value=FakeClient()), \
+             patch.object(read, "markers", side_effect=publication_markers), \
+             patch.object(read, "read_revision", side_effect=selected_revision) as selected, \
+             patch.object(read, "stored_rebuild", side_effect=stored):
+            for request, expected in ((query(), pinned2), (query("historical", 1), pinned1),
+                                      (query("historical", 2), pinned2)):
+                result = service.query(request, "Bearer " + "a" * 32)
+                self.assertEqual(result["revision"], expected["revision"])
+                self.assertEqual(result["rows"], expected["rows"])
+                self.assertTrue(result["as_of"])
+                self.assertNotIn("scope_id", result)
+                self.assertNotIn("snapshot_id", result)
+                self.assertNotIn("tenant-b", json.dumps(result))
+                self.assertEqual(selected.call_args.args[1:],
+                                 (scope, expected["revision"], "tenant-a"))
+            with self.assertRaisesRegex(read.ReadError, "NOT_FOUND"):
+                service.query(query("historical", 3), "Bearer " + "a" * 32)
             with self.assertRaisesRegex(read.ReadError, "NOT_FOUND"):
                 service.query(query(start_ms=3_600_000, end_ms=7_200_000), "Bearer " + "a" * 32)
+            with self.assertRaisesRegex(read.ReadError, "NOT_FOUND"):
+                service.query(query(dimension_tags=["other"]), "Bearer " + "a" * 32)
+            with patch.object(read, "read_revision", return_value=pinned2):
+                with self.assertRaisesRegex(read.ReadError, "INTEGRITY_FAILURE"):
+                    service.query(query("historical", 1), "Bearer " + "a" * 32)
 
     def test_current_unavailable_stale_and_pinned_publication_change(self):
         _, marker, pinned, envelope = self.fixture()

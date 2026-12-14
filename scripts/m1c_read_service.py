@@ -210,14 +210,21 @@ class ReadService:
             reader = Client(self.container, "m1c_internal_reader", "/task/m1c/reader.password")
             scope, latest = choose_publication(reader, tenant, query)
             revision = query["revision"] if query["mode"] == "historical" else latest["revision"]
-            if query["mode"] == "historical" and not any(
-                    row["revision"] == revision for row in markers(reader, scope)):
-                raise ReadError("NOT_FOUND", 404)
+            selected = latest
+            if query["mode"] == "historical":
+                selected = next((row for row in markers(reader, scope)
+                                 if row["revision"] == revision), None)
+                if selected is None:
+                    raise ReadError("NOT_FOUND", 404)
             pinned = read_revision(reader, scope, revision, tenant)
-            if query["mode"] != "historical" and pinned["rebuild_id"] != latest["rebuild_id"]:
-                raise ReadError("REVISION_CHANGED", 409)
+            if (pinned["scope_id"] != scope or pinned["revision"] != revision
+                    or pinned["rebuild_id"] != selected["rebuild_id"]):
+                raise ReadError("INTEGRITY_FAILURE", 500)
             stored = stored_rebuild(reader, pinned["rebuild_id"])
-            if stored is None or scope_id(stored["envelope"]) != scope or tenant not in stored["envelope"]["tenant_scope"]:
+            if (stored is None or scope_id(stored["envelope"]) != scope
+                    or stored["envelope"]["rebuild_id"] != pinned["rebuild_id"]
+                    or stored["envelope"]["snapshot_id"] != pinned["snapshot_id"]
+                    or tenant not in stored["envelope"]["tenant_scope"]):
                 raise ReadError("INTEGRITY_FAILURE", 500)
             freshness = {"state": "not_checked"}
             if query["mode"] == "current":

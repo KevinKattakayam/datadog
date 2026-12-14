@@ -284,3 +284,13 @@ See `evidence/m1b-manual-workflow-commands.txt` and `M1B_REMOTE_VALIDATION.md`. 
 | M1C entry | **NOT SATISFIED / NOT AUTHORIZED** | ROADMAP P0 snapshot, versioning, deterministic manifest/publication/rollback and replay/crash equivalence design remains future work. |
 
 The two hosted workflows are complementary and ran on separate exact revisions; neither is represented as validating the other revision's tests. Provenance and digests: `docs/v2/evidence/m1b-security-2026-12-14/README.md` and `docs/v2/evidence/m1b-run12-acceptance-2026-12-14/README.md`. Do not rerun the nine distributed scenarios solely for this security/doc reconciliation.
+
+### M1C Phase 0 planning — current scope
+
+| Gate | Status | Evidence / next condition |
+| --- | --- | --- |
+| M1B dependency | **CLOSED / PASS for isolated development** | Distributed revision `786ee892` and security revision `3e6c4224` remain accepted for their separate hosted scopes; ledger remains disabled. |
+| Existing aggregation audit | **DOCUMENTED, source-reviewed** | `M1C_ARCHITECTURE_CONTRACT.md` traces schema, insert-triggered rollups, live M1B canonical view, processor writes and Grafana dependencies. No new runtime claim. |
+| Snapshot, reducer, manifest, publication and rollback | **SPECIFIED, NOT IMPLEMENTED** | Proposed contracts and dependency-ordered gates in the three `M1C_*.md` records. Pinned ClickHouse publication behavior and all failure cases require execution before authoritative activation. |
+| Independent oracle and tenant negatives | **SPECIFIED, NOT EXECUTED** | Exact synthetic outcomes and negative cases in `M1C_VALIDATION_MATRIX.md`; C1 is the first implementation gate after design review. |
+| M1C production acceptance | **NOT ESTABLISHED** | No code, SQL migration, immutable snapshot, current read path or M1C workload has run. Existing legacy dashboards stay unchanged. |

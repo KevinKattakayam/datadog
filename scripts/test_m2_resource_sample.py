@@ -101,8 +101,8 @@ class ResourceSamplerTests(unittest.TestCase):
                          'processor_clickhouse_inflight_requests 0',
                          'processor_clickhouse_requests_started_total 3',
                          'processor_clickhouse_request_failures_total 0']
-        prom = ('# HELP ignored\\n' + '\\n'.join(metric_lines) + '\\n'
-                + 'processor_messages_consumed_total{partition="7"} 99\\n').encode()
+        prom = ('# HELP ignored\n' + '\n'.join(metric_lines) + '\n'
+                + 'processor_messages_consumed_total{partition="7"} 99\n').encode()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch('m2_resource_sample.urlopen', return_value=Response(prom)):
@@ -114,9 +114,69 @@ class ResourceSamplerTests(unittest.TestCase):
             self.assertEqual(result['logical_payload_peak_bytes'], 4242)
             (root/'samples.jsonl').write_text(json.dumps({**row, 'metrics': [
                 line for line in filtered if not line.startswith(
-                    'processor_logical_buffered_payload_peak_bytes')]} )+'\\n')
+                    'processor_logical_buffered_payload_peak_bytes')]} )+'\n')
             with self.assertRaises(ValueError):
                 evaluate(root)
+
+    def test_outage_recovery_evidence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = observation()
+            row['metrics'] = [line.replace('processor_clickhouse_request_failures_total 0',
+                                           'processor_clickhouse_request_failures_total 1')
+                              for line in row['metrics']]
+            fixture = evidence(root, [row])
+            task = 'm1c-c5-ci.ABC123'
+            topic, group, generation = task+'.raw', task+'.group', 'test-generation'
+            (fixture/'task-id.txt').write_text(task+'\n')
+            (fixture/'topic-generation.txt').write_text(generation+'\n')
+            frontier = dict(group=group, topic=topic, partition=0, status='committed', offset=1)
+            for name in ('before', 'during', 'before-replay', 'recovered'):
+                value = {**frontier, 'offset': 2 if name == 'recovered' else 1}
+                (fixture/f'm2-outage-frontier-{name}.json').write_text(json.dumps(value))
+            status_path = fixture/'m2-outage-processor-stopped.json'
+            status = dict(monitor_pid=100, group_id=101, group_stopped=True)
+            status_path.write_text(json.dumps(status))
+            outage = dict(failure_baseline=0, failure_after=1, task_id=task,
+                          topic=topic, group=group, generation=generation, partition=0,
+                          processor_label='baseline', baseline_monitor_pid=100,
+                          processor_stopped=1, source_offset_1_attempts_after_outage=0,
+                          database_ready=1, recovery_commit=2)
+            def write_outage(values):
+                (fixture/'m2-outage.txt').write_text(
+                    ''.join(f'{key}={value}\n' for key, value in values.items()))
+            write_outage(outage)
+            shapes = {'a-one': (0, 0), 'a-retry': (0, 0), 'a-late-retry': (0, 0),
+                      'a-two': (8, 128), 'a-conflict': (8, 128),
+                      'a-four': (20, 256), 'b-one': (1, 64)}
+            (fixture/'inputs').mkdir()
+            for label, (count, width) in shapes.items():
+                tags = {str(index): 'x'*width for index in range(count)}
+                (fixture/'inputs'/f'{label}.json').write_text(json.dumps({'tags': tags}))
+            self.assertEqual(evaluate(root, require_outage=True)['status'], 'PASS')
+            for key, value in (('failure_after', 0), ('source_offset_1_attempts_after_outage', 1),
+                               ('recovery_commit', None), ('generation', 'wrong')):
+                with self.subTest(key=key):
+                    changed = dict(outage)
+                    if value is None:
+                        changed.pop(key)
+                    else:
+                        changed[key] = value
+                    write_outage(changed)
+                    with self.assertRaises(ValueError):
+                        evaluate(root, require_outage=True)
+            write_outage(outage)
+            for name, wrong_offset in (('during', 2), ('before-replay', 2), ('recovered', 1)):
+                with self.subTest(frontier=name):
+                    path = fixture/f'm2-outage-frontier-{name}.json'
+                    original = path.read_text()
+                    path.write_text(json.dumps({**frontier, 'offset': wrong_offset}))
+                    with self.assertRaises(ValueError):
+                        evaluate(root, require_outage=True)
+                    path.write_text(original)
+            status_path.write_text(json.dumps({**status, 'group_stopped': False}))
+            with self.assertRaises(ValueError):
+                evaluate(root, require_outage=True)
 
     def test_nonloopback_and_oversized_response_are_rejected(self):
         with self.assertRaises(ValueError):

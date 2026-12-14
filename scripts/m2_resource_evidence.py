@@ -193,13 +193,21 @@ def evaluate(evidence, require_outage=False):
                       (evidence/'fixture/m2-outage.txt').read_text().splitlines() if '=' in line)
         before = json.loads((evidence/'fixture/m2-outage-frontier-before.json').read_text())
         during = json.loads((evidence/'fixture/m2-outage-frontier-during.json').read_text())
+        pre_replay = json.loads((evidence/'fixture/m2-outage-frontier-before-replay.json').read_text())
+        recovered = json.loads((evidence/'fixture/m2-outage-frontier-recovered.json').read_text())
+        stopped = json.loads((evidence/'fixture/m2-outage-processor-stopped.json').read_text())
+        monitor = integer(int(outage.get('baseline_monitor_pid', '')), 'baseline monitor PID', True)
+        if (type(stopped.get('monitor_pid')) is not int or stopped['monitor_pid'] != monitor
+                or stopped.get('group_stopped') is not True):
+            raise ValueError('baseline processor group termination not verified')
+        integer(stopped.get('group_id'), 'stopped processor group ID', True)
         baseline = integer(int(outage.get('failure_baseline', '')), 'outage failure baseline')
         after = integer(int(outage.get('failure_after', '')), 'outage failed requests')
         task_id = (evidence/'fixture/task-id.txt').read_text().strip()
         topic = (evidence/'fixture/topic-generation.txt').read_text().strip()
         expected_topic = task_id + '.raw'
         expected_group = task_id + '.group'
-        for frontier in (before, during):
+        for frontier in (before, during, pre_replay, recovered):
             if (set(frontier) != {'group', 'topic', 'partition', 'status', 'offset'}
                     or frontier.get('group') != expected_group
                     or frontier.get('topic') != expected_topic
@@ -207,7 +215,9 @@ def evaluate(evidence, require_outage=False):
                     or frontier.get('status') != 'committed'):
                 raise ValueError('outage frontier belongs to a different task/topic/partition')
         if (after <= baseline or not failure_counts or max(failure_counts) <= baseline
-                or before.get('offset') != during.get('offset') or during.get('offset') != 1
+                or any(type(frontier.get('offset')) is not int
+                       for frontier in (before, during, pre_replay, recovered))
+                or (before['offset'], during['offset'], pre_replay['offset'], recovered['offset']) != (1, 1, 1, 2)
                 or outage.get('task_id') != task_id or outage.get('topic') != expected_topic
                 or outage.get('group') != expected_group or outage.get('partition') != '0'
                 or outage.get('generation') != topic or outage.get('processor_label') != 'baseline'

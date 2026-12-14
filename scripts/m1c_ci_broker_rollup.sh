@@ -259,9 +259,9 @@ PY
   [[ "$failure_after" =~ ^[0-9]+$ ]] && ((failure_after > failure_baseline)) || { echo 'storage outage did not increase failed requests' >&2; exit 1; }
   # The bounded batch may cause the existing processor to exit after retry
   # exhaustion. Verify its task-owned shutdown before recovering the database.
-  if m1b_runner_alive "$processor_pid"; then
-    m1b_stop_runner "$processor_pid"
-  fi
+  printf 'baseline_monitor_pid=%s\n' "$processor_pid" >> "$evidence_dir/m2-outage.txt"
+  m1b_stop_runner "$processor_pid"
+  cp -- "$task_dir/processor-baseline-status.json" "$evidence_dir/m2-outage-processor-stopped.json"
   processor_pid=
   printf 'processor_stopped=1\n' >> "$evidence_dir/m2-outage.txt"
   docker start "$ch" >/dev/null
@@ -275,8 +275,15 @@ PY
   prior_attempts=$(admin --query "SELECT count() FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_offset=1")
   printf 'source_offset_1_attempts_after_outage=%s\n' "$prior_attempts" >> "$evidence_dir/m2-outage.txt"
   [[ "$prior_attempts" == 0 ]] || { echo 'outage source has durable attempt evidence; refusing replay under fixed C5 oracle' >&2; exit 1; }
+  offset > "$evidence_dir/m2-outage-frontier-before-replay.json"
+  python3 - "$evidence_dir/m2-outage-frontier-before-replay.json" <<'PY'
+import json,sys
+frontier=json.load(open(sys.argv[1]))
+assert frontier['status']=='committed' and frontier['offset']==1
+PY
   start_processor outage-recovery
   wait_commit 2 outage-recovery
+  offset > "$evidence_dir/m2-outage-frontier-recovered.json"
   printf 'recovery_commit=2\n' >> "$evidence_dir/m2-outage.txt"
 else
   post a-two a

@@ -3,12 +3,14 @@ set -euo pipefail
 # Idempotent cleanup restricted to task labels and validated generated names.
 evidence_dir=${2:?usage: m1b_ci_cleanup.sh TASK_ID EVIDENCE_DIR}
 id=${1:?task id required}
-[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
+[[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m1c-snapshot-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
+label=m1b.task
+[[ "$id" == m1c-snapshot-ci.* ]] && label=m1c.task
 mkdir -p "$evidence_dir"
 failed=0
 for suffix in kafka ch; do
   name="$id-$suffix"
-  if ! exists=$(docker ps -aq --filter "name=^/${name}$" --filter "label=m1b.task=$id"); then
+  if ! exists=$(docker ps -aq --filter "name=^/${name}$" --filter "label=$label=$id"); then
     echo "cannot list task containers for $id" >&2; failed=1; continue
   fi
   if [ -n "$exists" ]; then
@@ -21,14 +23,14 @@ done
 for suffix in kafka-data ch-data; do
   volume="$id-$suffix"
   if docker volume inspect "$volume" >/dev/null 2>&1; then
-    owner=$(docker volume inspect -f '{{ index .Labels "m1b.task" }}' "$volume")
+    owner=$(docker volume inspect -f "{{ index .Labels \"$label\" }}" "$volume")
     [ "$owner" = "$id" ] || { echo "refusing unowned volume $volume" >&2; failed=1; continue; }
     docker volume rm "$volume" >/dev/null || failed=1
   fi
 done
 network="$id-net"
 if docker network inspect "$network" >/dev/null 2>&1; then
-  labels=$(docker network inspect -f '{{ index .Labels "m1b.task" }}' "$network")
+  labels=$(docker network inspect -f "{{ index .Labels \"$label\" }}" "$network")
   [ "$labels" = "$id" ] || { echo "refusing unowned network $network" >&2; failed=1; }
   [ "$labels" != "$id" ] || docker network rm "$network" >/dev/null || failed=1
 fi

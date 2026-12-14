@@ -1,0 +1,97 @@
+name: M1C bounded snapshot validation
+
+on:
+  push:
+    branches: [development/m1c-replay-safe-rollups]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1c-snapshot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record revision and source hashes
+        run: |
+          mkdir -p m1c-snapshot-artifacts
+          git rev-parse HEAD > m1c-snapshot-artifacts/revision.txt
+          python3 --version > m1c-snapshot-artifacts/python-version.txt 2>&1
+          sha256sum scripts/m1c_snapshot_export.py scripts/m1c_snapshot_fixture.py scripts/test_m1c_snapshot_export.py scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_ci_snapshot.sh scripts/m1b_ci_cleanup.sh scripts/resource_preflight.py infra/clickhouse/schema.sql > m1c-snapshot-artifacts/source-sha256.txt
+          cp .github/workflows/m1c-snapshot-validation.yml m1c-snapshot-artifacts/workflow.yml
+      - name: Static resource admission
+        id: admission
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py static > m1c-snapshot-artifacts/static-preflight.json 2>&1
+          rc=$?
+          set -e
+          cat m1c-snapshot-artifacts/static-preflight.json
+          printf '%s\n' "$rc" > m1c-snapshot-artifacts/static-preflight-exit.txt
+          exit "$rc"
+      - name: Compile and run C1 and C2 lightweight tests
+        id: lightweight
+        if: ${{ steps.admission.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/m1c-snapshot-pycache"
+          python3 -m py_compile scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_snapshot_export.py scripts/m1c_snapshot_fixture.py scripts/test_m1c_snapshot_export.py > m1c-snapshot-artifacts/compile.txt 2>&1
+          compile_rc=$?
+          python3 -m unittest -v scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py > m1c-snapshot-artifacts/tests.txt 2>&1
+          tests_rc=$?
+          set -e
+          cat m1c-snapshot-artifacts/compile.txt m1c-snapshot-artifacts/tests.txt
+          printf 'compile=%s tests=%s\n' "$compile_rc" "$tests_rc" > m1c-snapshot-artifacts/lightweight-exits.txt
+          test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0
+          grep -Eq '^Ran 25 tests in ' m1c-snapshot-artifacts/tests.txt
+          grep -Fxq 'OK' m1c-snapshot-artifacts/tests.txt
+      - name: Execute pinned ClickHouse 24.3 fixture
+        id: clickhouse
+        if: ${{ steps.lightweight.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          bash scripts/m1c_ci_snapshot.sh m1c-snapshot-artifacts/fixture > m1c-snapshot-artifacts/fixture-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-snapshot-artifacts/fixture-output.txt
+          printf '%s\n' "$rc" > m1c-snapshot-artifacts/fixture-exit.txt
+          exit "$rc"
+      - name: Verify all historical benchmark files
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/m1c_benchmark_integrity.py m1c-snapshot-artifacts/benchmark-integrity.json > m1c-snapshot-artifacts/benchmark-output.txt 2>&1
+          rc=$?
+          set -e
+          cat m1c-snapshot-artifacts/benchmark-output.txt
+          printf '%s\n' "$rc" > m1c-snapshot-artifacts/benchmark-exit.txt
+          exit "$rc"
+      - name: Fail unless every mandatory gate passed
+        if: always()
+        env:
+          ADMISSION: ${{ steps.admission.outcome }}
+          LIGHTWEIGHT: ${{ steps.lightweight.outcome }}
+          CLICKHOUSE: ${{ steps.clickhouse.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'admission=%s lightweight=%s clickhouse=%s benchmarks=%s\n' "$ADMISSION" "$LIGHTWEIGHT" "$CLICKHOUSE" "$BENCHMARKS" | tee m1c-snapshot-artifacts/outcomes.txt
+          test "$ADMISSION" = success && test "$LIGHTWEIGHT" = success && test "$CLICKHOUSE" = success && test "$BENCHMARKS" = success
+          grep -Fxq 'fixture_exit=0 cleanup_exit=0' m1c-snapshot-artifacts/fixture/exits.txt
+          grep -q 'independent_oracle=PASS' m1c-snapshot-artifacts/fixture/assertions.txt
+      - name: Retain bounded sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1c-snapshot-${{ github.run_id }}
+          path: m1c-snapshot-artifacts/
+          retention-days: 7

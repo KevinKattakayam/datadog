@@ -62,6 +62,19 @@ class ProcessLifecycleTests(unittest.TestCase):
             time.sleep(.05)
         self.fail(f'task did not create readiness marker: {marker}')
 
+    def wait_active_status(self, proc, status):
+        for _ in range(80):
+            if status.exists():
+                state = json.loads(status.read_text())
+                self.assertEqual(state['monitor_pid'], proc.pid)
+                self.assertGreater(state['group_id'], 0)
+                self.assertIs(state['group_stopped'], False)
+                return state
+            if proc.poll() is not None:
+                self.fail(f'monitor exited before status publication: {proc.returncode}')
+            time.sleep(.05)
+        self.fail(f'monitor status was not published: {status}')
+
     def assert_port_reusable(self, port):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', port))
@@ -121,7 +134,7 @@ class ProcessLifecycleTests(unittest.TestCase):
         port = free_port(); marker = self.root / 'atomic-ready'
         proc, status = self.start(self.listener_code(port, marker))
         self.wait_marker(marker)
-        self.assertFalse(json.loads(status.read_text())['group_stopped'])
+        self.wait_active_status(proc, status)
         proc.terminate()
         while proc.poll() is None:
             state = json.loads(status.read_text())
@@ -143,6 +156,69 @@ m1b_cleanup_processes
 '''
         result = subprocess.run(['bash', '-e', '-c', command], cwd=REPO, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(status.read_text())['group_stopped'])
+        self.assert_port_reusable(port)
+
+    def test_marker_precedes_delayed_atomic_status_publication(self):
+        port = free_port(); marker = self.root/'delayed-ready'
+        status = self.root/'delayed-status.json'; log = self.root/'delayed.log'
+        hook = self.root/'hook'; hook.mkdir()
+        ordering = self.root/'marker-before-status'
+        (hook/'sitecustomize.py').write_text(
+            'import os,pathlib,time\n'
+            '_replace=os.replace\n'
+            'def replace(src,dst):\n'
+            f'    if str(dst)=={str(status)!r}:\n'
+            f'        marker=pathlib.Path({str(marker)!r})\n'
+            '        for _ in range(100):\n'
+            '            if marker.exists(): break\n'
+            '            time.sleep(.01)\n'
+            '        assert marker.exists()\n'
+            f'        pathlib.Path({str(ordering)!r}).write_text("marker visible; status absent")\n'
+            '        time.sleep(.4)\n'
+            '    return _replace(src,dst)\n'
+            'os.replace=replace\n')
+        code = self.listener_code(port, marker)
+        command = f'''set -euo pipefail
+source scripts/m1b_ci_processes.sh
+PYTHONPATH={shlex.quote(str(hook))} python3 scripts/run_bounded.py --timeout 8 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file {shlex.quote(str(status))} -- python3 -c {shlex.quote(code)} > {shlex.quote(str(log))} 2>&1 &
+pid=$!
+m1b_register_runner "$pid" {shlex.quote(str(status))}
+m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} delayed {shlex.quote(str(log))}
+m1b_stop_runner "$pid"
+m1b_cleanup_processes
+'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr+'\n'+log.read_text())
+        self.assertTrue(ordering.exists(), 'controlled ordering was not exercised')
+        self.assertTrue(json.loads(status.read_text())['group_stopped'])
+        self.assert_port_reusable(port)
+
+    def test_missing_malformed_and_wrong_pid_status_fail_closed(self):
+        port = free_port(); marker = self.root/'invalid-ready'
+        status = self.root/'invalid-lifecycle.json'; log = self.root/'invalid.log'
+        code = self.listener_code(port, marker)
+        command = f'''set -euo pipefail
+source scripts/m1b_ci_processes.sh
+python3 scripts/run_bounded.py --timeout 8 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file {shlex.quote(str(status))} -- python3 -c {shlex.quote(code)} > {shlex.quote(str(log))} 2>&1 &
+pid=$!
+m1b_register_runner "$pid" {shlex.quote(str(status))}
+m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} listener {shlex.quote(str(log))}
+rm {shlex.quote(str(status))}
+M1B_READY_ATTEMPTS=3
+if m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} missing {shlex.quote(str(log))}; then exit 41; fi
+printf 'not-json' > {shlex.quote(str(status))}
+if m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} malformed {shlex.quote(str(log))}; then exit 42; fi
+printf '{{"monitor_pid":999999,"group_id":123,"group_stopped":false}}' > {shlex.quote(str(status))}
+if m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} mismatch {shlex.quote(str(log))}; then exit 43; fi
+m1b_stop_runner "$pid"
+m1b_cleanup_processes
+'''
+        result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr+'\n'+log.read_text())
+        self.assertIn('monitor status not yet published', result.stderr)
+        self.assertIn('malformed monitor status', result.stderr)
+        self.assertIn('monitor PID mismatch', result.stderr)
         self.assertTrue(json.loads(status.read_text())['group_stopped'])
         self.assert_port_reusable(port)
 
@@ -194,7 +270,7 @@ m1b_wait_runner_file "$pid" "{ready}" proxy
                     f"pathlib.Path({str(marker)!r}).write_text('ready');time.sleep(60)")
             commands.append(f'''m1b_generation_start {shlex.quote(str(root))} {principal} {shlex.quote(str(self.root/f'{principal}.log'))} {shlex.quote(str(status))} python3 scripts/run_bounded.py --timeout 8 --address-gib 1 --reserve-gib 2 --rss-mib 64 --status-file {shlex.quote(str(status))} -- python3 -c {shlex.quote(code)}
 pid=$M1B_GENERATION_PID
-m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} {principal}
+m1b_wait_runner_file "$pid" {shlex.quote(str(marker))} {principal} {shlex.quote(str(self.root/f'{principal}.log'))}
 python3 - "$pid" {shlex.quote(str(status))} <<'PY'
 import json,sys
 assert json.load(open(sys.argv[2]))['monitor_pid']==int(sys.argv[1])
@@ -215,7 +291,8 @@ kill -0 "$unrelated"
 kill -0 "$unrelated"
 '''
         result = subprocess.run(['bash','-c',command], cwd=REPO, capture_output=True, text=True, timeout=25)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        logs = '\n'.join(p.read_text() for p in self.root.glob('*.log'))
+        self.assertEqual(result.returncode, 0, result.stderr + '\n' + logs)
         for status in status_files:
             self.assertTrue(json.loads(status.read_text())['group_stopped'])
         environments = [json.loads(line) for line in env_file.read_text().splitlines()]

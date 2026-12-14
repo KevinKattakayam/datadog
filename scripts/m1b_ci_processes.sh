@@ -40,13 +40,54 @@ m1b_require_runner() {
 }
 
 m1b_wait_runner_file() {
-  local pid=$1 file=$2 label=$3
-  for _ in {1..100}; do
-    m1b_require_runner "$pid" "$label" || return 1
-    [[ -s "$file" ]] && return 0
+  local pid=$1 file=$2 label=$3 log=${4:-} status=${M1B_RUNNER_STATUS[$1]:-} result rc
+  local attempts=${M1B_READY_ATTEMPTS:-100} i
+  [[ -n "$status" ]] || { echo "$label has no registered monitor status" >&2; return 1; }
+  for ((i=0; i<attempts; i++)); do
+    if ! m1b_require_runner "$pid" "$label"; then
+      [[ -z "$log" || ! -f "$log" ]] || tail -n 30 "$log" >&2
+      return 1
+    fi
+    if [[ -s "$file" ]]; then
+      result=$(python3 - "$status" "$pid" <<'PY'
+import json, os, pathlib, sys
+path, expected = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+if not path.exists():
+    print('monitor status not yet published')
+    raise SystemExit(3)
+try:
+    state = json.loads(path.read_text())
+except (OSError, ValueError) as exc:
+    print(f'malformed monitor status: {type(exc).__name__}')
+    raise SystemExit(4)
+if not isinstance(state, dict) or type(state.get('monitor_pid')) is not int or type(state.get('group_id')) is not int or type(state.get('group_stopped')) is not bool:
+    print('malformed monitor status: missing or invalid lifecycle fields')
+    raise SystemExit(4)
+if state['monitor_pid'] != expected:
+    print(f'monitor PID mismatch: expected {expected}, got {state["monitor_pid"]}')
+    raise SystemExit(5)
+if state['group_id'] <= 0 or state['group_stopped']:
+    print('invalid active process-group status')
+    raise SystemExit(6)
+try:
+    if os.getpgid(state['group_id']) != state['group_id']:
+        raise ProcessLookupError
+except ProcessLookupError:
+    print('registered child process-group leader is absent or has a different identity')
+    raise SystemExit(6)
+PY
+      ) && return 0
+      rc=$?
+      if ((rc != 3)); then
+        echo "$label readiness rejected: $result ($status)" >&2
+        [[ -z "$log" || ! -f "$log" ]] || tail -n 30 "$log" >&2
+        return 1
+      fi
+    fi
     sleep .1
   done
-  echo "$label did not create its readiness marker: $file" >&2
+  echo "$label readiness timed out: marker=$file status=$status ${result:-marker missing}" >&2
+  [[ -z "$log" || ! -f "$log" ]] || tail -n 30 "$log" >&2
   return 1
 }
 

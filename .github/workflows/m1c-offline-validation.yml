@@ -1,0 +1,175 @@
+name: M1C offline oracle validation (candidate branch)
+
+on:
+  push:
+    branches: [development/m1c-replay-safe-rollups]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1c-offline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+      - name: Record exact revision and commands
+        id: metadata
+        run: |
+          mkdir -p m1c-offline-artifacts
+          git rev-parse HEAD > m1c-offline-artifacts/revision.txt
+          python3 --version > m1c-offline-artifacts/python-version.txt 2>&1
+          cp .github/workflows/m1c-offline-validation.yml m1c-offline-artifacts/workflow.yml
+          sha256sum scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_offline_evidence.py docs/v2/M1C_ARCHITECTURE_CONTRACT.md docs/v2/M1C_VALIDATION_MATRIX.md > m1c-offline-artifacts/source-sha256.txt
+          cat > m1c-offline-artifacts/commands.txt <<'EOF'
+          python3 scripts/resource_preflight.py static
+          python3 -m py_compile scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_offline_evidence.py
+          python3 -m unittest -v scripts/test_m1c_reference.py
+          python3 scripts/m1c_offline_evidence.py m1c-offline-artifacts/representative
+          Python standard-library comparison of all 25 bench/results files with docs/v2/evidence/tracked-inventory.json
+          EOF
+      - name: Unchanged static resource admission
+        id: admission
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py static > m1c-offline-artifacts/preflight.json 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > m1c-offline-artifacts/preflight-exit.txt
+          cat m1c-offline-artifacts/preflight.json
+          exit "$rc"
+      - name: Compile Python oracle, fixtures and evidence exporter
+        id: syntax
+        if: ${{ steps.admission.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/m1c-offline-pycache
+        run: |
+          set +e
+          python3 -m py_compile scripts/m1c_reference.py scripts/test_m1c_reference.py scripts/m1c_offline_evidence.py > m1c-offline-artifacts/python-compile.txt 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > m1c-offline-artifacts/python-compile-exit.txt
+          cat m1c-offline-artifacts/python-compile.txt
+          exit "$rc"
+      - name: Execute all 16 deterministic oracle tests
+        id: tests
+        if: ${{ steps.syntax.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 -m unittest -v scripts/test_m1c_reference.py > m1c-offline-artifacts/tests.txt 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > m1c-offline-artifacts/tests-exit.txt
+          cat m1c-offline-artifacts/tests.txt
+          gate_rc="$rc"
+          if [ "$gate_rc" -eq 0 ]; then
+            grep -Eq '^Ran 16 tests in ' m1c-offline-artifacts/tests.txt || gate_rc=1
+            grep -Fxq 'OK' m1c-offline-artifacts/tests.txt || gate_rc=1
+          fi
+          printf '%s\n' "$gate_rc" > m1c-offline-artifacts/tests-gate-exit.txt
+          exit "$gate_rc"
+      - name: Retain representative canonicalization and checksum outputs
+        id: evidence
+        if: ${{ steps.syntax.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/m1c_offline_evidence.py m1c-offline-artifacts/representative > m1c-offline-artifacts/evidence-output.txt 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > m1c-offline-artifacts/evidence-exit.txt
+          cat m1c-offline-artifacts/evidence-output.txt
+          gate_rc="$rc"
+          if [ "$gate_rc" -eq 0 ]; then
+            test "$(grep -c '=PASS$' m1c-offline-artifacts/representative/assertions.txt)" -eq 8 || gate_rc=1
+            test "$(find m1c-offline-artifacts/representative -maxdepth 1 -name '*.json' -type f | wc -l)" -eq 4 || gate_rc=1
+          fi
+          printf '%s\n' "$gate_rc" > m1c-offline-artifacts/evidence-gate-exit.txt
+          exit "$gate_rc"
+      - name: Verify historical benchmark byte counts and SHA-256
+        id: benchmarks
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          mkdir -p m1c-offline-artifacts
+          set +e
+          python3 - <<'PY' > m1c-offline-artifacts/benchmark-check.txt 2>&1
+          import hashlib
+          import json
+          from pathlib import Path
+
+          inventory = json.loads(Path('docs/v2/evidence/tracked-inventory.json').read_text())
+          expected = {row['path']: row for row in inventory if row['path'].startswith('bench/results/')}
+          actual = sorted(str(path) for path in Path('bench/results').rglob('*') if path.is_file())
+          report = {'expected_count': 25, 'inventory_count': len(expected),
+                    'actual_count': len(actual), 'files': []}
+          for path in actual:
+              data = Path(path).read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              row = expected.get(path)
+              report['files'].append({'path': path, 'bytes': len(data), 'sha256': digest,
+                                      'matched': row is not None and len(data) == row['bytes']
+                                      and digest == row['sha256']})
+          report['passed'] = (len(expected) == len(actual) == 25
+                              and actual == sorted(expected)
+                              and all(row['matched'] for row in report['files']))
+          Path('m1c-offline-artifacts/benchmark-integrity.json').write_text(
+              json.dumps(report, indent=2, sort_keys=True) + '\n')
+          print(f"benchmark integrity: {sum(row['matched'] for row in report['files'])}/25 matched")
+          if not report['passed']:
+              raise SystemExit(1)
+          PY
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > m1c-offline-artifacts/benchmark-exit.txt
+          cat m1c-offline-artifacts/benchmark-check.txt
+          exit "$rc"
+      - name: Fail unless every mandatory gate passed
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          ADMISSION: ${{ steps.admission.outcome }}
+          SYNTAX: ${{ steps.syntax.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          EVIDENCE: ${{ steps.evidence.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          mkdir -p m1c-offline-artifacts
+          printf 'metadata=%s admission=%s syntax=%s tests=%s evidence=%s benchmarks=%s\n' "$METADATA" "$ADMISSION" "$SYNTAX" "$TESTS" "$EVIDENCE" "$BENCHMARKS" | tee m1c-offline-artifacts/outcomes.txt
+          test "$METADATA" = success && test "$ADMISSION" = success && test "$SYNTAX" = success && test "$TESTS" = success && test "$EVIDENCE" = success && test "$BENCHMARKS" = success
+      - name: Retain bounded offline validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1c-offline-${{ github.run_id }}
+          path: |
+            m1c-offline-artifacts/revision.txt
+            m1c-offline-artifacts/python-version.txt
+            m1c-offline-artifacts/workflow.yml
+            m1c-offline-artifacts/source-sha256.txt
+            m1c-offline-artifacts/commands.txt
+            m1c-offline-artifacts/preflight.json
+            m1c-offline-artifacts/preflight-exit.txt
+            m1c-offline-artifacts/python-compile.txt
+            m1c-offline-artifacts/python-compile-exit.txt
+            m1c-offline-artifacts/tests.txt
+            m1c-offline-artifacts/tests-exit.txt
+            m1c-offline-artifacts/tests-gate-exit.txt
+            m1c-offline-artifacts/evidence-output.txt
+            m1c-offline-artifacts/evidence-exit.txt
+            m1c-offline-artifacts/evidence-gate-exit.txt
+            m1c-offline-artifacts/representative/*.json
+            m1c-offline-artifacts/representative/assertions.txt
+            m1c-offline-artifacts/benchmark-check.txt
+            m1c-offline-artifacts/benchmark-integrity.json
+            m1c-offline-artifacts/benchmark-exit.txt
+            m1c-offline-artifacts/outcomes.txt
+          retention-days: 7

@@ -189,10 +189,32 @@ def evaluate(evidence, require_outage=False):
             or any(max(sample['peak'] for sample in owned[category]) <= 0 for category in CATEGORIES)):
         raise ValueError('processing, flush or resource peaks were not observed')
     if require_outage:
-        outage = (evidence/'fixture/m2-outage.txt').read_text()
-        if ('request_failure_observed=1' not in outage or 'database_ready=1' not in outage
-                or not failure_counts or max(failure_counts) <= 0):
-            raise ValueError('storage outage or recovery not proven')
+        outage = dict(line.split('=', 1) for line in
+                      (evidence/'fixture/m2-outage.txt').read_text().splitlines() if '=' in line)
+        before = json.loads((evidence/'fixture/m2-outage-frontier-before.json').read_text())
+        during = json.loads((evidence/'fixture/m2-outage-frontier-during.json').read_text())
+        baseline = integer(int(outage.get('failure_baseline', '')), 'outage failure baseline')
+        after = integer(int(outage.get('failure_after', '')), 'outage failed requests')
+        task_id = (evidence/'fixture/task-id.txt').read_text().strip()
+        topic = (evidence/'fixture/topic-generation.txt').read_text().strip()
+        expected_topic = task_id + '.raw'
+        expected_group = task_id + '.group'
+        for frontier in (before, during):
+            if (set(frontier) != {'group', 'topic', 'partition', 'status', 'offset'}
+                    or frontier.get('group') != expected_group
+                    or frontier.get('topic') != expected_topic
+                    or frontier.get('partition') != 0
+                    or frontier.get('status') != 'committed'):
+                raise ValueError('outage frontier belongs to a different task/topic/partition')
+        if (after <= baseline or not failure_counts or max(failure_counts) <= baseline
+                or before.get('offset') != during.get('offset') or during.get('offset') != 1
+                or outage.get('task_id') != task_id or outage.get('topic') != expected_topic
+                or outage.get('group') != expected_group or outage.get('partition') != '0'
+                or outage.get('generation') != topic or outage.get('processor_label') != 'baseline'
+                or outage.get('processor_stopped') != '1'
+                or outage.get('source_offset_1_attempts_after_outage') != '0'
+                or outage.get('database_ready') != '1' or outage.get('recovery_commit') != '2'):
+            raise ValueError('outage failure, unchanged frontier, nondurable membership or recovery not proven')
         shapes = {'a-one': (0, 0), 'a-retry': (0, 0), 'a-late-retry': (0, 0),
                   'a-two': (8, 128), 'a-conflict': (8, 128),
                   'a-four': (20, 256), 'b-one': (1, 64)}

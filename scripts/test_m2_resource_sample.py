@@ -90,6 +90,34 @@ class ResourceSamplerTests(unittest.TestCase):
                 'processor_native_queue_bytes{role="consumer"} 12',
                 'processor_owned_estimate_bytes{category="batch"} 42'])
 
+    def test_sampler_filter_output_passes_evidence_evaluator_end_to_end(self):
+        metric_lines = []
+        for role in ('consumer', 'alerts', 'dlq'):
+            metric_lines += native(role, queue_bytes=256 if role == 'consumer' else 0)
+        for category in ('batch', 'detector', 'flush_clones'):
+            metric_lines += owned(category)
+        metric_lines += ['processor_logical_buffered_payload_peak_bytes 4242',
+                         'processor_clickhouse_peak_inflight_requests 1',
+                         'processor_clickhouse_inflight_requests 0',
+                         'processor_clickhouse_requests_started_total 3',
+                         'processor_clickhouse_request_failures_total 0']
+        prom = ('# HELP ignored\\n' + '\\n'.join(metric_lines) + '\\n'
+                + 'processor_messages_consumed_total{partition="7"} 99\\n').encode()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch('m2_resource_sample.urlopen', return_value=Response(prom)):
+                filtered = sampler.metrics('http://127.0.0.1:19194/metrics')
+            row = observation()
+            row['metrics'] = filtered
+            evidence(root, [row])
+            result = evaluate(root)
+            self.assertEqual(result['logical_payload_peak_bytes'], 4242)
+            (root/'samples.jsonl').write_text(json.dumps({**row, 'metrics': [
+                line for line in filtered if not line.startswith(
+                    'processor_logical_buffered_payload_peak_bytes')]} )+'\\n')
+            with self.assertRaises(ValueError):
+                evaluate(root)
+
     def test_nonloopback_and_oversized_response_are_rejected(self):
         with self.assertRaises(ValueError):
             sampler.metrics('http://example.test/metrics')

@@ -17,6 +17,7 @@ from urllib.request import urlopen
 METRICS = (
     'processor_native_', 'processor_owned_estimate_',
     'processor_logical_buffered_payload_bytes', 'processor_detector_series_tracked',
+    'processor_logical_buffered_payload_peak_bytes',
     'processor_clickhouse_timeouts_total',
     'processor_clickhouse_inflight_requests',
     'processor_clickhouse_peak_inflight_requests',

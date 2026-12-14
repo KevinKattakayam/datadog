@@ -233,25 +233,51 @@ fi
 post a-one a
 if [[ "${M2_RESOURCE_OUTAGE:-0}" == 1 ]]; then
   wait_commit 1 baseline
-  # Stop the task-owned database before admitting the next record. A request
-  # cannot be durably inserted while the server is stopped, so recovery does
-  # not add an ambiguous physical attempt to the accepted C5 oracle.
+  failure_baseline=$(curl -fsS --max-time 2 http://127.0.0.1:19194/metrics | awk '$1=="processor_clickhouse_request_failures_total" {print $2}')
+  [[ "$failure_baseline" =~ ^[0-9]+$ ]] || { echo 'missing pre-outage failure counter' >&2; exit 1; }
+  offset > "$evidence_dir/m2-outage-frontier-before.json"
   docker stop --time 5 "$ch" >/dev/null
-  printf 'stopped_unix=%s\n' "$(date +%s)" > "$evidence_dir/m2-outage.txt"
+  printf 'failure_baseline=%s\n' "$failure_baseline" > "$evidence_dir/m2-outage.txt"
+  printf 'task_id=%s\ntopic=%s\ngroup=%s\ngeneration=%s\npartition=0\nprocessor_label=baseline\n' \
+    "$task_id" "$topic" "$group" "$id" >> "$evidence_dir/m2-outage.txt"
+  printf 'stopped_unix=%s\n' "$(date +%s)" >> "$evidence_dir/m2-outage.txt"
   post a-two a
-  failed_request=0
+  failure_after=0
   for _ in $(seq 1 80); do
-    if curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null | grep -Eq '^processor_clickhouse_request_failures_total [1-9]'; then failed_request=1; break; fi
+    failure_after=$(curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null | awk '$1=="processor_clickhouse_request_failures_total" {print $2}') || failure_after=0
+    [[ "$failure_after" =~ ^[0-9]+$ ]] && ((failure_after > failure_baseline)) && break
     sleep .5
   done
+  offset > "$evidence_dir/m2-outage-frontier-during.json"
+  python3 - "$evidence_dir/m2-outage-frontier-before.json" "$evidence_dir/m2-outage-frontier-during.json" <<'PY'
+import json,sys
+before=json.load(open(sys.argv[1])); during=json.load(open(sys.argv[2]))
+assert before['status']=='committed' and during['status']=='committed'
+assert before['offset']==during['offset']==1
+PY
+  printf 'failure_after=%s\n' "$failure_after" >> "$evidence_dir/m2-outage.txt"
+  [[ "$failure_after" =~ ^[0-9]+$ ]] && ((failure_after > failure_baseline)) || { echo 'storage outage did not increase failed requests' >&2; exit 1; }
+  # The bounded batch may cause the existing processor to exit after retry
+  # exhaustion. Verify its task-owned shutdown before recovering the database.
+  if m1b_runner_alive "$processor_pid"; then
+    m1b_stop_runner "$processor_pid"
+  fi
+  processor_pid=
+  printf 'processor_stopped=1\n' >> "$evidence_dir/m2-outage.txt"
   docker start "$ch" >/dev/null
   ready=0
   for _ in $(seq 1 60); do
     if admin --query 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  printf 'restarted_unix=%s request_failure_observed=%s database_ready=%s\n' "$(date +%s)" "$failed_request" "$ready" >> "$evidence_dir/m2-outage.txt"
-  [[ "$failed_request" == 1 && "$ready" == 1 ]] || { echo 'bounded storage outage lacked a failed request or recovery' >&2; exit 1; }
+  printf 'restarted_unix=%s database_ready=%s\n' "$(date +%s)" "$ready" >> "$evidence_dir/m2-outage.txt"
+  [[ "$ready" == 1 ]] || { echo 'bounded storage outage database did not recover' >&2; exit 1; }
+  prior_attempts=$(admin --query "SELECT count() FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_offset=1")
+  printf 'source_offset_1_attempts_after_outage=%s\n' "$prior_attempts" >> "$evidence_dir/m2-outage.txt"
+  [[ "$prior_attempts" == 0 ]] || { echo 'outage source has durable attempt evidence; refusing replay under fixed C5 oracle' >&2; exit 1; }
+  start_processor outage-recovery
+  wait_commit 2 outage-recovery
+  printf 'recovery_commit=2\n' >> "$evidence_dir/m2-outage.txt"
 else
   post a-two a
 fi

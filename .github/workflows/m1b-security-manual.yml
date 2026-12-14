@@ -153,6 +153,7 @@ jobs:
             m1b-security-artifacts/tls/offset-attempts.jsonl
             m1b-security-artifacts/tls/negative-verdicts.jsonl
             m1b-security-artifacts/tls/negative-frontiers.txt
+            m1b-security-artifacts/tls/acl-outcomes.txt
             m1b-security-artifacts/tls/end-*.txt
             m1b-security-artifacts/tls/host-process-registered.tsv
             m1b-security-artifacts/tls/host-process-cleanup.json

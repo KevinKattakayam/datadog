@@ -11,7 +11,10 @@ PATTERNS = {
     'wrong-password': r'SASL_AUTHENTICATION_FAILED|authentication failed|invalid credentials|SASL.{0,80}(failed|error)',
     'missing-password': r'read Kafka password file|cannot read Kafka password file',
     'plaintext-config': r'invalid Kafka security configuration|V2 ledger requires authenticated Kafka',
-    'plaintext-network': r'connect kafka.{0,150}(EOF|reset|closed|failed|timeout|deadline|connection)',
+    # franz-go identifies a Kafka TLS alert while interpreting the response as
+    # plaintext. Require both clauses; generic dial/network failures do not
+    # prove that this listener rejected plaintext.
+    'plaintext-network': r'the first three bytes received appear to be a tls alert record for TLS v1\.2; is this a plaintext connection speaking to a tls endpoint\?',
 }
 
 
@@ -19,7 +22,8 @@ def classify(label, text, status, returncode):
     kind = label.split('-', 1)[1]
     if kind not in PATTERNS:
         raise ValueError(f'unknown negative probe {label}')
-    if status.get('group_stopped') is not True:
+    if (type(status) is not dict or type(status.get('monitor_pid')) is not int
+            or type(status.get('group_id')) is not int or status.get('group_stopped') is not True):
         raise ValueError('task-owned process group cleanup unverified')
     try:
         summary = json.loads(text.strip().splitlines()[-1])
@@ -41,8 +45,11 @@ def classify(label, text, status, returncode):
     diagnostic = '\n'.join(text.strip().splitlines()[:-1])
     if not re.search(PATTERNS[kind], diagnostic, re.IGNORECASE):
         raise ValueError(f'{kind} rejection diagnostic absent')
-    if kind == 'plaintext-network' and re.search(r'authenticated Kafka|security configuration', diagnostic, re.IGNORECASE):
-        raise ValueError('plaintext probe failed configuration before reaching listener')
+    if kind == 'plaintext-network' and re.search(
+            r'authenticated Kafka|security configuration|connection refused|no such host|lookup .* failed|'
+            r'deadline exceeded|context deadline|host reserve|swap growth|RSS budget',
+            diagnostic, re.IGNORECASE):
+        raise ValueError('plaintext probe failed before an authenticated-listener TLS rejection')
     return {'probe': label, 'classification': kind,
             'client_observation': 'bounded_retry' if reason == 'timeout' else 'startup_rejection',
             'group_stopped': True}

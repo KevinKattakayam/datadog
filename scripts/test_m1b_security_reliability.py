@@ -83,6 +83,29 @@ sys.exit(row[0])
         with self.assertRaises(ValueError):
             classify_probe('go-plaintext-network','broker topic ID mode requires authenticated Kafka\n'+json.dumps({'stop_reason':None,'exit_code':1}),stopped,1)
 
+    def test_artifact_plaintext_tls_alert_is_specific_and_lifecycle_verified(self):
+        diagnostic=('connect kafka localhost:29096: invalid large response size 352518912 > limit '
+                    '104857600; the first three bytes received appear to be a tls alert record for TLS v1.2; '
+                    'is this a plaintext connection speaking to a tls endpoint?')
+        log=diagnostic+'\n'+json.dumps({'stop_reason':None,'exit_code':1})
+        status={'monitor_pid':123,'group_id':456,'group_stopped':True}
+        verdict=classify_probe('go-plaintext-network',log,status,1)
+        self.assertEqual(verdict['classification'],'plaintext-network')
+        for bad, bad_status, rc in (
+            ('connect kafka localhost:29096: connection refused',status,1),
+            ('lookup broker: no such host',status,1),
+            ('context deadline exceeded',status,124),
+            ('host reserve exhausted',status,124),
+            ('invalid Kafka security configuration',status,1),
+            (diagnostic,{'monitor_pid':123,'group_id':456,'group_stopped':False},1),
+            (diagnostic,{'group_stopped':True},1),
+            (diagnostic,status,0),
+        ):
+            with self.subTest(bad=bad,bad_status=bad_status,rc=rc), self.assertRaises(ValueError):
+                classify_probe('go-plaintext-network',bad+'\n'+json.dumps(
+                    {'stop_reason': 'timeout' if rc==124 else None,'exit_code':-15 if rc==124 else rc}),
+                    bad_status,rc)
+
     def test_tenant_seed_uses_one_statement_per_command_and_exact_membership(self):
         fake=self.root/'fake-clickhouse.py'; record=self.root/'queries.jsonl'
         fake.write_text('''import json,pathlib,sys

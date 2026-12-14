@@ -222,10 +222,12 @@ for principal in processor outsider; do
   grep -Ei 'authorization|not authorized' "$evidence_dir/$principal-raw-write.txt" >/dev/null || {
     echo "$principal raw-write authorization diagnostic absent" >&2; exit 1;
   }
+  printf 'principal=%s operation=raw_write result=authorization_denied diagnostic=verified\n' "$principal" >> "$evidence_dir/acl-outcomes.txt"
 done
 assert_unchanged raw-writer-acls
 for output in "$alerts" "$dlq"; do
-  tls_as processor timeout 25s "$fixture_bin" "localhost:$kafka_port" "$output" < "$evidence_dir/input.json" > /dev/null
+  tls_as processor timeout 25s "$fixture_bin" "localhost:$kafka_port" "$output" \
+    < "$evidence_dir/input.json" > "$evidence_dir/authorized-${output##*.}.txt" 2>&1
   set +e
   tls_as ingestor timeout 25s "$fixture_bin" "localhost:$kafka_port" "$output" \
     < "$evidence_dir/input.json" > "$evidence_dir/forbidden-ingestor-${output##*.}.txt" 2>&1
@@ -233,8 +235,13 @@ for output in "$alerts" "$dlq"; do
   set -e
   [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo 'ingestor output-topic denial unverified' >&2; exit 1; }
   grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-ingestor-${output##*.}.txt" >/dev/null
+  printf 'principal=ingestor operation=write topic=%s result=authorization_denied diagnostic=verified\n' "$output" >> "$evidence_dir/acl-outcomes.txt"
   m1b_auth_admin "$kafka" kafka-get-offsets --topic "$output" > "$evidence_dir/${output##*.}-end.txt"
   [[ $(cat "$evidence_dir/${output##*.}-end.txt") == "$output:0:1" ]] || { echo "authorized $output publication missing" >&2; exit 1; }
+  grep -E '^acknowledged partition=0 offset=0$' "$evidence_dir/authorized-${output##*.}.txt" >/dev/null || {
+    echo "authorized $output acknowledgement missing" >&2; exit 1;
+  }
+  printf 'principal=processor operation=write topic=%s result=acknowledged partition=0 offset=0 frontier=1\n' "$output" >> "$evidence_dir/acl-outcomes.txt"
 done
 set +e
 tls_as ingestor timeout 25s "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/forbidden-group-read.txt" 2>&1
@@ -242,6 +249,7 @@ denied_rc=$?
 set -e
 [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo 'ingestor group-read denial unverified' >&2; exit 1; }
 grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-group-read.txt" >/dev/null
+printf 'principal=ingestor operation=consumer_group_access result=authorization_denied diagnostic=verified\n' >> "$evidence_dir/acl-outcomes.txt"
 for principal in ingestor processor; do
   for action in create delete; do
     target=$topic
@@ -255,6 +263,8 @@ for principal in ingestor processor; do
     set -e
     [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo "$principal $action denial unverified" >&2; exit 1; }
     grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-$principal-$action.txt" >/dev/null
+    printf 'principal=%s operation=topic_%s topic=%s result=authorization_denied diagnostic=verified\n' \
+      "$principal" "$action" "$target" >> "$evidence_dir/acl-outcomes.txt"
   done
 done
 tls_as processor "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/offset-final.json"

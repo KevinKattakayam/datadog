@@ -73,7 +73,7 @@ sys.exit(row[0])
                  self.start,self.status,'group','topic',0,1,2)
 
     def test_negative_probe_requires_diagnostic_and_rejects_resource_timeout(self):
-        stopped={'group_stopped':True}
+        stopped={'monitor_pid':123,'group_id':456,'group_stopped':True}
         retry='Kafka SSL handshake failed: certificate verify failed\n'+json.dumps({'stop_reason':'timeout','exit_code':-15})
         self.assertEqual(classify_probe('rust-untrusted-ca',retry,stopped,124)['client_observation'],'bounded_retry')
         for text,reason in ((retry.replace('Kafka SSL handshake failed: certificate verify failed','broker unavailable'),'diagnostic'),

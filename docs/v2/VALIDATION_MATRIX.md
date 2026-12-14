@@ -268,4 +268,19 @@ See `evidence/m1b-manual-workflow-commands.txt` and `M1B_REMOTE_VALIDATION.md`. 
 | Lightweight regressions and current Go fixture binaries | **LOCAL PASS** | 37 tests passed with loopback permission; four required Go binaries built under go admission. Rust build denied by unchanged resource profile. |
 | ClickHouse tenant boundary | **SOURCE CANDIDATE, PINNED RUNTIME PENDING** | Dedicated tenant reader identities with restrictive row policies on five tenant-bearing tables; no DLQ/V2 grants. Operator Grafana remains cross-tenant and must stay operator-only. Fresh/additive and direct SQL negative fixture prepared. |
 | Secure Helm activation | **STATIC PASS** | SASL_SSL, CA and separate Secrets rendered; default ledger false and six invalid V2 configurations rejected. Running deployment unverified. |
-| Overall | **FULL M1B NOT ACCEPTED** | Hosted focused fixture results and deployed controls remain required; nine-scenario correctness baseline retained. |
+| Overall at that checkpoint | **FULL M1B NOT ACCEPTED** | Historical candidate status. Superseded by final hosted acceptance below; deployed controls remain activation prerequisites. |
+
+### Final M1B hosted acceptance — distributed baseline plus security run 5
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Distributed correctness | **PASS, 9/9** | Exact baseline `786ee8920b0e876a67bade6d1cbd8917314ca0e7`; run 12 evidence in `evidence/m1b-run12-acceptance-2026-12-14/README.md`. |
+| Security build and lightweight suite | **PASS** | Revision `3e6c4224b5bb397fdc38057a2f4b960b07b5166e`; 45 lightweight tests; current Go/Rust binaries built. |
+| SASL_SSL, ACLs, offsets and cleanup | **PASS** | Run `49226387855`, artifact `16723187425`; ten negative client probes, eleven ACL assertions, committed/end offset 1, cleanup gates passed. |
+| ClickHouse tenant boundary and writer grants | **PASS, isolated pinned fixture** | Two tenant users own/cross-tenant checks on five tables; unauthorized DLQ/V2 reads and inserts denied; processor grants restricted; additive migration passed. |
+| Helm | **PASS, rendered controls** | SASL_SSL/Secret-backed secure render, ledger default false and six negative configurations. This is not running-deployment verification. |
+| M1B isolated development acceptance | **CLOSED / PASS** | Composite of the exact distributed and security revisions above. Supplied artifact review; archive bytes unavailable for fresh local verification. |
+| M1B production activation | **NOT AUTHORIZED / PREREQUISITES REMAIN** | Verify deployed certificates, Secret mounts, actual ACLs, tenant mapping and operator-only dashboard exposure; back up existing storage/access metadata. Ledger remains disabled. |
+| M1C entry | **NOT SATISFIED / NOT AUTHORIZED** | ROADMAP P0 snapshot, versioning, deterministic manifest/publication/rollback and replay/crash equivalence design remains future work. |
+
+The two hosted workflows are complementary and ran on separate exact revisions; neither is represented as validating the other revision's tests. Provenance and digests: `docs/v2/evidence/m1b-security-2026-12-14/README.md` and `docs/v2/evidence/m1b-run12-acceptance-2026-12-14/README.md`. Do not rerun the nine distributed scenarios solely for this security/doc reconciliation.

@@ -149,17 +149,24 @@ pub fn alert_pairs_heap(rows: &Vec<(i32, AlertRow)>) -> Bytes {
 
 /// Fixed-label temporary gauge. Any success, error or cancellation drops it.
 pub struct TemporaryEstimate(&'static str);
+pub fn record_owned_estimate(category: &'static str, bytes: Option<u64>) {
+    let labels = &[category];
+    let available = crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(labels);
+    available.set(0.0);
+    if let Some(n) = bytes {
+        crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(labels).set(n as f64);
+        let peak = crate::metrics::OWNED_ESTIMATE_PEAK_BYTES.with_label_values(labels);
+        if n as f64 > peak.get() { peak.set(n as f64); }
+        crate::metrics::OWNED_ESTIMATE_SAMPLES.with_label_values(labels).inc();
+        available.set(1.0);
+    }
+}
 impl TemporaryEstimate {
     pub fn new(category: &'static str, bytes: Option<u64>) -> Self {
-        Self::set(category, bytes);
+        record_owned_estimate(category, bytes);
         Self(category)
     }
-    pub fn update(&self, bytes: Option<u64>) { Self::set(self.0, bytes); }
-    fn set(category: &'static str, bytes: Option<u64>) {
-        let labels = &[category];
-        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(labels).set(if bytes.is_some() { 1.0 } else { 0.0 });
-        if let Some(n) = bytes { crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(labels).set(n as f64); }
-    }
+    pub fn update(&self, bytes: Option<u64>) { record_owned_estimate(self.0, bytes); }
 }
 impl Drop for TemporaryEstimate {
     fn drop(&mut self) {
@@ -174,6 +181,11 @@ pub struct ClickHouseRequestGuard;
 impl ClickHouseRequestGuard {
     pub fn new() -> Self {
         crate::metrics::CLICKHOUSE_INFLIGHT_REQUESTS.inc();
+        let active = crate::metrics::CLICKHOUSE_INFLIGHT_REQUESTS.get();
+        if active > crate::metrics::CLICKHOUSE_PEAK_INFLIGHT_REQUESTS.get() {
+            crate::metrics::CLICKHOUSE_PEAK_INFLIGHT_REQUESTS.set(active);
+        }
+        crate::metrics::CLICKHOUSE_REQUESTS_STARTED.inc();
         Self
     }
 }
@@ -189,7 +201,9 @@ pub struct NativeQueueSample {
     pub active_fetch_partitions: u64,
     pub max_partition_bytes: u64,
     pub configured_producer_queue_max_bytes: Option<u64>,
-    pub observed_unix_seconds: u64,
+    pub generated_unix_seconds: u64,
+    pub received_unix_seconds: u64,
+    pub callback_delay_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +216,9 @@ impl NativeRole {
 
 impl NativeQueueSample {
     pub fn fresh_at(&self, now: u64, max_age_seconds: u64) -> bool {
-        now >= self.observed_unix_seconds && now - self.observed_unix_seconds <= max_age_seconds
+        now >= self.received_unix_seconds
+            && now >= self.generated_unix_seconds
+            && now - self.generated_unix_seconds <= max_age_seconds
     }
 }
 
@@ -211,6 +227,10 @@ impl NativeQueueSample {
 pub fn parse_native_stats(raw: &[u8], role: NativeRole, topic: Option<&str>, now: u64) -> Result<NativeQueueSample, &'static str> {
     if raw.len() > 1_048_576 { return Err("statistics payload exceeds callback limit"); }
     let stats: Statistics = serde_json::from_slice(raw).map_err(|_| "malformed librdkafka statistics")?;
+    let generated = u64::try_from(stats.time).map_err(|_| "invalid statistics generation time")?;
+    if generated == 0 || generated > now { return Err("invalid or future statistics generation time"); }
+    let callback_delay = now - generated;
+    if callback_delay > 30 { return Err("statistics callback delayed beyond freshness window"); }
     let (records, bytes, partitions, active_fetch_partitions, max_partition_bytes, limit) = if role == NativeRole::Consumer {
         if stats.client_type != "consumer" { return Err("wrong statistics client type"); }
         let topic = stats.topics.get(topic.ok_or("missing configured topic")?).ok_or("configured topic absent from statistics")?;
@@ -231,7 +251,8 @@ pub fn parse_native_stats(raw: &[u8], role: NativeRole, topic: Option<&str>, now
         (stats.msg_cnt, stats.msg_size, 0, 0, 0, Some(stats.msg_size_max))
     };
     Ok(NativeQueueSample { records, bytes, partitions, active_fetch_partitions, max_partition_bytes,
-        configured_producer_queue_max_bytes: limit, observed_unix_seconds: now })
+        configured_producer_queue_max_bytes: limit, generated_unix_seconds: generated,
+        received_unix_seconds: now, callback_delay_seconds: callback_delay })
 }
 
 pub fn unix_seconds() -> u64 {
@@ -252,10 +273,12 @@ impl NativeObserver {
         match parse_native_stats(raw, self.role, self.topic.as_deref(), unix_seconds()) {
             Ok(sample) => {
                 let labels = &[self.role.label()];
+                crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(labels).set(0.0);
                 crate::metrics::NATIVE_QUEUE_RECORDS.with_label_values(labels).set(sample.records as f64);
                 crate::metrics::NATIVE_QUEUE_BYTES.with_label_values(labels).set(sample.bytes as f64);
-                crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(labels).set(1.0);
-                crate::metrics::NATIVE_QUEUE_SAMPLE_UNIX_SECONDS.with_label_values(labels).set(sample.observed_unix_seconds as f64);
+                crate::metrics::NATIVE_QUEUE_SAMPLE_UNIX_SECONDS.with_label_values(labels).set(sample.generated_unix_seconds as f64);
+                crate::metrics::NATIVE_QUEUE_CALLBACK_UNIX_SECONDS.with_label_values(labels).set(sample.received_unix_seconds as f64);
+                crate::metrics::NATIVE_QUEUE_CALLBACK_DELAY_SECONDS.with_label_values(labels).set(sample.callback_delay_seconds as f64);
                 if self.role == NativeRole::Consumer {
                     crate::metrics::NATIVE_FETCH_PARTITIONS.set(sample.partitions as f64);
                     crate::metrics::NATIVE_ACTIVE_FETCH_PARTITIONS.set(sample.active_fetch_partitions as f64);
@@ -263,6 +286,7 @@ impl NativeObserver {
                 } else if let Some(limit) = sample.configured_producer_queue_max_bytes {
                     crate::metrics::NATIVE_PRODUCER_QUEUE_LIMIT_BYTES.with_label_values(labels).set(limit as f64);
                 }
+                crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(labels).set(1.0);
             }
             Err(_) => {
                 crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(&[self.role.label()]).set(0.0);
@@ -296,7 +320,7 @@ mod tests {
 
     #[test]
     fn native_queue_sample_availability_and_freshness() {
-        let mut stats = Statistics { client_type: "consumer".into(), ..Default::default() };
+        let mut stats = Statistics { client_type: "consumer".into(), time: 100, ..Default::default() };
         let mut topic = Topic::default();
         topic.partitions.insert(0, Partition { fetchq_cnt: 2, fetchq_size: 300, ..Default::default() });
         topic.partitions.insert(1, Partition { fetchq_cnt: 1, fetchq_size: 60, ..Default::default() });
@@ -314,11 +338,30 @@ mod tests {
         let mut malformed: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         malformed["topics"]["raw"]["partitions"]["0"]["fetchq_cnt"] = (-1).into();
         assert!(parse_native_stats(&serde_json::to_vec(&malformed).unwrap(), NativeRole::Consumer, Some("raw"), 100).is_err());
-        let producer = Statistics { client_type: "producer".into(), msg_cnt: 3, msg_size: 900,
+        let producer = Statistics { client_type: "producer".into(), time: 100, msg_cnt: 3, msg_size: 900,
             msg_size_max: 1_000_000, ..Default::default() };
         let sample = parse_native_stats(&serde_json::to_vec(&producer).unwrap(), NativeRole::Alerts, None, 101).unwrap();
         assert_eq!([NativeRole::Consumer.label(), NativeRole::Alerts.label(), NativeRole::Dlq.label()], ["consumer", "alerts", "dlq"]);
         assert_eq!((sample.records, sample.bytes, sample.configured_producer_queue_max_bytes), (3, 900, Some(1_000_000)));
+    }
+
+    #[test]
+    fn original_generation_time_survives_callback_delay_and_rejects_bad_clock() {
+        let mut stats = Statistics { client_type: "producer".into(), time: 100,
+            msg_cnt: 1, msg_size: 64, ..Default::default() };
+        let raw = serde_json::to_vec(&stats).unwrap();
+        let sample = parse_native_stats(&raw, NativeRole::Alerts, None, 120).unwrap();
+        assert_eq!((sample.generated_unix_seconds, sample.received_unix_seconds,
+            sample.callback_delay_seconds), (100, 120, 20));
+        assert!(sample.fresh_at(130, 30));
+        assert!(!sample.fresh_at(131, 30));
+        assert!(parse_native_stats(&raw, NativeRole::Alerts, None, 131).is_err());
+        stats.time = 0;
+        assert!(parse_native_stats(&serde_json::to_vec(&stats).unwrap(), NativeRole::Alerts, None, 120).is_err());
+        stats.time = -1;
+        assert!(parse_native_stats(&serde_json::to_vec(&stats).unwrap(), NativeRole::Alerts, None, 120).is_err());
+        stats.time = 121;
+        assert!(parse_native_stats(&serde_json::to_vec(&stats).unwrap(), NativeRole::Alerts, None, 120).is_err());
     }
 
     #[test]

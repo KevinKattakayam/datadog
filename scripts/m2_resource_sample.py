@@ -19,6 +19,9 @@ METRICS = (
     'processor_logical_buffered_payload_bytes', 'processor_detector_series_tracked',
     'processor_clickhouse_timeouts_total',
     'processor_clickhouse_inflight_requests',
+    'processor_clickhouse_peak_inflight_requests',
+    'processor_clickhouse_requests_started_total',
+    'processor_clickhouse_request_failures_total',
 )
 
 
@@ -102,33 +105,48 @@ def sample(task_id_file, url):
     result = {'status': 'observed' if groups else 'waiting_for_processor', 'groups': groups}
     try:
         result['metrics'] = metrics(url)
+        result['metrics_scrape_unix_ns'] = time.time_ns()
     except (OSError, ValueError, UnicodeError):
         result['metrics'] = None
+        result['metrics_scrape_unix_ns'] = None
     return result
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--task-id-file', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--stop-file', type=Path, required=True)
+    parser.add_argument('--status-file', type=Path, required=True)
     parser.add_argument('--metrics-url', default='http://127.0.0.1:19194/metrics')
     parser.add_argument('--interval-seconds', type=float, default=1.0)
     parser.add_argument('--max-seconds', type=int, default=1200)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 0.5 <= args.interval_seconds <= 10 or not 1 <= args.max_seconds <= 1800:
         parser.error('sampler interval or duration outside fixed bounds')
     deadline = time.monotonic() + args.max_seconds
     count = 0
-    with args.output.open('w') as out:
-        while time.monotonic() < deadline and not args.stop_file.exists():
-            row = {'observed_unix_ns': time.time_ns(), **sample(args.task_id_file, args.metrics_url)}
-            out.write(json.dumps(row, sort_keys=True) + '\n')
-            out.flush()
-            count += 1
-            time.sleep(args.interval_seconds)
-    print(json.dumps({'samples': count, 'stopped_by_file': args.stop_file.exists()}, sort_keys=True))
-    return 0 if count else 1
+    reason = 'deadline'
+    error = None
+    try:
+        with args.output.open('w') as out:
+            while time.monotonic() < deadline:
+                if args.stop_file.exists():
+                    reason = 'stop_file'
+                    break
+                observation = sample(args.task_id_file, args.metrics_url)
+                row = {'observed_unix_ns': time.time_ns(), **observation}
+                out.write(json.dumps(row, sort_keys=True) + '\n')
+                out.flush()
+                count += 1
+                time.sleep(args.interval_seconds)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        reason, error = 'error', type(exc).__name__
+    status = {'reason': reason, 'samples': count, 'ended_unix_ns': time.time_ns(),
+              'error_type': error}
+    args.status_file.write_text(json.dumps(status, sort_keys=True) + '\n')
+    print(json.dumps(status, sort_keys=True))
+    return 0 if reason == 'stop_file' and count > 0 else 124 if reason == 'deadline' else 1
 
 
 if __name__ == '__main__':

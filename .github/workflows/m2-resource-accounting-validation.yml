@@ -1,6 +1,9 @@
 name: M2A-1 resource accounting validation
 
 on:
+  push:
+    branches:
+      - development/m2-resource-adaptive
   workflow_dispatch:
 
 permissions:
@@ -56,6 +59,7 @@ jobs:
           python3 scripts/m2_resource_evidence.py EVIDENCE
           python3 scripts/m1c_benchmark_integrity.py REPORT
           EOF
+          set +e
           python3 scripts/resource_preflight.py static > m2-a1-artifacts/static-preflight.json 2>&1
           rc=$?
           cat m2-a1-artifacts/static-preflight.json
@@ -83,8 +87,14 @@ jobs:
           set -e
           for file in python-compile.txt host-tests.txt shell-syntax.txt rust-preflight.json rust-tests.txt; do test ! -f "m2-a1-artifacts/$file" || cat "m2-a1-artifacts/$file"; done
           printf 'python_compile=%s host_tests=%s shell=%s rust_admission=%s rust_tests=%s\n' "$py_compile" "$host_tests" "$shell_rc" "$rust_admission" "$rust_tests" > m2-a1-artifacts/test-exits.txt
-          test "$py_compile" -eq 0 && test "$host_tests" -eq 0 && test "$shell_rc" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_tests" -eq 0
-          grep -Eq '^Ran 5 tests in ' m2-a1-artifacts/host-tests.txt
+          for status in "$py_compile" "$host_tests" "$shell_rc" "$rust_admission" "$rust_tests"; do
+            if [ "$status" -ne 0 ]; then exit 1; fi
+          done
+          if ! grep -Eq '^Ran 13 tests in ' m2-a1-artifacts/host-tests.txt; then exit 1; fi
+          if ! grep -Fxq 'OK' m2-a1-artifacts/host-tests.txt; then exit 1; fi
+          for name in checked_owned_arithmetic_and_capacity native_queue_sample_availability_and_freshness original_generation_time_survives_callback_delay_and_rejects_bad_clock temporary_and_request_guards_clear_on_error_path owned_estimate_tracks_capacity_clones_and_revoked_release detector_estimate_tracks_unique_series_without_growing_on_replay; do
+            if ! grep -Eq "^test [^[:space:]]*${name} \.\.\. ok$" m2-a1-artifacts/rust-tests.txt; then exit 1; fi
+          done
       - name: Build only the clients needed by the broker fixture
         id: build
         if: ${{ steps.tests.outcome == 'success' }}
@@ -119,41 +129,82 @@ jobs:
           set -e
           for file in rust-build-preflight.json rust-build.txt go-preflight.json go-build.txt go-reducer-preflight.json reducer-build.txt; do test ! -f "m2-a1-artifacts/$file" || cat "m2-a1-artifacts/$file"; done
           printf 'rust_admission=%s rust_build=%s go_admission=%s go_build=%s\n' "$rust_admission" "$rust_build" "$go_admission" "$go_build" > m2-a1-artifacts/build-exits.txt
-          test "$rust_admission" -eq 0 && test "$rust_build" -eq 0 && test "$go_admission" -eq 0 && test "$go_build" -eq 0
+          for status in "$rust_admission" "$rust_build" "$go_admission" "$go_build"; do
+            if [ "$status" -ne 0 ]; then exit 1; fi
+          done
       - name: Bounded fixed-policy broker and resource measurement
         id: fixture
         if: ${{ steps.build.outcome == 'success' }}
         continue-on-error: true
         run: |
+          set +e
           set -u
           export M2_RESOURCE_OBSERVE=1
+          mode= sampler_pid= fixture_rc=2 sampler_rc=2 evidence_rc=2 cleanup_rc=0
+          sampler_running() {
+            local state
+            state=$(ps -o stat= -p "$sampler_pid" 2>/dev/null) || return 1
+            [[ -n "$state" && "$state" != Z* ]]
+          }
+          stop_sampler() {
+            [[ -n "$sampler_pid" ]] || return 0
+            touch "m2-a1-artifacts/$mode/stop-sampler" || cleanup_rc=1
+            for _ in $(seq 1 100); do
+              sampler_running || break
+              sleep .1
+            done
+            if sampler_running; then
+              kill -TERM "$sampler_pid" || cleanup_rc=1
+              cleanup_rc=1
+              for _ in $(seq 1 30); do sampler_running || break; sleep .1; done
+            fi
+            if sampler_running; then kill -KILL "$sampler_pid" || cleanup_rc=1; fi
+            wait "$sampler_pid"
+            sampler_rc=$?
+            sampler_pid=
+          }
+          on_exit() {
+            local original=$1
+            if [[ -n "$sampler_pid" ]]; then stop_sampler; fi
+            if [[ -n "$mode" ]]; then
+              printf 'fixture=%s sampler=%s evidence=%s cleanup=%s\n' "$fixture_rc" "$sampler_rc" "$evidence_rc" "$cleanup_rc" > "m2-a1-artifacts/$mode/exits.txt"
+            fi
+            if [[ "$original" -ne 0 || "$cleanup_rc" -ne 0 ]]; then exit 1; fi
+          }
+          trap 'on_exit $?' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           for mode in control variation; do
+            fixture_rc=2 sampler_rc=2 evidence_rc=2 cleanup_rc=0
             mkdir -p "m2-a1-artifacts/$mode/fixture"
-            python3 scripts/m2_resource_sample.py --task-id-file "m2-a1-artifacts/$mode/fixture/task-id.txt" --output "m2-a1-artifacts/$mode/samples.jsonl" --stop-file "m2-a1-artifacts/$mode/stop-sampler" --max-seconds 1200 > "m2-a1-artifacts/$mode/sampler.txt" 2>&1 &
+            python3 scripts/m2_resource_sample.py --task-id-file "m2-a1-artifacts/$mode/fixture/task-id.txt" --output "m2-a1-artifacts/$mode/samples.jsonl" --stop-file "m2-a1-artifacts/$mode/stop-sampler" --status-file "m2-a1-artifacts/$mode/sampler-status.json" --max-seconds 1200 > "m2-a1-artifacts/$mode/sampler.txt" 2>&1 &
             sampler_pid=$!
             if [ "$mode" = variation ]; then export M2_RESOURCE_VARIATION=1 M2_RESOURCE_OUTAGE=1; else unset M2_RESOURCE_VARIATION M2_RESOURCE_OUTAGE; fi
             bash scripts/m1c_ci_broker_rollup.sh m2-a1-build/processor m2-a1-build/ingestor m2-a1-build/topicid m2-a1-build/groupoffset m2-a1-build/rawobserver m2-a1-build/reducer "m2-a1-artifacts/$mode/fixture" > "m2-a1-artifacts/$mode/fixture-output.txt" 2>&1
             fixture_rc=$?
-            touch "m2-a1-artifacts/$mode/stop-sampler"
-            wait "$sampler_pid"
-            sampler_rc=$?
+            date +%s%N > "m2-a1-artifacts/$mode/fixture-finished-unix-ns.txt"
+            stop_sampler
             cat "m2-a1-artifacts/$mode/fixture-output.txt" "m2-a1-artifacts/$mode/sampler.txt"
-            printf 'fixture=%s sampler=%s\n' "$fixture_rc" "$sampler_rc" > "m2-a1-artifacts/$mode/exits.txt"
-            if [ "$fixture_rc" -ne 0 ] || [ "$sampler_rc" -ne 0 ]; then exit 1; fi
-            if [ "$mode" = variation ]; then
-              python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" --require-outage > "m2-a1-artifacts/$mode/measurement-assertions.json"
-            else
-              python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" > "m2-a1-artifacts/$mode/measurement-assertions.json"
+            if [ "$fixture_rc" -eq 0 ] && [ "$sampler_rc" -eq 0 ] && [ "$cleanup_rc" -eq 0 ]; then
+              if [ "$mode" = variation ]; then
+                python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" --require-outage > "m2-a1-artifacts/$mode/measurement-assertions.json" 2> "m2-a1-artifacts/$mode/measurement-error.txt"
+              else
+                python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" > "m2-a1-artifacts/$mode/measurement-assertions.json" 2> "m2-a1-artifacts/$mode/measurement-error.txt"
+              fi
+              evidence_rc=$?
             fi
-            rc=$?
-            cat "m2-a1-artifacts/$mode/measurement-assertions.json"
-            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+            test ! -f "m2-a1-artifacts/$mode/measurement-assertions.json" || cat "m2-a1-artifacts/$mode/measurement-assertions.json"
+            test ! -f "m2-a1-artifacts/$mode/measurement-error.txt" || cat "m2-a1-artifacts/$mode/measurement-error.txt"
+            printf 'fixture=%s sampler=%s evidence=%s cleanup=%s\n' "$fixture_rc" "$sampler_rc" "$evidence_rc" "$cleanup_rc" > "m2-a1-artifacts/$mode/exits.txt"
+            if [ "$fixture_rc" -ne 0 ] || [ "$sampler_rc" -ne 0 ] || [ "$evidence_rc" -ne 0 ] || [ "$cleanup_rc" -ne 0 ]; then exit 1; fi
+            mode=
           done
       - name: Verify historical benchmark inventory
         id: benchmarks
         if: always()
         continue-on-error: true
         run: |
+          set +e
           python3 scripts/m1c_benchmark_integrity.py m2-a1-artifacts/benchmark-integrity.json > m2-a1-artifacts/benchmark-output.txt 2>&1
           rc=$?
           cat m2-a1-artifacts/benchmark-output.txt
@@ -168,10 +219,13 @@ jobs:
           BENCHMARKS: ${{ steps.benchmarks.outcome }}
         run: |
           printf 'metadata=%s tests=%s build=%s fixture=%s benchmarks=%s\n' "$METADATA" "$TESTS" "$BUILD" "$FIXTURE" "$BENCHMARKS" | tee m2-a1-artifacts/outcomes.txt
-          test "$METADATA" = success && test "$TESTS" = success && test "$BUILD" = success && test "$FIXTURE" = success && test "$BENCHMARKS" = success
+          for outcome in "$METADATA" "$TESTS" "$BUILD" "$FIXTURE" "$BENCHMARKS"; do
+            if [ "$outcome" != success ]; then exit 1; fi
+          done
           for mode in control variation; do
-            grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "m2-a1-artifacts/$mode/fixture/exits.txt"
-            grep -Fq '"status": "PASS"' "m2-a1-artifacts/$mode/measurement-assertions.json"
+            if ! grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "m2-a1-artifacts/$mode/fixture/exits.txt"; then exit 1; fi
+            if ! grep -Fxq 'fixture=0 sampler=0 evidence=0 cleanup=0' "m2-a1-artifacts/$mode/exits.txt"; then exit 1; fi
+            if ! grep -Fq '"status": "PASS"' "m2-a1-artifacts/$mode/measurement-assertions.json"; then exit 1; fi
           done
       - name: Upload bounded sanitized evidence
         if: always()

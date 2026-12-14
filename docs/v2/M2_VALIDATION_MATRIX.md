@@ -1,6 +1,6 @@
 # M2-0 independent resource and comparative validation matrix
 
-Status: **test protocol and acceptance criteria only; zero M2 executions**. The M2A-1 source candidate and unexecuted hosted pilot are recorded in `M2A1_RESOURCE_ACCOUNTING_VALIDATION.md`; no controller or comparative result is accepted. This matrix compares versioned fixed policy with proposed bounded adaptive policy. M1B exact source/attempt reconciliation and M1C sealed-snapshot semantic checksums are independent correctness oracles; physical retries are counted rather than silently discarded. Historical `bench/results/` remains byte-for-byte unchanged and is not reused as a matched baseline.
+Status: **M2-0 architecture approved; M2A-1 corrected source candidate, zero M2 executions**. The unexecuted hosted accounting pilot and its fail-closed gates are recorded in `M2A1_RESOURCE_ACCOUNTING_VALIDATION.md`; no controller or comparative result is accepted. This matrix compares versioned fixed policy with proposed bounded adaptive policy. M1B exact source/attempt reconciliation and M1C sealed-snapshot semantic checksums are independent correctness oracles; physical retries are counted rather than silently discarded. Historical `bench/results/` remains byte-for-byte unchanged and is not reused as a matched baseline.
 
 ## Paired experiment protocol
 

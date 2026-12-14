@@ -19,13 +19,9 @@ task_id=${task_dir##*/}
 printf '%s\n' "$task_id" > "$evidence_dir/task-id.txt"
 network=$task_id-net kafka=$task_id-kafka ch=$task_id-ch
 topic=$task_id.raw alerts=$task_id.alerts dlq=$task_id.dlq group=$task_id.group
-processor_pid= ingestor_pid= ch_paused=0
+processor_pid= ingestor_pid=
 cleanup() {
   local fixture_rc=$? host_rc=0 docker_rc=0
-  if [[ "$ch_paused" -eq 1 ]]; then
-    docker unpause "$ch" >/dev/null || host_rc=1
-    ch_paused=0
-  fi
   m1b_cleanup_processes || host_rc=$?
   for file in host-process-cleanup.json host-process-registered.tsv; do
     [[ ! -f "$task_dir/$file" ]] || cp -- "$task_dir/$file" "$evidence_dir/$file" || host_rc=1
@@ -237,19 +233,25 @@ fi
 post a-one a
 if [[ "${M2_RESOURCE_OUTAGE:-0}" == 1 ]]; then
   wait_commit 1 baseline
-  docker pause "$ch" >/dev/null
-  ch_paused=1
-  printf 'paused_unix=%s\n' "$(date +%s)" > "$evidence_dir/m2-outage.txt"
+  # Stop the task-owned database before admitting the next record. A request
+  # cannot be durably inserted while the server is stopped, so recovery does
+  # not add an ambiguous physical attempt to the accepted C5 oracle.
+  docker stop --time 5 "$ch" >/dev/null
+  printf 'stopped_unix=%s\n' "$(date +%s)" > "$evidence_dir/m2-outage.txt"
   post a-two a
-  timed_out=0
-  for _ in $(seq 1 100); do
-    if curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null | grep -Eq '^processor_clickhouse_timeouts_total [1-9]'; then timed_out=1; break; fi
+  failed_request=0
+  for _ in $(seq 1 80); do
+    if curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null | grep -Eq '^processor_clickhouse_request_failures_total [1-9]'; then failed_request=1; break; fi
     sleep .5
   done
-  docker unpause "$ch" >/dev/null
-  ch_paused=0
-  printf 'resumed_unix=%s timeout_observed=%s\n' "$(date +%s)" "$timed_out" >> "$evidence_dir/m2-outage.txt"
-  [[ "$timed_out" == 1 ]] || { echo 'bounded storage outage did not exercise a processor request timeout' >&2; exit 1; }
+  docker start "$ch" >/dev/null
+  ready=0
+  for _ in $(seq 1 60); do
+    if admin --query 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  printf 'restarted_unix=%s request_failure_observed=%s database_ready=%s\n' "$(date +%s)" "$failed_request" "$ready" >> "$evidence_dir/m2-outage.txt"
+  [[ "$failed_request" == 1 && "$ready" == 1 ]] || { echo 'bounded storage outage lacked a failed request or recovery' >&2; exit 1; }
 else
   post a-two a
 fi

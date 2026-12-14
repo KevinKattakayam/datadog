@@ -210,7 +210,13 @@ pub static NATIVE_QUEUE_AVAILABLE: Lazy<GaugeVec> = Lazy::new(|| register_gauge_
     "processor_native_queue_sample_available", "1 only after a valid librdkafka statistics sample", &["role"]
 ).unwrap());
 pub static NATIVE_QUEUE_SAMPLE_UNIX_SECONDS: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
-    "processor_native_queue_sample_unix_seconds", "Wall-clock time of the last valid native queue sample", &["role"]
+    "processor_native_queue_sample_unix_seconds", "Original librdkafka statistics generation time in Unix seconds", &["role"]
+).unwrap());
+pub static NATIVE_QUEUE_CALLBACK_UNIX_SECONDS: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_callback_unix_seconds", "Wall-clock receipt time of the last valid librdkafka statistics callback", &["role"]
+).unwrap());
+pub static NATIVE_QUEUE_CALLBACK_DELAY_SECONDS: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_callback_delay_seconds", "Elapsed wall-clock seconds from statistics generation to callback receipt", &["role"]
 ).unwrap());
 pub static NATIVE_STATS_ERRORS: Lazy<CounterVec> = Lazy::new(|| register_counter_vec!(
     "processor_native_stats_errors_total", "Missing or invalid native statistics samples", &["role"]
@@ -233,11 +239,29 @@ pub static OWNED_ESTIMATE_BYTES: Lazy<GaugeVec> = Lazy::new(|| register_gauge_ve
 pub static OWNED_ESTIMATE_AVAILABLE: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
     "processor_owned_estimate_available", "1 when the checked application estimate is available", &["category"]
 ).unwrap());
+pub static OWNED_ESTIMATE_PEAK_BYTES: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_owned_estimate_peak_bytes", "Process-lifetime maximum valid owned-allocation estimate", &["category"]
+).unwrap());
+pub static OWNED_ESTIMATE_SAMPLES: Lazy<CounterVec> = Lazy::new(|| register_counter_vec!(
+    "processor_owned_estimate_samples_total", "Valid owned-allocation observations since process start", &["category"]
+).unwrap());
 pub static LOGICAL_BUFFERED_PAYLOAD_BYTES: Lazy<Gauge> = Lazy::new(|| register_gauge!(
     "processor_logical_buffered_payload_bytes", "Logical original-payload bytes retained in batches"
 ).unwrap());
+pub static LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_logical_buffered_payload_peak_bytes", "Process-lifetime maximum original-payload bytes retained in batches"
+).unwrap());
 pub static CLICKHOUSE_INFLIGHT_REQUESTS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
     "processor_clickhouse_inflight_requests", "Active bounded ClickHouse write round-trips"
+).unwrap());
+pub static CLICKHOUSE_PEAK_INFLIGHT_REQUESTS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_clickhouse_peak_inflight_requests", "Process-lifetime peak bounded ClickHouse write concurrency"
+).unwrap());
+pub static CLICKHOUSE_REQUESTS_STARTED: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_clickhouse_requests_started_total", "Bounded ClickHouse write round-trips started"
+).unwrap());
+pub static CLICKHOUSE_REQUEST_FAILURES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_clickhouse_request_failures_total", "Bounded ClickHouse write round-trips returning an error or timing out"
 ).unwrap());
 
 /// Initialize all metrics (force lazy static evaluation).
@@ -268,6 +292,8 @@ pub fn init() {
     Lazy::force(&NATIVE_QUEUE_RECORDS);
     Lazy::force(&NATIVE_QUEUE_AVAILABLE);
     Lazy::force(&NATIVE_QUEUE_SAMPLE_UNIX_SECONDS);
+    Lazy::force(&NATIVE_QUEUE_CALLBACK_UNIX_SECONDS);
+    Lazy::force(&NATIVE_QUEUE_CALLBACK_DELAY_SECONDS);
     Lazy::force(&NATIVE_STATS_ERRORS);
     Lazy::force(&NATIVE_FETCH_PARTITIONS);
     Lazy::force(&NATIVE_ACTIVE_FETCH_PARTITIONS);
@@ -275,8 +301,14 @@ pub fn init() {
     Lazy::force(&NATIVE_PRODUCER_QUEUE_LIMIT_BYTES);
     Lazy::force(&OWNED_ESTIMATE_BYTES);
     Lazy::force(&OWNED_ESTIMATE_AVAILABLE);
+    Lazy::force(&OWNED_ESTIMATE_PEAK_BYTES);
+    Lazy::force(&OWNED_ESTIMATE_SAMPLES);
     Lazy::force(&LOGICAL_BUFFERED_PAYLOAD_BYTES);
+    Lazy::force(&LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES);
     Lazy::force(&CLICKHOUSE_INFLIGHT_REQUESTS);
+    Lazy::force(&CLICKHOUSE_PEAK_INFLIGHT_REQUESTS);
+    Lazy::force(&CLICKHOUSE_REQUESTS_STARTED);
+    Lazy::force(&CLICKHOUSE_REQUEST_FAILURES);
     for role in ["consumer", "alerts", "dlq"] {
         NATIVE_QUEUE_AVAILABLE.with_label_values(&[role]).set(0.0);
     }

@@ -258,16 +258,13 @@ impl ConsumerLoop {
         ) { total.add(n); } else { total = total.overflowed(); }
         for batch in self.batches.values() { total.add_bytes(batch.estimated_owned_bytes()); }
         let sample = total.value();
-        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&["batch"]).set(if sample.is_some() { 1.0 } else { 0.0 });
-        if let Some(bytes) = sample {
-            crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(&["batch"]).set(bytes as f64);
-        }
+        resource_accounting::record_owned_estimate("batch", sample);
         crate::metrics::LOGICAL_BUFFERED_PAYLOAD_BYTES.set(self.buffered_bytes as f64);
-        let detector = self.detectors.estimated_owned_bytes();
-        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&["detector"]).set(if detector.is_some() { 1.0 } else { 0.0 });
-        if let Some(bytes) = detector {
-            crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(&["detector"]).set(bytes as f64);
+        if self.buffered_bytes as f64 > crate::metrics::LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES.get() {
+            crate::metrics::LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES.set(self.buffered_bytes as f64);
         }
+        let detector = self.detectors.estimated_owned_bytes();
+        resource_accounting::record_owned_estimate("detector", detector);
     }
     pub fn new(
         config: Arc<Config>,

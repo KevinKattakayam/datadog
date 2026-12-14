@@ -1,14 +1,14 @@
-"""Host-only tests for the bounded, sanitized M2 resource sampler."""
+"""Host-only, synthetic regressions for M2 resource evidence and sampler."""
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-import json
 
 sys.path.insert(0, str(Path(__file__).parent))
-from m2_resource_sample import metrics, sample
+import m2_resource_sample as sampler
 from m2_resource_evidence import evaluate
 
 
@@ -26,70 +26,217 @@ class Response:
         return self.body.read(n)
 
 
+def native(role, queue_bytes=0, generated=95, received=96, available=1):
+    label = f'{{role="{role}"}}'
+    return [f'processor_native_queue_sample_available{label} {available}',
+            f'processor_native_queue_sample_unix_seconds{label} {generated}',
+            f'processor_native_queue_callback_unix_seconds{label} {received}',
+            f'processor_native_queue_callback_delay_seconds{label} {received-generated}',
+            f'processor_native_queue_bytes{label} {queue_bytes}',
+            f'processor_native_queue_records{label} 1']
+
+
+def owned(category, current=100, peak=200, available=1):
+    label = f'{{category="{category}"}}'
+    return [f'processor_owned_estimate_available{label} {available}',
+            f'processor_owned_estimate_bytes{label} {current}',
+            f'processor_owned_estimate_peak_bytes{label} {peak}',
+            f'processor_owned_estimate_samples_total{label} 2']
+
+
+def observation():
+    metrics = []
+    for role in ('consumer', 'alerts', 'dlq'):
+        metrics += native(role, queue_bytes=256 if role == 'consumer' else 0)
+    for category in ('batch', 'detector', 'flush_clones'):
+        metrics += owned(category)
+    metrics += ['processor_logical_buffered_payload_peak_bytes 42',
+                'processor_clickhouse_peak_inflight_requests 1',
+                'processor_clickhouse_inflight_requests 0',
+                'processor_clickhouse_requests_started_total 3',
+                'processor_clickhouse_request_failures_total 0']
+    return {'status': 'observed', 'observed_unix_ns': 100_000_000_100,
+            'metrics_scrape_unix_ns': 100_000_000_000,
+            'groups': [{'rss_bytes': 2048, 'cpu_seconds': 0.5,
+                        'cgroup': {'memory_current': 4096, 'memory_peak': 8192,
+                                   'memory_events': {'max': 0, 'oom': 0},
+                                   'shared_with_sampler': True}}],
+            'metrics': metrics}
+
+
+def evidence(root, rows=None):
+    fixture = root/'fixture'
+    fixture.mkdir()
+    (fixture/'assertions.json').write_text(json.dumps({
+        'status': 'PASS', 'snapshot_a': 'a', 'snapshot_b': 'b',
+        'checksum_a': 'c', 'checksum_b': 'd'}))
+    (fixture/'exits.txt').write_text('fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0\n')
+    rows = rows or [observation()]
+    (root/'samples.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+    (root/'fixture-finished-unix-ns.txt').write_text('101000000000\n')
+    (root/'sampler-status.json').write_text(json.dumps({
+        'reason': 'stop_file', 'samples': len(rows), 'ended_unix_ns': 102000000000,
+        'error_type': None})+'\n')
+    return fixture
+
+
 class ResourceSamplerTests(unittest.TestCase):
     def test_only_fixed_resource_series_are_retained(self):
         body = (b'# HELP ignored\nprocessor_native_queue_bytes{role="consumer"} 12\n'
                 b'processor_owned_estimate_bytes{category="batch"} 42\n'
                 b'processor_messages_consumed_total{partition="7"} 9\n')
         with patch('m2_resource_sample.urlopen', return_value=Response(body)):
-            self.assertEqual(metrics('http://127.0.0.1:19194/metrics'), [
+            self.assertEqual(sampler.metrics('http://127.0.0.1:19194/metrics'), [
                 'processor_native_queue_bytes{role="consumer"} 12',
                 'processor_owned_estimate_bytes{category="batch"} 42'])
 
     def test_nonloopback_and_oversized_response_are_rejected(self):
         with self.assertRaises(ValueError):
-            metrics('http://example.test/metrics')
+            sampler.metrics('http://example.test/metrics')
         with patch('m2_resource_sample.urlopen', return_value=Response(b'x' * 524289)):
             with self.assertRaises(ValueError):
-                metrics('http://localhost:19194/metrics')
+                sampler.metrics('http://localhost:19194/metrics')
 
     def test_absent_task_and_malformed_id_are_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'task-id.txt'
-            self.assertEqual(sample(path, 'http://127.0.0.1:19194/metrics')['status'], 'waiting_for_task')
+            self.assertEqual(sampler.sample(path, 'http://127.0.0.1:19194/metrics')['status'], 'waiting_for_task')
             path.write_text('../other-task')
             with self.assertRaises(ValueError):
-                sample(path, 'http://127.0.0.1:19194/metrics')
+                sampler.sample(path, 'http://127.0.0.1:19194/metrics')
 
-    def evidence(self, root, timestamp=100):
-        fixture = root/'fixture'
-        fixture.mkdir()
-        (fixture/'assertions.json').write_text(json.dumps({
-            'status': 'PASS', 'snapshot_a': 'a', 'snapshot_b': 'b',
-            'checksum_a': 'c', 'checksum_b': 'd'}))
-        (fixture/'exits.txt').write_text('fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0\n')
-        row = {'status': 'observed', 'observed_unix_ns': 100_000_000_000,
-               'groups': [{'rss_bytes': 2048, 'cgroup': {'memory_current': 4096,
-                    'shared_with_sampler': True}}],
-               'metrics': ['processor_native_queue_sample_available{role="consumer"} 1',
-                           f'processor_native_queue_sample_unix_seconds{{role="consumer"}} {timestamp}',
-                           'processor_native_queue_bytes{role="consumer"} 256',
-                           'processor_native_queue_sample_available{role="alerts"} 1',
-                           f'processor_native_queue_sample_unix_seconds{{role="alerts"}} {timestamp}',
-                           'processor_native_queue_bytes{role="alerts"} 0',
-                           'processor_native_queue_sample_available{role="dlq"} 1',
-                           f'processor_native_queue_sample_unix_seconds{{role="dlq"}} {timestamp}',
-                           'processor_native_queue_bytes{role="dlq"} 0',
-                           'processor_owned_estimate_available{category="batch"} 1',
-                           'processor_owned_estimate_bytes{category="batch"} 2048',
-                           'processor_clickhouse_inflight_requests 1']}
-        (root/'samples.jsonl').write_text(json.dumps(row)+'\n')
-        return fixture
-
-    def test_sanitized_measurement_requires_fresh_native_and_verified_cleanup(self):
+    def test_sanitized_measurement_requires_verified_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            fixture = self.evidence(root)
+            fixture = evidence(root)
             self.assertEqual(evaluate(root)['peak_sampled_group_rss_bytes'], 2048)
             (fixture/'exits.txt').write_text('fixture_exit=0 host_cleanup_exit=1 docker_cleanup_exit=0\n')
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(ValueError):
                 evaluate(root)
 
     def test_stale_native_statistics_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            self.evidence(root, timestamp=1)
-            with self.assertRaises(AssertionError):
+            row = observation()
+            row['metrics'] = native('consumer', queue_bytes=999999, generated=1,
+                                    received=2) + [line for line in row['metrics']
+                                                   if '{role="consumer"}' not in line]
+            evidence(root, [row])
+            with self.assertRaises(ValueError):
+                evaluate(root)
+
+    def test_split_availability_and_values_cannot_be_combined(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = observation()
+            first['metrics'] = [line for line in first['metrics'] if not (
+                line.startswith('processor_native_queue_bytes{role="consumer"}') or
+                line.startswith('processor_owned_estimate_bytes{category="batch"}'))]
+            second = observation()
+            second['observed_unix_ns'] += 1_000_000_000
+            second['metrics_scrape_unix_ns'] += 1_000_000_000
+            second['metrics'] = [line.replace('sample_available{role="consumer"} 1',
+                                              'sample_available{role="consumer"} 0')
+                                 .replace('queue_bytes{role="consumer"} 256',
+                                          'queue_bytes{role="consumer"} 999999')
+                                 .replace('estimate_available{category="batch"} 1',
+                                          'estimate_available{category="batch"} 0')
+                                 .replace('estimate_bytes{category="batch"} 100',
+                                          'estimate_bytes{category="batch"} 0')
+                                 for line in second['metrics']]
+            evidence(root, [first, second])
+            with self.assertRaises(ValueError):
+                evaluate(root)
+
+    def test_stale_unavailable_value_does_not_inflate_valid_peak(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = observation()
+            stale = observation()
+            stale['observed_unix_ns'] += 1_000_000_000
+            stale['metrics_scrape_unix_ns'] += 1_000_000_000
+            stale['metrics'] = native('consumer', queue_bytes=999999, generated=1,
+                                      received=2) + [line for line in stale['metrics']
+                                                     if '{role="consumer"}' not in line]
+            evidence(root, [valid, stale])
+            self.assertEqual(evaluate(root)['native_queue_peak_bytes']['consumer'], 256)
+
+    def test_missing_and_duplicate_required_series_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = observation()
+            row['metrics'] = [line for line in row['metrics'] if not line.startswith(
+                'processor_native_queue_records{role="consumer"}')]
+            evidence(root, [row])
+            with self.assertRaises(ValueError):
+                evaluate(root)
+            row = observation()
+            row['metrics'].append('processor_native_queue_bytes{role="consumer"} 999')
+            (root/'samples.jsonl').write_text(json.dumps(row)+'\n')
+            with self.assertRaises(ValueError):
+                evaluate(root)
+
+    def test_invalid_numeric_values_are_rejected(self):
+        for bad in ('NaN', 'inf', '-1', 'not-a-number'):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                row = observation()
+                row['metrics'] = [line.replace('queue_bytes{role="consumer"} 256',
+                                               f'queue_bytes{{role="consumer"}} {bad}')
+                                  for line in row['metrics']]
+                evidence(root, [row])
+                with self.assertRaises(ValueError):
+                    evaluate(root)
+
+    def test_metrics_without_verified_task_group_do_not_establish_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = observation()
+            row['status'] = 'waiting_for_processor'
+            row['groups'] = []
+            evidence(root, [row])
+            with self.assertRaises(ValueError):
+                evaluate(root)
+
+    def test_clean_sampler_stop_records_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stop = root/'stop'
+            args = ['--task-id-file', str(root/'task'), '--output', str(root/'samples'),
+                    '--stop-file', str(stop), '--status-file', str(root/'status'),
+                    '--interval-seconds', '0.5', '--max-seconds', '1']
+            def one_sample(*_):
+                stop.touch()
+                return {'status': 'waiting_for_task'}
+            with patch('m2_resource_sample.sample', side_effect=one_sample), patch('m2_resource_sample.time.sleep'):
+                self.assertEqual(sampler.main(args), 0)
+            self.assertEqual(json.loads((root/'status').read_text())['reason'], 'stop_file')
+
+    def test_sampler_deadline_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ['--task-id-file', str(root/'task'), '--output', str(root/'samples'),
+                    '--stop-file', str(root/'stop'), '--status-file', str(root/'status'),
+                    '--interval-seconds', '0.5', '--max-seconds', '1']
+            with patch('m2_resource_sample.sample', return_value={'status': 'waiting_for_task'}), \
+                 patch('m2_resource_sample.time.sleep'), \
+                 patch('m2_resource_sample.time.monotonic', side_effect=[0, 0, 2]):
+                self.assertEqual(sampler.main(args), 124)
+            self.assertEqual(json.loads((root/'status').read_text())['reason'], 'deadline')
+
+    def test_incomplete_sampler_lifecycle_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence(root)
+            status = json.loads((root/'sampler-status.json').read_text())
+            status['reason'] = 'deadline'
+            (root/'sampler-status.json').write_text(json.dumps(status))
+            with self.assertRaises(ValueError):
+                evaluate(root)
+            status['reason'] = 'stop_file'
+            status['ended_unix_ns'] = 100000000000
+            (root/'sampler-status.json').write_text(json.dumps(status))
+            with self.assertRaises(ValueError):
                 evaluate(root)
 
 

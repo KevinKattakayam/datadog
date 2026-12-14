@@ -437,9 +437,13 @@ impl ClickHouseWriter {
     {
         let _inflight = crate::resource_accounting::ClickHouseRequestGuard::new();
         match tokio::time::timeout(self.request_timeout, op).await {
-            Ok(result) => result,
+            Ok(result) => {
+                if result.is_err() { crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc(); }
+                result
+            }
             Err(_) => {
                 crate::metrics::CLICKHOUSE_TIMEOUTS.inc();
+                crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc();
                 warn!(
                     table,
                     timeout_ms = self.request_timeout.as_millis() as u64,

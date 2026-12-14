@@ -47,14 +47,11 @@ done
   CREATE USER IF NOT EXISTS processor IDENTIFIED WITH plaintext_password BY 'processor_dev';
   GRANT SELECT ON observability.metrics TO grafana_ro;
   GRANT SELECT, INSERT ON observability.* TO processor;
-  INSERT INTO observability.metrics (ts,tenant_id,name,host,value) VALUES
-    (now64(3),'alpha','security_fixture','host-a',1),
-    (now64(3),'beta','security_fixture','host-b',2);
-  INSERT INTO observability.alerts
-    (ts,tenant_id,metric_name,host,value,anomaly_score,detector_type,severity,kafka_partition,kafka_offset)
-    VALUES (now64(3),'alpha','security_fixture','host-a',1,1,'test','warning',0,0),
-           (now64(3),'beta','security_fixture','host-b',2,1,'test','warning',0,1);
 "
+python3 scripts/m1b_ci_tenant_seed.py "$evidence_dir/seed-membership.json" -- "${admin[@]}" > "$evidence_dir/seed-validation.txt" 2>&1 || {
+  cat "$evidence_dir/seed-validation.txt" >&2
+  exit 1
+}
 shared=$(docker exec "$ch" clickhouse-client --user grafana_ro --password grafana_dev --query "SELECT count() FROM observability.metrics WHERE name='security_fixture'")
 [[ "$shared" == 2 ]] || { echo 'baseline cross-tenant read not reproduced' >&2; exit 1; }
 printf 'legacy_shared_reader_visible_tenants=2\n' > "$evidence_dir/assertions.txt"

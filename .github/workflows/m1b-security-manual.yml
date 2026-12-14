@@ -37,7 +37,7 @@ jobs:
           git rev-parse HEAD > m1b-security-artifacts/revision.txt
           cp .github/workflows/m1b-security-manual.yml m1b-security-artifacts/workflow.yml
           cat > m1b-security-artifacts/commands.txt <<'EOF'
-          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py scripts/test_m1b_security_reliability.py
           (cd processor && cargo build --locked -j 1)
           (cd ingestor && go build -p 1 -o ../m1b-security-build/ingestor ./cmd/server)
           (cd ingestor && go build -p 1 -o ../m1b-security-build/topicid ./cmd/topicid)
@@ -49,7 +49,7 @@ jobs:
           helm template m1b helm/observability-pipeline --set processor.config.eventLedgerV2=true --set kafka.security.protocol=SASL_SSL --set kafka.security.mechanism=PLAIN --set kafka.security.trustedWriterAclVerified=true --set kafka.security.ingestorUsername=ingestor --set kafka.security.processorUsername=processor --set kafka.security.ingestorPasswordSecret=ingestor-secret --set kafka.security.processorPasswordSecret=processor-secret --set kafka.security.caSecret=kafka-ca --set kafka.rawTopicGeneration=broker-id --set processor.config.expectedTopicGeneration=kafka-id:0123456789abcdef0123456789abcdef > m1b-security-artifacts/helm-secure.yaml
           python3 scripts/m1b_ci_helm_security.py m1b-security-artifacts/helm-secure.yaml
           EOF
-          sha256sum scripts/m1b_ci_tls_security.sh scripts/m1b_ci_tls_cert.sh scripts/m1b_ci_tls_oracle.py scripts/m1b_ci_sanitize.py scripts/m1b_ci_tenant_access.sh infra/clickhouse/provision_tenant_reader.py infra/clickhouse/bootstrap.sh infra/clickhouse/init.sh > m1b-security-artifacts/source-sha256.txt
+          sha256sum scripts/m1b_ci_tls_security.sh scripts/m1b_ci_tls_cert.sh scripts/m1b_ci_tls_oracle.py scripts/m1b_ci_tls_offset_wait.py scripts/m1b_ci_tls_probe.py scripts/m1b_ci_sanitize.py scripts/m1b_ci_tenant_access.sh scripts/m1b_ci_tenant_seed.py scripts/test_m1b_security_reliability.py infra/clickhouse/provision_tenant_reader.py infra/clickhouse/bootstrap.sh infra/clickhouse/init.sh > m1b-security-artifacts/source-sha256.txt
           uname -a > m1b-security-artifacts/environment.txt
           go version >> m1b-security-artifacts/environment.txt
           rustc --version >> m1b-security-artifacts/environment.txt
@@ -59,7 +59,7 @@ jobs:
         run: |
           python3 scripts/resource_preflight.py static > m1b-security-artifacts/lightweight-preflight.json
           set +e
-          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py > m1b-security-artifacts/lightweight-tests.txt 2>&1
+          python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py scripts/test_m1b_process_lifecycle.py scripts/test_m1b_ci_oracles.py scripts/test_m1b_security.py scripts/test_m1b_security_reliability.py > m1b-security-artifacts/lightweight-tests.txt 2>&1
           rc=$?
           set -e
           cat m1b-security-artifacts/lightweight-tests.txt
@@ -149,6 +149,10 @@ jobs:
             m1b-security-artifacts/tls/preflight.json
             m1b-security-artifacts/tls/http-code.txt
             m1b-security-artifacts/tls/offset-*.json
+            m1b-security-artifacts/tls/*-offset-attempts.jsonl
+            m1b-security-artifacts/tls/offset-attempts.jsonl
+            m1b-security-artifacts/tls/negative-verdicts.jsonl
+            m1b-security-artifacts/tls/negative-frontiers.txt
             m1b-security-artifacts/tls/end-*.txt
             m1b-security-artifacts/tls/host-process-registered.tsv
             m1b-security-artifacts/tls/host-process-cleanup.json
@@ -156,6 +160,8 @@ jobs:
             m1b-security-artifacts/tls/*-final-state.txt
             m1b-security-artifacts/tls/*-final-memory.txt
             m1b-security-artifacts/tenant/assertions.txt
+            m1b-security-artifacts/tenant/seed-membership.json
+            m1b-security-artifacts/tenant/seed-validation.txt
             m1b-security-artifacts/tenant/task-id.txt
             m1b-security-artifacts/tenant/preflight.json
             m1b-security-artifacts/tenant/host-cleanup-gate.json

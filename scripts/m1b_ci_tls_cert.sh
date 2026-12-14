@@ -30,6 +30,10 @@ openssl verify -CAfile "$root/tls/ca.crt" -verify_hostname localhost "$root/tls/
 if openssl verify -CAfile "$root/tls/ca.crt" -verify_hostname 127.0.0.1 "$root/tls/server.crt" >/dev/null 2>&1; then
   echo 'certificate unexpectedly valid for IP hostname' >&2; exit 1
 fi
+if openssl verify -CAfile "$root/tls/untrusted.crt" -verify_hostname localhost "$root/tls/server.crt" >/dev/null 2>&1; then
+  echo 'certificate unexpectedly valid under untrusted CA' >&2; exit 1
+fi
+printf 'untrusted_ca=rejected wrong_hostname=rejected\n' >> "$evidence/certificate-verification.txt"
 cp "$root/tls/server.p12" "$root/tls/ca.crt" "$root/tls/keystore.password" "$root/broker-tls/"
 chmod 0750 "$root/broker-tls"; chmod 0640 "$root/broker-tls/server.p12" "$root/broker-tls/keystore.password"
 chmod 0644 "$root/broker-tls/ca.crt" "$root/tls/ca.crt" "$root/tls/untrusted.crt"

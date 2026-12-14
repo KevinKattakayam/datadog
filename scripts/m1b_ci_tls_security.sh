@@ -130,16 +130,13 @@ tls_start processor "$evidence_dir/processor.txt" "$evidence_dir/processor-statu
   python3 scripts/run_bounded.py --timeout 150 --address-gib 2 --reserve-gib 2 --rss-mib 384 \
   --status-file "$evidence_dir/processor-status.json" -- "$processor_bin"
 processor_pid=$TLS_PID
-for _ in $(seq 1 150); do
-  m1b_require_runner "$processor_pid" processor
-  tls_as processor "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/offset-valid.json"
-  if python3 - "$evidence_dir/offset-valid.json" <<'PY' 2>/dev/null; then break; fi
-import json,sys
-row=json.load(open(sys.argv[1])); assert row['status']=='committed' and row['offset']==1
-PY
-  sleep .2
-done
-tls_as processor "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/offset-valid.json"
+m1b_wait_runner_file "$processor_pid" "$evidence_dir/processor-status.json" processor "$evidence_dir/processor.txt"
+tls_as processor python3 scripts/m1b_ci_tls_offset_wait.py \
+  --evidence "$evidence_dir/offset-attempts.jsonl" --output "$evidence_dir/offset-valid.json" \
+  --monitor-pid "$processor_pid" --monitor-start "${M1B_RUNNER_START[$processor_pid]}" \
+  --status "$evidence_dir/processor-status.json" --group "$group" --topic "$topic" \
+  --partition 0 --expected 1 --deadline 50 -- \
+  "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0
 m1b_auth_admin "$kafka" kafka-get-offsets --topic "$topic" > "$evidence_dir/end-valid.txt"
 python3 scripts/m1b_ci_offset_evidence.py "$evidence_dir" valid "$group" "$topic" 1 1
 docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query "SELECT tenant_id,source_topic,source_generation,source_partition,source_offset,event_id,payload_hash,payload_json FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' FORMAT JSONEachRow" > "$evidence_dir/attempts.jsonl"
@@ -147,6 +144,27 @@ docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only --query
 python3 scripts/m1b_ci_tls_oracle.py "$evidence_dir" "$topic" "$generation" > "$evidence_dir/reconciliation.txt"
 m1b_stop_runner "$processor_pid"; processor_pid=
 m1b_stop_runner "$ingestor_pid"; ingestor_pid=
+# A failed client is only security evidence when the broker and ledger remain
+# at their independently observed positive-control frontiers.
+assert_unchanged() {
+  local label=$1 count output frontier
+  tls_as processor python3 scripts/m1b_ci_tls_offset_wait.py \
+    --evidence "$evidence_dir/negative-offset-attempts.jsonl" \
+    --output "$evidence_dir/offset-negative-$label.json" \
+    --monitor-pid 0 --monitor-start none --status /dev/null \
+    --group "$group" --topic "$topic" --partition 0 --expected 1 --deadline 20 -- \
+    "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0
+  m1b_auth_admin "$kafka" kafka-get-offsets --topic "$topic" > "$evidence_dir/end-negative-$label.txt"
+  [[ $(cat "$evidence_dir/end-negative-$label.txt") == "$topic:0:1" ]] || { echo "raw frontier changed during $label" >&2; return 1; }
+  count=$(docker exec "$ch" clickhouse-client --user m1b --password m1b_local_only \
+    --query "SELECT count() FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic'")
+  [[ "$count" == 1 ]] || { echo "ledger changed during $label" >&2; return 1; }
+  for output in "$alerts" "$dlq"; do
+    frontier=$(m1b_auth_admin "$kafka" kafka-get-offsets --topic "$output")
+    [[ "$frontier" == "$output:0:0" ]] || { echo "output frontier changed during $label" >&2; return 1; }
+  done
+  printf '%s raw_end=1 committed=1 ledger_attempts=1 alerts_end=0 dlq_end=0\n' "$label" >> "$evidence_dir/negative-frontiers.txt"
+}
 # Exercise both actual client implementations with bad TLS/auth configuration.
 probe() {
   local label=$1 binary=$2 bootstrap=$3 protocol=$4 ca=$5 principal=$6 password_file=$7
@@ -160,22 +178,13 @@ probe() {
     PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true \
     PROCESSOR_EXPECTED_TOPIC_GENERATION="$generation" CLICKHOUSE_URL="http://127.0.0.1:$ch_port" \
     CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only \
-    python3 scripts/run_bounded.py --timeout 25 --address-gib 2 --reserve-gib 2 --rss-mib 384 \
+    python3 scripts/run_bounded.py --timeout 15 --address-gib 2 --reserve-gib 2 --rss-mib 384 \
     --status-file "$evidence_dir/probe-$label.json" -- "$binary" > "$evidence_dir/probe-$label.txt" 2>&1
   rc=$?
   set -e
-  [[ "$rc" -ne 0 && "$rc" -ne 124 ]] || { echo "security probe $label did not fail closed" >&2; exit 1; }
-  python3 - "$evidence_dir/probe-$label.txt" "$evidence_dir/probe-$label.json" <<'PY'
-import json,sys
-rows=open(sys.argv[1]).read().splitlines()
-summary=json.loads(rows[-1]); assert summary['stop_reason'] is None and summary['exit_code'] != 0
-assert json.load(open(sys.argv[2]))['group_stopped'] is True
-PY
-  case "$label" in
-    *untrusted-ca|*wrong-host) grep -Ei 'certificate|hostname|x509|ssl|tls|verify' "$evidence_dir/probe-$label.txt" >/dev/null ;;
-    *wrong-password) grep -Ei 'authentication|sasl|invalid credentials' "$evidence_dir/probe-$label.txt" >/dev/null ;;
-    *missing-password) grep -Ei 'password file|security configuration|sasl' "$evidence_dir/probe-$label.txt" >/dev/null ;;
-  esac
+  python3 scripts/m1b_ci_tls_probe.py "$label" "$evidence_dir/probe-$label.txt" \
+    "$evidence_dir/probe-$label.json" "$rc" "$evidence_dir/negative-verdicts.jsonl"
+  assert_unchanged "$label"
   printf '%s rejected exit=%s\n' "$label" "$rc" >> "$evidence_dir/assertions.txt"
 }
 printf 'trusted TLS ingestion and processing passed\n' > "$evidence_dir/assertions.txt"
@@ -188,60 +197,63 @@ probe go-wrong-password "$ingestor_bin" "localhost:$kafka_port" SASL_SSL "$task_
 probe rust-wrong-password "$processor_bin" "localhost:$kafka_port" SASL_SSL "$task_dir/tls/ca.crt" processor "$task_dir/creds/wrong.password"
 probe go-missing-password "$ingestor_bin" "localhost:$kafka_port" SASL_SSL "$task_dir/tls/ca.crt" ingestor "$task_dir/creds/missing.password"
 probe rust-missing-password "$processor_bin" "localhost:$kafka_port" SASL_SSL "$task_dir/tls/ca.crt" processor "$task_dir/creds/missing.password"
-probe rust-plaintext "$processor_bin" "localhost:$kafka_port" PLAINTEXT '' processor "$task_dir/creds/processor.password"
+probe rust-plaintext-config "$processor_bin" "localhost:$kafka_port" PLAINTEXT '' processor "$task_dir/creds/processor.password"
 # Use the real Go ingestor with a static generation to force a network probe.
 # The protected host listener must never accept PLAINTEXT after a TLS failure.
 set +e
-env KAFKA_SECURITY_PROTOCOL=PLAINTEXT KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" \
-  KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_GENERATION="$generation" API_KEYS_PATH="$task_dir/keys" \
-  python3 scripts/run_bounded.py --timeout 25 --address-gib 2 --reserve-gib 2 --rss-mib 128 \
-  --status-file "$evidence_dir/probe-go-plaintext.json" -- "$ingestor_bin" > "$evidence_dir/probe-go-plaintext.txt" 2>&1
+env -u KAFKA_TOPIC_GENERATION KAFKA_SECURITY_PROTOCOL=PLAINTEXT KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" \
+  KAFKA_TOPIC_RAW="$topic" API_KEYS_PATH="$task_dir/keys" \
+  python3 scripts/run_bounded.py --timeout 15 --address-gib 2 --reserve-gib 2 --rss-mib 128 \
+  --status-file "$evidence_dir/probe-go-plaintext-network.json" -- "$ingestor_bin" > "$evidence_dir/probe-go-plaintext-network.txt" 2>&1
 plain_rc=$?
 set -e
-[[ "$plain_rc" -ne 0 && "$plain_rc" -ne 124 ]] || { echo 'plaintext fallback was accepted or unverified' >&2; exit 1; }
-python3 - "$evidence_dir/probe-go-plaintext.txt" "$evidence_dir/probe-go-plaintext.json" <<'PY'
-import json,sys
-summary=json.loads(open(sys.argv[1]).read().splitlines()[-1])
-assert summary['stop_reason'] is None and summary['exit_code'] != 0
-assert json.load(open(sys.argv[2]))['group_stopped'] is True
-PY
+python3 scripts/m1b_ci_tls_probe.py go-plaintext-network "$evidence_dir/probe-go-plaintext-network.txt" \
+  "$evidence_dir/probe-go-plaintext-network.json" "$plain_rc" "$evidence_dir/negative-verdicts.jsonl"
+assert_unchanged go-plaintext-network
 printf 'go-plaintext rejected exit=%s\n' "$plain_rc" >> "$evidence_dir/assertions.txt"
 # Protected-topic ACL probes use the same Go Kafka client security options.
-if tls_as processor "$fixture_bin" "localhost:$kafka_port" "$topic" < "$evidence_dir/input.json" > "$evidence_dir/processor-raw-write.txt" 2>&1; then
-  echo 'processor wrote raw topic' >&2; exit 1
-fi
-grep -Ei 'authorization|not authorized' "$evidence_dir/processor-raw-write.txt" >/dev/null
-if tls_as outsider "$fixture_bin" "localhost:$kafka_port" "$topic" < "$evidence_dir/input.json" > "$evidence_dir/outsider-raw-write.txt" 2>&1; then
-  echo 'outsider wrote raw topic' >&2; exit 1
-fi
-grep -Ei 'authorization|not authorized' "$evidence_dir/outsider-raw-write.txt" >/dev/null
-set +e
-timeout 25s "$fixture_bin" "localhost:$kafka_port" "$topic" < "$evidence_dir/input.json" > "$evidence_dir/anonymous-raw-write.txt" 2>&1
-anonymous_rc=$?
-set -e
-[[ "$anonymous_rc" -ne 0 && "$anonymous_rc" -ne 124 ]] || { echo 'anonymous raw writer not rejected' >&2; exit 1; }
+for principal in processor outsider; do
+  set +e
+  tls_as "$principal" timeout 25s "$fixture_bin" "localhost:$kafka_port" "$topic" \
+    < "$evidence_dir/input.json" > "$evidence_dir/$principal-raw-write.txt" 2>&1
+  denied_rc=$?
+  set -e
+  [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo "$principal raw-write denial unverified" >&2; exit 1; }
+  grep -Ei 'authorization|not authorized' "$evidence_dir/$principal-raw-write.txt" >/dev/null || {
+    echo "$principal raw-write authorization diagnostic absent" >&2; exit 1;
+  }
+done
+assert_unchanged raw-writer-acls
 for output in "$alerts" "$dlq"; do
-  tls_as processor "$fixture_bin" "localhost:$kafka_port" "$output" < "$evidence_dir/input.json" > /dev/null
-  if tls_as ingestor "$fixture_bin" "localhost:$kafka_port" "$output" < "$evidence_dir/input.json" > /dev/null 2>&1; then
-    echo 'ingestor wrote protected output topic' >&2; exit 1
-  fi
+  tls_as processor timeout 25s "$fixture_bin" "localhost:$kafka_port" "$output" < "$evidence_dir/input.json" > /dev/null
+  set +e
+  tls_as ingestor timeout 25s "$fixture_bin" "localhost:$kafka_port" "$output" \
+    < "$evidence_dir/input.json" > "$evidence_dir/forbidden-ingestor-${output##*.}.txt" 2>&1
+  denied_rc=$?
+  set -e
+  [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo 'ingestor output-topic denial unverified' >&2; exit 1; }
+  grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-ingestor-${output##*.}.txt" >/dev/null
   m1b_auth_admin "$kafka" kafka-get-offsets --topic "$output" > "$evidence_dir/${output##*.}-end.txt"
   [[ $(cat "$evidence_dir/${output##*.}-end.txt") == "$output:0:1" ]] || { echo "authorized $output publication missing" >&2; exit 1; }
 done
-if tls_as ingestor "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/forbidden-group-read.txt" 2>&1; then
-  echo 'ingestor read processor group offset' >&2; exit 1
-fi
+set +e
+tls_as ingestor timeout 25s "$groupoffset_bin" "localhost:$kafka_port" "$group" "$topic" 0 > "$evidence_dir/forbidden-group-read.txt" 2>&1
+denied_rc=$?
+set -e
+[[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo 'ingestor group-read denial unverified' >&2; exit 1; }
 grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-group-read.txt" >/dev/null
 for principal in ingestor processor; do
   for action in create delete; do
     target=$topic
     extra=()
     if [[ "$action" == create ]]; then target="$topic.surprise"; extra=(--partitions 1 --replication-factor 1); fi
-    if docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics \
+    set +e
+    timeout 25s docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics \
       --bootstrap-server localhost:9092 --command-config "/task/creds/$principal.properties" \
-      "--$action" --topic "$target" "${extra[@]}" > "$evidence_dir/forbidden-$principal-$action.txt" 2>&1; then
-      echo "$principal $action succeeded" >&2; exit 1
-    fi
+      "--$action" --topic "$target" "${extra[@]}" > "$evidence_dir/forbidden-$principal-$action.txt" 2>&1
+    denied_rc=$?
+    set -e
+    [[ "$denied_rc" -ne 0 && "$denied_rc" -ne 124 ]] || { echo "$principal $action denial unverified" >&2; exit 1; }
     grep -Ei 'authorization|not authorized' "$evidence_dir/forbidden-$principal-$action.txt" >/dev/null
   done
 done

@@ -10,6 +10,7 @@ use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use tracing::warn;
+use crate::resource_accounting::{Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate};
 
 #[derive(Debug, Clone)]
 pub enum DlqReason {
@@ -42,7 +43,7 @@ impl DlqReason {
 }
 
 pub struct DlqProducer {
-    producer: FutureProducer,
+    producer: FutureProducer<ProducerStatsContext>,
     topic: String,
     /// Recorded in every DLQ header so a replay tool knows where the record
     /// came from even when topics are renamed per environment.
@@ -58,13 +59,14 @@ impl DlqProducer {
     ) -> Result<Self> {
         let mut client_config = ClientConfig::new();
         security.apply(&mut client_config);
-        let producer: FutureProducer = client_config
+        let producer: FutureProducer<ProducerStatsContext> = client_config
             .set("bootstrap.servers", brokers)
             .set("acks", "all")
             .set("enable.idempotence", "true")
             .set("compression.type", "lz4")
             .set("message.timeout.ms", "30000")
-            .create()
+            .set("statistics.interval.ms", "10000")
+            .create_with_context(ProducerStatsContext(NativeObserver::new(NativeRole::Dlq, None)))
             .context("failed to create DLQ producer")?;
         Ok(DlqProducer {
             producer,
@@ -143,6 +145,11 @@ impl DlqProducer {
         }
 
         let key = format!("{source_partition}:{source_offset}");
+        // `payload` is borrowed from the detached message or retained batch;
+        // count only new strings here. Native producer copies are separate.
+        let mut owned = Bytes::new();
+        for n in [detail.capacity(), part.capacity(), off.capacity(), now.capacity(), key.capacity()] { owned.add(n); }
+        let _temporary = TemporaryEstimate::new("producer_temp", owned.value());
         let record = FutureRecord::to(&self.topic)
             .key(&key)
             .payload(payload)

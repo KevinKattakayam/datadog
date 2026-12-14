@@ -20,6 +20,7 @@ pub struct DetectorRegistry {
     alpha: f64,
     window: usize,
     threshold: f64,
+    estimated_owned_bytes: Option<u64>,
 }
 
 impl DetectorRegistry {
@@ -30,6 +31,7 @@ impl DetectorRegistry {
             alpha,
             window,
             threshold,
+            estimated_owned_bytes: Some(0),
         }
     }
 
@@ -41,6 +43,13 @@ impl DetectorRegistry {
 
         let was_full = self.cache.len() == self.cache.cap().get();
         let existed = self.cache.contains(&key);
+        let evicted_bytes = if was_full && !existed {
+            self.cache.peek_lru().and_then(|(old_key, pair)| {
+                let window = pair.zscore.reserved_window_bytes()?;
+                old_key.capacity().checked_add(std::mem::size_of::<Pair>())?.checked_add(window)
+            })
+        } else { Some(0) };
+        let key_capacity = key.capacity();
         if was_full && !existed {
             crate::metrics::DETECTOR_EVICTIONS.inc();
         }
@@ -54,9 +63,23 @@ impl DetectorRegistry {
         let e = pair.ewma.detect(m);
         let z = pair.zscore.detect(m);
 
+        if !existed {
+            let added = pair.zscore.reserved_window_bytes().and_then(|window| {
+                key_capacity.checked_add(std::mem::size_of::<Pair>())?.checked_add(window)
+            }).and_then(|n| u64::try_from(n).ok());
+            self.estimated_owned_bytes = self.estimated_owned_bytes
+                .and_then(|current| evicted_bytes.and_then(|n| u64::try_from(n).ok())
+                    .and_then(|evicted| current.checked_sub(evicted)))
+                .and_then(|current| added.and_then(|n| current.checked_add(n)));
+        }
+
         crate::metrics::DETECTOR_SERIES_TRACKED.set(self.cache.len() as f64);
         combine(e, z)
     }
+
+    /// Key capacity, Pair value and preallocated rolling value buffer only.
+    /// LRU node/hash-table capacity and allocator overhead remain unknown.
+    pub fn estimated_owned_bytes(&self) -> Option<u64> { self.estimated_owned_bytes }
 }
 
 /// Either detector firing is an anomaly. Attribute it to a detector that
@@ -75,6 +98,8 @@ fn combine(e: DetectionResult, z: DetectionResult) -> DetectionResult {
 mod tests {
     use super::*;
     use crate::model::AlertSeverity;
+
+    use std::collections::HashMap;
 
     fn r(name: &str, fired: bool, score: f64) -> DetectionResult {
         DetectionResult {
@@ -103,5 +128,21 @@ mod tests {
     fn neither_fired_is_not_an_anomaly() {
         let out = combine(r("ewma", false, 1.0), r("zscore", false, 2.0));
         assert!(!out.is_anomaly);
+    }
+
+    #[test]
+    fn detector_estimate_tracks_unique_series_without_growing_on_replay() {
+        let mut registry = DetectorRegistry::new(1_000, 0.3, 20, 3.0);
+        let metric = RawMetric { name: "cpu".into(), value: 1.0, unit: "count".into(),
+            tags: HashMap::new(), timestamp: 1, host: "a".into(), tenant_id: Some("t".into()) };
+        assert_eq!(registry.estimated_owned_bytes(), Some(0));
+        registry.evaluate(&metric);
+        let first = registry.estimated_owned_bytes().unwrap();
+        assert!(first > 20 * std::mem::size_of::<f64>() as u64);
+        registry.evaluate(&metric);
+        assert_eq!(registry.estimated_owned_bytes(), Some(first));
+        let mut other = metric.clone(); other.host = "b".into();
+        registry.evaluate(&other);
+        assert!(registry.estimated_owned_bytes().unwrap() > first);
     }
 }

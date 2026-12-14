@@ -2,8 +2,8 @@
 
 use once_cell::sync::Lazy;
 use prometheus::{
-    register_counter, register_counter_vec, register_gauge, register_histogram, Counter,
-    CounterVec, Gauge, Histogram,
+    register_counter, register_counter_vec, register_gauge, register_gauge_vec, register_histogram,
+    Counter, CounterVec, Gauge, GaugeVec, Histogram,
 };
 
 pub static MESSAGES_CONSUMED: Lazy<CounterVec> = Lazy::new(|| {
@@ -197,6 +197,49 @@ pub static ASSIGNED_PARTITIONS: Lazy<Gauge> = Lazy::new(|| {
     .unwrap()
 });
 
+// M2A-1: fixed role/category labels only. Queue gauges are meaningful only
+// when available=1 and time()-sample_unix_seconds is within the documented
+// 30-second freshness window. They are queue occupancy, not native RSS.
+pub static NATIVE_QUEUE_BYTES: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_bytes", "Observed librdkafka queue bytes (not total native memory)", &["role"]
+).unwrap());
+pub static NATIVE_QUEUE_RECORDS: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_records", "Observed librdkafka queued messages", &["role"]
+).unwrap());
+pub static NATIVE_QUEUE_AVAILABLE: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_sample_available", "1 only after a valid librdkafka statistics sample", &["role"]
+).unwrap());
+pub static NATIVE_QUEUE_SAMPLE_UNIX_SECONDS: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_queue_sample_unix_seconds", "Wall-clock time of the last valid native queue sample", &["role"]
+).unwrap());
+pub static NATIVE_STATS_ERRORS: Lazy<CounterVec> = Lazy::new(|| register_counter_vec!(
+    "processor_native_stats_errors_total", "Missing or invalid native statistics samples", &["role"]
+).unwrap());
+pub static NATIVE_FETCH_PARTITIONS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_native_fetch_partitions", "Partitions present in the last consumer statistics sample"
+).unwrap());
+pub static NATIVE_ACTIVE_FETCH_PARTITIONS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_native_active_fetch_partitions", "Partitions reported by librdkafka with active fetch state"
+).unwrap());
+pub static NATIVE_MAX_PARTITION_FETCH_BYTES: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_native_max_partition_fetch_bytes", "Largest observed partition fetch queue in bytes"
+).unwrap());
+pub static NATIVE_PRODUCER_QUEUE_LIMIT_BYTES: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_native_producer_queue_limit_bytes", "Producer queue byte limit reported by librdkafka", &["role"]
+).unwrap());
+pub static OWNED_ESTIMATE_BYTES: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_owned_estimate_bytes", "Sampled application-owned allocation estimate; not RSS", &["category"]
+).unwrap());
+pub static OWNED_ESTIMATE_AVAILABLE: Lazy<GaugeVec> = Lazy::new(|| register_gauge_vec!(
+    "processor_owned_estimate_available", "1 when the checked application estimate is available", &["category"]
+).unwrap());
+pub static LOGICAL_BUFFERED_PAYLOAD_BYTES: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_logical_buffered_payload_bytes", "Logical original-payload bytes retained in batches"
+).unwrap());
+pub static CLICKHOUSE_INFLIGHT_REQUESTS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_clickhouse_inflight_requests", "Active bounded ClickHouse write round-trips"
+).unwrap());
+
 /// Initialize all metrics (force lazy static evaluation).
 pub fn init() {
     Lazy::force(&MESSAGES_CONSUMED);
@@ -221,4 +264,20 @@ pub fn init() {
     Lazy::force(&REBALANCE_EVENTS);
     Lazy::force(&REVOKED_RECORDS_DROPPED);
     Lazy::force(&ASSIGNED_PARTITIONS);
+    Lazy::force(&NATIVE_QUEUE_BYTES);
+    Lazy::force(&NATIVE_QUEUE_RECORDS);
+    Lazy::force(&NATIVE_QUEUE_AVAILABLE);
+    Lazy::force(&NATIVE_QUEUE_SAMPLE_UNIX_SECONDS);
+    Lazy::force(&NATIVE_STATS_ERRORS);
+    Lazy::force(&NATIVE_FETCH_PARTITIONS);
+    Lazy::force(&NATIVE_ACTIVE_FETCH_PARTITIONS);
+    Lazy::force(&NATIVE_MAX_PARTITION_FETCH_BYTES);
+    Lazy::force(&NATIVE_PRODUCER_QUEUE_LIMIT_BYTES);
+    Lazy::force(&OWNED_ESTIMATE_BYTES);
+    Lazy::force(&OWNED_ESTIMATE_AVAILABLE);
+    Lazy::force(&LOGICAL_BUFFERED_PAYLOAD_BYTES);
+    Lazy::force(&CLICKHOUSE_INFLIGHT_REQUESTS);
+    for role in ["consumer", "alerts", "dlq"] {
+        NATIVE_QUEUE_AVAILABLE.with_label_values(&[role]).set(0.0);
+    }
 }

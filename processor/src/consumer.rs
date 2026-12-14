@@ -27,6 +27,7 @@ use crate::envelope::{Envelope, SourceRecord};
 use crate::ledger::AttemptRow;
 use crate::model::{Alert, AlertRow, MetricRow, ProcessedMetric};
 use crate::producer::{alert_id, AlertProducer};
+use crate::resource_accounting::{self, Bytes, NativeObserver, NativeRole};
 use crate::storage::clickhouse::{is_permanent_clickhouse_error, ClickHouseWriter};
 
 /// Rows accumulated for one partition, plus the highest offset they cover.
@@ -75,6 +76,29 @@ impl PartitionBatch {
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("Kafka offset overflow"))?,
         ))
+    }
+
+    /// Sample capacities and nested owned allocations. HashMap bucket/control
+    /// bytes are an estimate; allocator metadata and native buffers are absent.
+    fn estimated_owned_bytes(&self) -> Bytes {
+        let mut out = Bytes::new();
+        out.add_bytes(resource_accounting::attempt_rows_heap(&self.attempts));
+        out.add_bytes(resource_accounting::metric_rows_heap(&self.rows));
+        out.add_bytes(resource_accounting::alert_rows_heap(&self.alert_rows));
+        if let Some(n) = self.created_ms.capacity().checked_mul(std::mem::size_of::<i64>()) {
+            out.add(n);
+        } else { return Bytes::new().overflowed(); }
+        // Include the key, value and one bucket-control byte per reserved slot.
+        if let Some(n) = self.originals.capacity().checked_mul(
+            std::mem::size_of::<i64>() + std::mem::size_of::<RecordEvidence>() + 1,
+        ) { out.add(n); } else { return Bytes::new().overflowed(); }
+        for evidence in self.originals.values() {
+            out.add(evidence.payload.capacity());
+            for field in [&evidence.tenant_id, &evidence.generation] {
+                if let Some(value) = field { out.add(value.capacity()); }
+            }
+        }
+        out
     }
 }
 
@@ -128,10 +152,17 @@ impl RecordEvidence {
 /// move the new owner's committed position backwards (duplicate replay) or
 /// interleave with its commits. Releasing the batch is always safe: nothing
 /// in it was committed, so the new owner replays it from the last commit.
-#[derive(Default)]
 pub struct RebalanceTracker {
     revoked: Mutex<Vec<i32>>,
     assigned: Mutex<HashSet<i32>>,
+    native: NativeObserver,
+}
+
+impl RebalanceTracker {
+    fn new(topic: &str) -> Self {
+        Self { revoked: Mutex::new(Vec::new()), assigned: Mutex::new(HashSet::new()),
+            native: NativeObserver::new(NativeRole::Consumer, Some(topic.to_string())) }
+    }
 }
 
 // rdkafka 0.36.2 constructs a slice from a possibly null elems pointer in
@@ -162,7 +193,9 @@ impl RebalanceTracker {
     }
 }
 
-impl ClientContext for RebalanceTracker {}
+impl ClientContext for RebalanceTracker {
+    fn stats_raw(&self, raw: &[u8]) { self.native.observe(raw); }
+}
 
 impl ConsumerContext for RebalanceTracker {
     fn pre_rebalance(&self, rebalance: &Rebalance<'_>) {
@@ -218,6 +251,24 @@ pub struct ConsumerLoop {
 }
 
 impl ConsumerLoop {
+    fn observe_owned(&self) {
+        let mut total = Bytes::new();
+        if let Some(n) = self.batches.capacity().checked_mul(
+            std::mem::size_of::<(i32, PartitionBatch)>() + 1,
+        ) { total.add(n); } else { total = total.overflowed(); }
+        for batch in self.batches.values() { total.add_bytes(batch.estimated_owned_bytes()); }
+        let sample = total.value();
+        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&["batch"]).set(if sample.is_some() { 1.0 } else { 0.0 });
+        if let Some(bytes) = sample {
+            crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(&["batch"]).set(bytes as f64);
+        }
+        crate::metrics::LOGICAL_BUFFERED_PAYLOAD_BYTES.set(self.buffered_bytes as f64);
+        let detector = self.detectors.estimated_owned_bytes();
+        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&["detector"]).set(if detector.is_some() { 1.0 } else { 0.0 });
+        if let Some(bytes) = detector {
+            crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(&["detector"]).set(bytes as f64);
+        }
+    }
     pub fn new(
         config: Arc<Config>,
         writer: Arc<ClickHouseWriter>,
@@ -238,7 +289,8 @@ impl ConsumerLoop {
             // defaults (5 x 30s) stay well under this.
             .set("max.poll.interval.ms", "300000")
             .set("partition.assignment.strategy", "cooperative-sticky")
-            .create_with_context(RebalanceTracker::default())?;
+            .set("statistics.interval.ms", "10000")
+            .create_with_context(RebalanceTracker::new(&config.kafka_topic_raw))?;
 
         consumer.subscribe(&[&config.kafka_topic_raw])?;
 
@@ -310,6 +362,7 @@ impl ConsumerLoop {
                 }
 
                 _ = ticker.tick() => {
+                    self.observe_owned();
                     if self.buffered > 0 {
                         match self.flush_all().await {
                             Ok(()) => {
@@ -335,6 +388,16 @@ impl ConsumerLoop {
                     match msg {
                         Some(Ok(m)) => {
                             let owned = m.detach();
+                            let mut detached_bytes = Bytes::new();
+                            if let Some(payload) = owned.payload() { detached_bytes.add(payload.len()); }
+                            if let Some(key) = owned.key() { detached_bytes.add(key.len()); }
+                            if let Some(headers) = owned.headers() {
+                                for header in headers.iter() {
+                                    detached_bytes.add(header.key.len());
+                                    if let Some(value) = header.value { detached_bytes.add(value.len()); }
+                                }
+                            }
+                            let _detached = resource_accounting::TemporaryEstimate::new("detached_message", detached_bytes.value());
                             self.handle(&owned).await?;
                             if !flush_blocked && (self.buffered >= self.config.batch_size || self.buffered_bytes >= self.config.batch_max_bytes) {
                                 match self.flush_all().await {
@@ -444,6 +507,10 @@ impl ConsumerLoop {
             }
         };
 
+        let _decoded = resource_accounting::TemporaryEstimate::new(
+            "decoded_message", resource_accounting::envelope_heap(&envelope).value(),
+        );
+
         if self.config.event_ledger_v2 {
             // Deployment mismatch is transient configuration failure, not a
             // permanently bad record. Stop without DLQ or offset accounting.
@@ -513,6 +580,9 @@ impl ConsumerLoop {
             is_anomaly: verdict.is_anomaly,
             detector_type: verdict.detector_type.clone(),
         };
+        let _processed = resource_accounting::TemporaryEstimate::new(
+            "processed_message", resource_accounting::processed_metric_heap(&processed).value(),
+        );
 
         let mut alert_row = None;
         if verdict.is_anomaly {
@@ -530,6 +600,9 @@ impl ConsumerLoop {
                 severity: verdict.severity,
                 tags: raw.tags.clone(),
             };
+            let _alert = resource_accounting::TemporaryEstimate::new(
+                "alert_object", resource_accounting::alert_heap(&alert).value(),
+            );
             let id = alert_id(&self.config.kafka_topic_raw, partition, offset);
             if let Err(e) = self.alerts.publish_alert(&alert, &id).await {
                 warn!(error = %e, "alert fan-out failed");
@@ -553,6 +626,7 @@ impl ConsumerLoop {
             batch.originals.insert(offset, evidence);
             self.buffered_bytes += payload.len();
         }
+        if self.buffered % 32 == 0 { self.observe_owned(); }
 
         crate::metrics::PROCESSING_LATENCY.observe(start.elapsed().as_secs_f64());
         debug!(
@@ -592,12 +666,14 @@ impl ConsumerLoop {
         if let Some(a) = attempt {
             b.attempts.push(a);
         }
+        if self.buffered % 32 == 0 { self.observe_owned(); }
     }
 
     /// Persist every buffered row, then commit the covered offsets.
     /// Returns Err WITHOUT committing if the write does not succeed.
     async fn flush_all(&mut self) -> Result<()> {
         self.release_unowned()?;
+        self.observe_owned();
         if self.batches.is_empty() {
             return Ok(());
         }
@@ -614,6 +690,11 @@ impl ConsumerLoop {
             .flat_map(|b| b.attempts.iter().cloned())
             .collect();
 
+        let mut clone_bytes = Bytes::new();
+        clone_bytes.add_bytes(resource_accounting::metric_rows_heap(&rows));
+        clone_bytes.add_bytes(resource_accounting::attempt_rows_heap(&attempts));
+        let flush_estimate = resource_accounting::TemporaryEstimate::new("flush_clones", clone_bytes.value());
+
         // The ledger is a separate durable barrier. A lost response may
         // append physical retries; read-time canonicalization removes their
         // logical effect. No source offset is committed on an error.
@@ -626,6 +707,8 @@ impl ConsumerLoop {
             .values()
             .flat_map(|b| b.alert_rows.iter().cloned())
             .collect();
+        clone_bytes.add_bytes(resource_accounting::alert_rows_heap(&alert_rows));
+        flush_estimate.update(clone_bytes.value());
 
         if !rows.is_empty() {
             // Blocks until durable or exhausted. A deterministic row rejection
@@ -719,6 +802,7 @@ impl ConsumerLoop {
         self.batches.clear();
         self.buffered = 0;
         self.buffered_bytes = 0;
+        self.observe_owned();
         Ok(())
     }
 
@@ -749,6 +833,7 @@ impl ConsumerLoop {
                 "released uncommitted batch for a partition we no longer own; new owner replays it"
             );
         }
+        self.observe_owned();
         Ok(())
     }
 
@@ -778,12 +863,17 @@ impl ConsumerLoop {
             .flat_map(|(partition, batch)| batch.rows.iter().cloned().map(|row| (*partition, row)))
             .collect();
         let mut pending = vec![records];
+        let bisection = resource_accounting::TemporaryEstimate::new("bisection_clones", Some(0));
 
         while let Some(records) = pending.pop() {
             if records.is_empty() {
                 continue;
             }
             let rows: Vec<MetricRow> = records.iter().map(|(_, row)| row.clone()).collect();
+            let mut bytes = resource_accounting::metric_pairs_heap(&records);
+            for part in &pending { bytes.add_bytes(resource_accounting::metric_pairs_heap(part)); }
+            bytes.add_bytes(resource_accounting::metric_rows_heap(&rows));
+            bisection.update(bytes.value());
             match self.writer.write_metrics(&rows).await {
                 Ok(()) => {}
                 Err(error) if is_permanent_clickhouse_error(&error) && records.len() == 1 => {
@@ -831,12 +921,17 @@ impl ConsumerLoop {
             })
             .collect();
         let mut pending = vec![records];
+        let bisection = resource_accounting::TemporaryEstimate::new("bisection_clones", Some(0));
 
         while let Some(records) = pending.pop() {
             if records.is_empty() {
                 continue;
             }
             let rows: Vec<AlertRow> = records.iter().map(|(_, row)| row.clone()).collect();
+            let mut bytes = resource_accounting::alert_pairs_heap(&records);
+            for part in &pending { bytes.add_bytes(resource_accounting::alert_pairs_heap(part)); }
+            bytes.add_bytes(resource_accounting::alert_rows_heap(&rows));
+            bisection.update(bytes.value());
             match self.writer.write_alerts(&rows).await {
                 Ok(()) => {}
                 Err(error) if is_permanent_clickhouse_error(&error) && records.len() == 1 => {
@@ -965,5 +1060,37 @@ mod tests {
             release_unowned_batches(&mut batches, &HashSet::new(), &HashSet::new()).len(),
             1
         );
+    }
+
+    #[test]
+    fn owned_estimate_tracks_capacity_clones_and_revoked_release() {
+        let mut batch = PartitionBatch::new();
+        let empty = batch.estimated_owned_bytes().value().unwrap();
+        let mut payload = Vec::with_capacity(4096);
+        payload.extend_from_slice(&[7u8; 10]);
+        batch.account_record(5, Some(10));
+        batch.original_bytes = payload.len();
+        batch.originals.insert(5, RecordEvidence {
+            payload, tenant_id: Some("tenant-a".into()), generation: Some("g".into()),
+        });
+        let owned = batch.estimated_owned_bytes().value().unwrap();
+        assert!(owned >= empty + 4096);
+        let mut batches = HashMap::from([(0, batch)]);
+        let dropped = release_unowned_batches(&mut batches, &HashSet::new(), &HashSet::from([0]));
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].1.records, 1);
+        assert!(batches.is_empty());
+        // Cloning a row retains a distinct string allocation. Accounting
+        // observes each retained copy, not only the original payload length.
+        let mut rows = Vec::new();
+        rows.push(MetricRow { ts: 1, tenant_id: "t".into(), name: "cpu".into(),
+            host: "h".into(), value: 1.0, unit: "count".into(), tags: vec![],
+            anomaly_score: 0.0, is_anomaly: 0, kafka_partition: 0, kafka_offset: 5 });
+        let one = resource_accounting::metric_rows_heap(&rows).value().unwrap();
+        let cloned = rows.clone();
+        let mut total = Bytes::new();
+        total.add_bytes(resource_accounting::metric_rows_heap(&rows));
+        total.add_bytes(resource_accounting::metric_rows_heap(&cloned));
+        assert_eq!(total.value(), Some(one + resource_accounting::metric_rows_heap(&cloned).value().unwrap()));
     }
 }

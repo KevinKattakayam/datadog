@@ -39,6 +39,9 @@ pub struct ZScoreDetector {
 }
 
 impl ZScoreDetector {
+    pub fn reserved_window_bytes(&self) -> Option<usize> {
+        self.window.capacity().checked_mul(std::mem::size_of::<f64>())
+    }
     /// Create a new Z-score detector.
     ///
     /// * `window_size` - samples in the rolling window (min 10). 300 is 5 min at 1/s.

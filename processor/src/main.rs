@@ -17,6 +17,7 @@ mod ledger;
 mod metrics;
 mod model;
 mod producer;
+mod resource_accounting;
 mod storage;
 
 use std::net::SocketAddr;

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Bounded, read-only sampler for a task-owned M1C processor fixture.
+
+The C5 fixture writes its task id before starting a processor. This observer
+never signals a process, scans only registered processor groups, and retains
+only fixed resource metrics. Shared cgroup readings are explicitly labeled.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+METRICS = (
+    'processor_native_', 'processor_owned_estimate_',
+    'processor_logical_buffered_payload_bytes', 'processor_detector_series_tracked',
+    'processor_clickhouse_timeouts_total',
+    'processor_clickhouse_inflight_requests',
+)
+
+
+def proc_group(pgid):
+    page = os.sysconf('SC_PAGE_SIZE')
+    ticks = os.sysconf('SC_CLK_TCK')
+    rss = cpu = members = 0
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            stat = (entry/'stat').read_text().rsplit(')', 1)[1].split()
+            if int(stat[2]) != pgid or stat[0] == 'Z':
+                continue
+            resident = int((entry/'statm').read_text().split()[1])
+            rss += resident * page
+            cpu += (int(stat[11]) + int(stat[12])) / ticks
+            members += 1
+        except (OSError, ValueError, IndexError):
+            continue  # process exited during the scan
+    return {'members': members, 'rss_bytes': rss, 'cpu_seconds': cpu}
+
+
+def cgroup(pid):
+    try:
+        lines = Path(f'/proc/{pid}/cgroup').read_text().splitlines()
+        path = next(line.split(':', 2)[2] for line in lines if line.startswith('0::'))
+        root = Path('/sys/fs/cgroup') / path.lstrip('/')
+        own = Path('/proc/self/cgroup').read_text()
+        values = {'shared_with_sampler': f'0::{path}' in own.splitlines()}
+        for name in ('memory.current', 'memory.peak', 'memory.max'):
+            value = (root/name).read_text().strip()
+            values[name.replace('.', '_')] = None if value == 'max' else int(value)
+        values['memory_events'] = {parts[0]: int(parts[1]) for line in
+            (root/'memory.events').read_text().splitlines() if len(parts := line.split()) == 2}
+        return values
+    except (OSError, ValueError, StopIteration):
+        return None
+
+
+def metrics(url):
+    parsed = urlsplit(url)
+    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost') or parsed.path != '/metrics':
+        raise ValueError('metrics URL must be loopback HTTP /metrics')
+    with urlopen(url, timeout=0.5) as response:
+        body = response.read(524289)
+    if len(body) > 524288:
+        raise ValueError('metrics response exceeds sampler limit')
+    return [line for line in body.decode('utf-8').splitlines()
+            if line.startswith(METRICS) and not line.startswith('#')]
+
+
+def sample(task_id_file, url):
+    if not task_id_file.is_file():
+        return {'status': 'waiting_for_task'}
+    task_id = task_id_file.read_text().strip()
+    if '/' in task_id or '\\' in task_id:
+        raise ValueError('unexpected task id')
+    if not re.fullmatch(r'm1c-c5-ci\.[A-Za-z0-9]{6}', task_id):
+        return {'status': 'waiting_for_task'}  # publication may be incomplete
+    task = Path('/tmp') / task_id
+    groups = []
+    for status in sorted(task.glob('processor-*-status.json')):
+        try:
+            state = json.loads(status.read_text())
+            pid, pgid = state['monitor_pid'], state['group_id']
+            if type(pid) is not int or type(pgid) is not int or type(state['group_stopped']) is not bool:
+                raise ValueError('malformed lifecycle status')
+            if state['group_stopped']:
+                continue
+            command = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ')
+            if b'scripts/run_bounded.py' not in command or str(status).encode() not in command:
+                continue  # stale status or PID reuse; never sample an unrelated group
+            if os.getpgid(pgid) != pgid:
+                continue
+            groups.append({'phase': status.name.removesuffix('-status.json'),
+                           'monitor_pid': pid, 'group_id': pgid,
+                           **proc_group(pgid), 'cgroup': cgroup(pgid)})
+        except (OSError, KeyError, ValueError, ProcessLookupError):
+            continue
+    result = {'status': 'observed' if groups else 'waiting_for_processor', 'groups': groups}
+    try:
+        result['metrics'] = metrics(url)
+    except (OSError, ValueError, UnicodeError):
+        result['metrics'] = None
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--task-id-file', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--stop-file', type=Path, required=True)
+    parser.add_argument('--metrics-url', default='http://127.0.0.1:19194/metrics')
+    parser.add_argument('--interval-seconds', type=float, default=1.0)
+    parser.add_argument('--max-seconds', type=int, default=1200)
+    args = parser.parse_args()
+    if not 0.5 <= args.interval_seconds <= 10 or not 1 <= args.max_seconds <= 1800:
+        parser.error('sampler interval or duration outside fixed bounds')
+    deadline = time.monotonic() + args.max_seconds
+    count = 0
+    with args.output.open('w') as out:
+        while time.monotonic() < deadline and not args.stop_file.exists():
+            row = {'observed_unix_ns': time.time_ns(), **sample(args.task_id_file, args.metrics_url)}
+            out.write(json.dumps(row, sort_keys=True) + '\n')
+            out.flush()
+            count += 1
+            time.sleep(args.interval_seconds)
+    print(json.dumps({'samples': count, 'stopped_by_file': args.stop_file.exists()}, sort_keys=True))
+    return 0 if count else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -435,6 +435,7 @@ impl ClickHouseWriter {
     where
         F: std::future::Future<Output = Result<()>>,
     {
+        let _inflight = crate::resource_accounting::ClickHouseRequestGuard::new();
         match tokio::time::timeout(self.request_timeout, op).await {
             Ok(result) => result,
             Err(_) => {

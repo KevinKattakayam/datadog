@@ -1,0 +1,182 @@
+name: M2A-1 resource accounting validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2-resource-accounting-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  measurement:
+    if: ${{ github.ref == 'refs/heads/development/m2-resource-adaptive' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install pinned native Rust build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          pkg-config --exists openssl libcurl libsasl2
+      - name: Record source and static admission
+        id: metadata
+        continue-on-error: true
+        run: |
+          mkdir -p m2-a1-artifacts m2-a1-build
+          git rev-parse HEAD > m2-a1-artifacts/revision.txt
+          rustc --version > m2-a1-artifacts/rust-version.txt
+          go version > m2-a1-artifacts/go-version.txt
+          python3 --version > m2-a1-artifacts/python-version.txt 2>&1
+          sha256sum processor/src/consumer.rs processor/src/resource_accounting.rs processor/src/detector/registry.rs processor/src/detector/zscore.rs processor/src/metrics.rs processor/src/producer.rs processor/src/dlq.rs processor/src/storage/clickhouse.rs scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/m1c_ci_broker_rollup.sh scripts/m1c_c5_oracle.py > m2-a1-artifacts/source-sha256.txt
+          cp .github/workflows/m2-resource-accounting-validation.yml m2-a1-artifacts/workflow.yml
+          cat > m2-a1-artifacts/commands.txt <<'EOF'
+          python3 scripts/resource_preflight.py static
+          python3 -m unittest -v scripts/test_m2_resource_sample.py
+          python3 scripts/resource_preflight.py rust-full
+          (cd processor && cargo test --locked -j 1 -- --test-threads=1)
+          python3 scripts/resource_preflight.py rust-full
+          (cd processor && cargo build --locked -j 1)
+          python3 scripts/resource_preflight.py go
+          go build -p 1 required ingestor helpers and C3 reducer
+          bash scripts/m1c_ci_broker_rollup.sh BUILD/processor BUILD/ingestor BUILD/topicid BUILD/groupoffset BUILD/rawobserver BUILD/reducer EVIDENCE
+          python3 scripts/m2_resource_evidence.py EVIDENCE
+          python3 scripts/m1c_benchmark_integrity.py REPORT
+          EOF
+          python3 scripts/resource_preflight.py static > m2-a1-artifacts/static-preflight.json 2>&1
+          rc=$?
+          cat m2-a1-artifacts/static-preflight.json
+          exit "$rc"
+      - name: Validate host instrumentation and affected Rust contract
+        id: tests
+        if: ${{ steps.metadata.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/m2-a1-pycache"
+          python3 -m py_compile scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/test_m2_resource_sample.py > m2-a1-artifacts/python-compile.txt 2>&1
+          py_compile=$?
+          python3 -m unittest -v scripts/test_m2_resource_sample.py > m2-a1-artifacts/host-tests.txt 2>&1
+          host_tests=$?
+          bash -n scripts/m1c_ci_broker_rollup.sh > m2-a1-artifacts/shell-syntax.txt 2>&1
+          shell_rc=$?
+          python3 scripts/resource_preflight.py rust-full > m2-a1-artifacts/rust-preflight.json 2>&1
+          rust_admission=$?
+          rust_tests=2
+          if [ "$rust_admission" -eq 0 ]; then
+            (cd processor && CARGO_BUILD_JOBS=1 cargo test --locked -j 1 -- --test-threads=1) > m2-a1-artifacts/rust-tests.txt 2>&1
+            rust_tests=$?
+          fi
+          set -e
+          for file in python-compile.txt host-tests.txt shell-syntax.txt rust-preflight.json rust-tests.txt; do test ! -f "m2-a1-artifacts/$file" || cat "m2-a1-artifacts/$file"; done
+          printf 'python_compile=%s host_tests=%s shell=%s rust_admission=%s rust_tests=%s\n' "$py_compile" "$host_tests" "$shell_rc" "$rust_admission" "$rust_tests" > m2-a1-artifacts/test-exits.txt
+          test "$py_compile" -eq 0 && test "$host_tests" -eq 0 && test "$shell_rc" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_tests" -eq 0
+          grep -Eq '^Ran 5 tests in ' m2-a1-artifacts/host-tests.txt
+      - name: Build only the clients needed by the broker fixture
+        id: build
+        if: ${{ steps.tests.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          python3 scripts/resource_preflight.py rust-full > m2-a1-artifacts/rust-build-preflight.json 2>&1
+          rust_admission=$?
+          rust_build=2 go_admission=2 go_build=2
+          if [ "$rust_admission" -eq 0 ]; then
+            (cd processor && CARGO_BUILD_JOBS=1 cargo build --locked -j 1) > m2-a1-artifacts/rust-build.txt 2>&1
+            rust_build=$?
+            if [ "$rust_build" -eq 0 ]; then cp processor/target/debug/processor m2-a1-build/processor; rust_build=$?; fi
+          fi
+          if [ "$rust_build" -eq 0 ]; then
+            python3 scripts/resource_preflight.py go > m2-a1-artifacts/go-preflight.json 2>&1
+            go_admission=$?
+          fi
+          if [ "$go_admission" -eq 0 ]; then
+            (cd ingestor && go build -p 1 -o ../m2-a1-build/ingestor ./cmd/server && go build -p 1 -o ../m2-a1-build/topicid ./cmd/topicid && go build -p 1 -o ../m2-a1-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../m2-a1-build/rawobserver ./cmd/rawobserver) > m2-a1-artifacts/go-build.txt 2>&1
+            go_build=$?
+            if [ "$go_build" -eq 0 ]; then
+              python3 scripts/resource_preflight.py go > m2-a1-artifacts/go-reducer-preflight.json 2>&1
+              reducer_admission=$?
+              if [ "$reducer_admission" -ne 0 ]; then go_build=2; fi
+            fi
+            if [ "$go_build" -eq 0 ]; then
+              (cd tools/m1c-reducer && go build -p 1 -o "$GITHUB_WORKSPACE/m2-a1-build/reducer" .) > m2-a1-artifacts/reducer-build.txt 2>&1
+              go_build=$?
+            fi
+          fi
+          set -e
+          for file in rust-build-preflight.json rust-build.txt go-preflight.json go-build.txt go-reducer-preflight.json reducer-build.txt; do test ! -f "m2-a1-artifacts/$file" || cat "m2-a1-artifacts/$file"; done
+          printf 'rust_admission=%s rust_build=%s go_admission=%s go_build=%s\n' "$rust_admission" "$rust_build" "$go_admission" "$go_build" > m2-a1-artifacts/build-exits.txt
+          test "$rust_admission" -eq 0 && test "$rust_build" -eq 0 && test "$go_admission" -eq 0 && test "$go_build" -eq 0
+      - name: Bounded fixed-policy broker and resource measurement
+        id: fixture
+        if: ${{ steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -u
+          export M2_RESOURCE_OBSERVE=1
+          for mode in control variation; do
+            mkdir -p "m2-a1-artifacts/$mode/fixture"
+            python3 scripts/m2_resource_sample.py --task-id-file "m2-a1-artifacts/$mode/fixture/task-id.txt" --output "m2-a1-artifacts/$mode/samples.jsonl" --stop-file "m2-a1-artifacts/$mode/stop-sampler" --max-seconds 1200 > "m2-a1-artifacts/$mode/sampler.txt" 2>&1 &
+            sampler_pid=$!
+            if [ "$mode" = variation ]; then export M2_RESOURCE_VARIATION=1 M2_RESOURCE_OUTAGE=1; else unset M2_RESOURCE_VARIATION M2_RESOURCE_OUTAGE; fi
+            bash scripts/m1c_ci_broker_rollup.sh m2-a1-build/processor m2-a1-build/ingestor m2-a1-build/topicid m2-a1-build/groupoffset m2-a1-build/rawobserver m2-a1-build/reducer "m2-a1-artifacts/$mode/fixture" > "m2-a1-artifacts/$mode/fixture-output.txt" 2>&1
+            fixture_rc=$?
+            touch "m2-a1-artifacts/$mode/stop-sampler"
+            wait "$sampler_pid"
+            sampler_rc=$?
+            cat "m2-a1-artifacts/$mode/fixture-output.txt" "m2-a1-artifacts/$mode/sampler.txt"
+            printf 'fixture=%s sampler=%s\n' "$fixture_rc" "$sampler_rc" > "m2-a1-artifacts/$mode/exits.txt"
+            if [ "$fixture_rc" -ne 0 ] || [ "$sampler_rc" -ne 0 ]; then exit 1; fi
+            if [ "$mode" = variation ]; then
+              python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" --require-outage > "m2-a1-artifacts/$mode/measurement-assertions.json"
+            else
+              python3 scripts/m2_resource_evidence.py "m2-a1-artifacts/$mode" > "m2-a1-artifacts/$mode/measurement-assertions.json"
+            fi
+            rc=$?
+            cat "m2-a1-artifacts/$mode/measurement-assertions.json"
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          done
+      - name: Verify historical benchmark inventory
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 scripts/m1c_benchmark_integrity.py m2-a1-artifacts/benchmark-integrity.json > m2-a1-artifacts/benchmark-output.txt 2>&1
+          rc=$?
+          cat m2-a1-artifacts/benchmark-output.txt
+          exit "$rc"
+      - name: Require every M2A-1 gate and complete cleanup
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          FIXTURE: ${{ steps.fixture.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'metadata=%s tests=%s build=%s fixture=%s benchmarks=%s\n' "$METADATA" "$TESTS" "$BUILD" "$FIXTURE" "$BENCHMARKS" | tee m2-a1-artifacts/outcomes.txt
+          test "$METADATA" = success && test "$TESTS" = success && test "$BUILD" = success && test "$FIXTURE" = success && test "$BENCHMARKS" = success
+          for mode in control variation; do
+            grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "m2-a1-artifacts/$mode/fixture/exits.txt"
+            grep -Fq '"status": "PASS"' "m2-a1-artifacts/$mode/measurement-assertions.json"
+          done
+      - name: Upload bounded sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2-resource-accounting-${{ github.run_id }}
+          path: m2-a1-artifacts/
+          retention-days: 7

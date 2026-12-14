@@ -19,9 +19,13 @@ task_id=${task_dir##*/}
 printf '%s\n' "$task_id" > "$evidence_dir/task-id.txt"
 network=$task_id-net kafka=$task_id-kafka ch=$task_id-ch
 topic=$task_id.raw alerts=$task_id.alerts dlq=$task_id.dlq group=$task_id.group
-processor_pid= ingestor_pid=
+processor_pid= ingestor_pid= ch_paused=0
 cleanup() {
   local fixture_rc=$? host_rc=0 docker_rc=0
+  if [[ "$ch_paused" -eq 1 ]]; then
+    docker unpause "$ch" >/dev/null || host_rc=1
+    ch_paused=0
+  fi
   m1b_cleanup_processes || host_rc=$?
   for file in host-process-cleanup.json host-process-registered.tsv; do
     [[ ! -f "$task_dir/$file" ]] || cp -- "$task_dir/$file" "$evidence_dir/$file" || host_rc=1
@@ -71,7 +75,7 @@ python3 scripts/resource_preflight.py m1b-distributed-small > "$evidence_dir/pre
 umask 077
 python3 - "$task_dir" "$evidence_dir" <<'PY'
 from pathlib import Path
-import hashlib,json,secrets,sys,time
+import hashlib,json,os,secrets,sys,time
 task,evidence=map(Path,sys.argv[1:3]); passwords={n:secrets.token_urlsafe(24) for n in ('admin','processor-ch','publisher','reader','api-a','api-b')}
 for name,value in passwords.items(): (task/(name+'.password')).write_text(value+'\n')
 for suffix in ('a','b'):
@@ -91,6 +95,13 @@ spec=[('a-one','tenant-a','event:shared',1,stamp),('a-two','tenant-a','event:a-t
       ('a-conflict','tenant-a','event:a-two',20,stamp-7200)]
 for label,tenant,ident,value,event_time in spec:
     payload={**base,'event_id':ident,'value':value,'timestamp':event_time}
+    if os.environ.get('M2_RESOURCE_VARIATION') == '1':
+        # Same logical retry keeps the same bytes; dimensions are not part of
+        # the C5 rollup grouping, but original broker bytes remain verified.
+        # The ingestor permits at most 20 tags and 256 bytes per value.
+        shapes={'event:shared':(0,0),'event:a-two':(8,128),'event:a-four':(20,256)}
+        count,width=(1,64) if tenant=='tenant-b' else shapes.get(ident,(0,0))
+        payload['tags']={f'm2_pad_{i:02d}':'x'*width for i in range(count)}
     (task/(label+'.json')).write_text(json.dumps(payload,separators=(',',':'))+'\n')
 (evidence/'input-specification.json').write_text(json.dumps({'window':{'start_ms':start*1000,'end_ms':(start+3600)*1000},
    'records':[{'label':a,'tenant':b,'event_id':c,'value':d,'timestamp':e} for a,b,c,d,e in spec]},sort_keys=True)+'\n')
@@ -211,7 +222,38 @@ reduce() {
 }
 start_ingestor first
 start_processor baseline
-post a-one a; post a-two a; post b-one b; post a-retry a
+if [[ "${M2_RESOURCE_OBSERVE:-0}" == 1 ]]; then
+  observed=0 view=
+  for _ in $(seq 1 30); do
+    m1b_require_runner "$processor_pid" 'resource baseline processor'
+    view=$(curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null) || view=
+    if grep -Eq '^processor_native_queue_sample_available\{role="consumer"\} 1' <<< "$view" &&
+       grep -Eq '^processor_native_queue_sample_available\{role="alerts"\} 1' <<< "$view" &&
+       grep -Eq '^processor_native_queue_sample_available\{role="dlq"\} 1' <<< "$view"; then observed=1; break; fi
+    sleep .5
+  done
+  [[ "$observed" == 1 ]] || { echo 'native client statistics did not become available' >&2; exit 1; }
+fi
+post a-one a
+if [[ "${M2_RESOURCE_OUTAGE:-0}" == 1 ]]; then
+  wait_commit 1 baseline
+  docker pause "$ch" >/dev/null
+  ch_paused=1
+  printf 'paused_unix=%s\n' "$(date +%s)" > "$evidence_dir/m2-outage.txt"
+  post a-two a
+  timed_out=0
+  for _ in $(seq 1 100); do
+    if curl -fsS --max-time 2 http://127.0.0.1:19194/metrics 2>/dev/null | grep -Eq '^processor_clickhouse_timeouts_total [1-9]'; then timed_out=1; break; fi
+    sleep .5
+  done
+  docker unpause "$ch" >/dev/null
+  ch_paused=0
+  printf 'resumed_unix=%s timeout_observed=%s\n' "$(date +%s)" "$timed_out" >> "$evidence_dir/m2-outage.txt"
+  [[ "$timed_out" == 1 ]] || { echo 'bounded storage outage did not exercise a processor request timeout' >&2; exit 1; }
+else
+  post a-two a
+fi
+post b-one b; post a-retry a
 wait_commit 4 baseline
 stop_processor
 post a-four a

@@ -1,6 +1,6 @@
 # M2 implementation roadmap — proposed after M2-0 review
 
-Status: **architecture only** on `development/m2-resource-adaptive`. No checkpoint below has started. M1B distributed/security and M1C C1–C6 remain accepted for their exact revisions; resource work must preserve their correctness, authorization and cleanup contracts. The old local swap denial remains in force. Run unchanged `resource_preflight.py` immediately before any future compilation, tests or service load; exit 2 blocks the workload. Use the existing 2 GiB host reserve, task-owned cleanup and standard free hosted runner when local admission is unavailable.
+Status: **M2A-1 source candidate prepared; executable acceptance pending** on `development/m2-resource-adaptive`. Later checkpoints below have not started. M1B distributed/security and M1C C1–C6 remain accepted for their exact revisions; resource work must preserve their correctness, authorization and cleanup contracts. The old local swap denial remains in force. Run unchanged `resource_preflight.py` immediately before any future compilation, tests or service load; exit 2 blocks the workload. Use the existing 2 GiB host reserve, task-owned cleanup and standard free hosted runner when local admission is unavailable. See `M2A1_RESOURCE_ACCOUNTING_VALIDATION.md` for the implemented accounting boundary and pending measurement evidence.
 
 | Checkpoint and likely files | Dependency, invariant and rollback | Executable gate and admission | Exact prior gates affected |
 | --- | --- | --- | --- |

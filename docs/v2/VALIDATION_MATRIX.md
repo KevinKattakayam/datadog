@@ -246,3 +246,16 @@ See `evidence/m1b-manual-workflow-commands.txt` and `M1B_REMOTE_VALIDATION.md`. 
 | Nine distributed scenarios | 1 reported PASS, 8 FAILED on 84120dd | Request-loss report lacks replay attempt evidence and is not accepted for repaired source. See `evidence/m1b-run48943469315-repair.txt`. |
 | Empty-list rebalance and process lifecycle corrections | IMPLEMENTED, NOT EXECUTED | New Rust and host-only regressions require admitted execution; local rust-focused/static gates denied. |
 | Overall | **M1B NOT ACCEPTED** | Ledger remains disabled; a fresh hosted run and exact artifact reconciliation are required. |
+
+### M1B hosted run 12 acceptance review — current
+
+| Requirement | Status | Evidence / remaining condition |
+| --- | --- | --- |
+| Current-source build, unit and infrastructure smoke | **VERIFIED PASS** for `786ee892` | Supplied independently verified archives: 13/13 smoke, 33/33 lightweight, Rust 68 passed/0 failed/2 ignored, affected Go ingestor and SDK suites. See `evidence/m1b-run12-acceptance-2026-12-14/README.md` for provenance. |
+| Nine distributed correctness and cleanup gates | **VERIFIED PASS** for `786ee892` | Exact source/canonical reconciliation, broker frontiers, DLQ and ACL negatives in all nine; all host-process and Docker cleanup gates passed. |
+| Isolated pinned ClickHouse schema, writer and dashboard denial | **PASS for earlier isolated fixtures** | Fresh/additive migration and writer tests passed; `grafana_ro` denied V2 attempts/views. Existing-volume backup/restore and deployed grants are separate. |
+| SASL_SSL with trusted CA, hostname checks and distinct file-backed clients | **IMPLEMENTED, RUNTIME UNVERIFIED** | Run 12 used loopback SASL/PLAIN with ACLs. Focused pinned-broker positive/negative TLS execution remains. |
+| Deployed Kafka ACLs and Secret-backed identities | **PRODUCTION PREREQUISITE** | Verify actual raw, group, alerts, DLQ and administration grants and denials; inspect Kubernetes Secret references and file permissions before asserting ACL verification. |
+| Tenant-scoped ClickHouse reads | **GENUINE BLOCKER** | Shared `grafana_ro` can still read legacy dashboard tables across tenants. Require a server-side tenant query boundary and positive own-tenant/negative cross-tenant tests before any tenant-facing release. |
+| Topic recreation | **PASS sequentially; explicit limitation** | Old/new UUID reconciliation passed. Metadata lookup and Produce are not atomic; privileged concurrent recreation requires the documented stop/drain/recreate/restart protocol. |
+| Overall M1B / M1C entry | **DISTRIBUTED GATE PASS; FULL M1B NOT ACCEPTED** | Production-equivalent TLS and tenant/deployment authorization evidence remain. Ledger disabled; M1C entry not satisfied. |

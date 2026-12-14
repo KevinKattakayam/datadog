@@ -1,6 +1,6 @@
 # V2 roadmap
 
-Milestone 0 remains the historical assessment baseline. M1B isolated development correctness and security are closed for their separately validated revisions; production activation remains disabled. M1C Phase 0 has proposed design records in `M1C_ARCHITECTURE_CONTRACT.md`, `M1C_IMPLEMENTATION_ROADMAP.md` and `M1C_VALIDATION_MATRIX.md`. No M1C production implementation or runtime acceptance is implied. Earlier evidence retains its historical date and scope.
+Milestone 0 remains the historical assessment baseline. M1B isolated development correctness and security are closed for their separately validated revisions; production activation remains disabled. M1C C1–C6 are **CLOSED / PASS for the bounded controlled-development contract** at the exact accepted executable revisions, with C6 at `58cd4f1e236555b2617644aa2cf905d083f15adf`. `evidence/m1c-closure-2026-12-14/README.md` records the reviewed hosted evidence and limits. Earlier plans and candidate notes retain their historical date and scope. The broader historical M1 gate still includes detector and deployment obligations; M2 has not begun.
 
 | Order | Work and dependencies | Acceptance evidence |
 | --- | --- | --- |

@@ -1,5 +1,9 @@
 # M1C Phase 0 acceptance and independent oracle matrix
 
+## Current M1C decision — CLOSED / PASS within the bounded development contract
+
+C1–C6 are accepted at their separately recorded executable revisions. C6 passed at `58cd4f1e236555b2617644aa2cf905d083f15adf` in [run 49334216182](https://github.com/KevinKattakayam/datadog/actions/runs/49334216182), artifact `16779068656`, SHA-256 `c53b17283f30371515b916d79e93fdee5e918519d8a5d3dbb48b16039345029e`. Independent supplied review reconciled 41/41 host tests, eight/eight differential tests, 32 C6 HTTP cases, ten SQL denials, five snapshots, five rebuilds, eight publication revisions, 20 aggregate rows, 39 physical row occurrences and all cleanup receipts. See `evidence/m1c-closure-2026-12-14/README.md` for exact identities and provenance. The historical checkpoint table and candidate paragraphs below retain their original scope. M1C closure does not close the broader detector/deployment M1 gate or authorize production activation.
+
 ## Current checkpoint: C5 accepted, C6 candidate
 
 C5 is **ACCEPTED** for `be6537d516f1dfdd6fa0319698cfdc9badc24cd5`, hosted run `49313069105` attempt 2, artifact `16766638368`, developer-supplied independently verified SHA-256 `96a88ccdb5ffa161d3c7725a82f223dc0ac4f533545ec099b04ad9dda493474a`. The archive bytes were not freshly inspected in this local C6 session. Attempt 1 failed Docker admission before startup; attempt 2 passed on the same revision. It passed 34 host tests, eight differential tests, current Go/Rust builds, seven integration assertions, 25 historical benchmark checks and fixture/host/Docker cleanup. Exact A/replay/B snapshots, inventories, frontiers, semantic checksums and C4 revisions are recorded in `M1C_BROKER_VALIDATION.md`. Arrival while the processor was stopped is demonstrated; an arrival specifically between the ledger scans is not claimed.

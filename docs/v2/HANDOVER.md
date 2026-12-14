@@ -1,5 +1,9 @@
 # Milestone 0 handover
 
+### Current M1C closure — bounded development contract CLOSED / PASS
+
+Accepted executable C6 revision: `58cd4f1e236555b2617644aa2cf905d083f15adf`, [run 49334216182](https://github.com/KevinKattakayam/datadog/actions/runs/49334216182), artifact `16779068656`, SHA-256 `c53b17283f30371515b916d79e93fdee5e918519d8a5d3dbb48b16039345029e`. Independent supplied review verified 41/41 host tests, eight/eight differential tests, the pinned broker/ClickHouse fixture, 32 C6 HTTP cases, ten tenant SQL denials, exact snapshot/reducer/publication membership and hashes, and final host/Docker cleanup. `evidence/m1c-closure-2026-12-14/README.md` records full provenance and the C1–C5 baseline references. Archive bytes were not freshly inspected locally during this documentation-only closure. Older candidate notes below are historical. M1C closure does not authorize ledger/read activation, production deployment, a global exactly-once or online-snapshot claim, detector equality, the broader M1 gate, or M2 implementation.
+
 ### M1C C5 accepted; C6 read-path candidate
 
 C5 is **ACCEPTED** for `be6537d516f1dfdd6fa0319698cfdc9badc24cd5`, run `49313069105` attempt 2, artifact `16766638368`, developer-supplied independently verified SHA-256 `96a88ccdb5ffa161d3c7725a82f223dc0ac4f533545ec099b04ad9dda493474a`. The archive was not freshly inspected locally. Hosted C1–C5 regressions, current clients, broker-backed replay/conflict/publication assertions, 25 historical benchmark checks and complete cleanup passed. Exact snapshots/checksums and controlled quiet-point limitations are in `M1C_BROKER_VALIDATION.md`. Attempt 1 had Docker admission failure before service startup; attempt 2 passed unchanged source.

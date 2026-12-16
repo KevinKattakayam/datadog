@@ -141,6 +141,20 @@ def process_and_cgroup(row):
     return valid
 
 
+def outage_record(path):
+    """Read one unambiguous key/value per line from the fixture's outage log."""
+    result = {}
+    for line in path.read_text().splitlines():
+        if line.count('=') != 1:
+            raise ValueError('malformed outage evidence record')
+        key, value = line.split('=', 1)
+        if (not re.fullmatch(r'[a-z][a-z0-9_]*', key) or not value
+                or any(character.isspace() for character in value) or key in result):
+            raise ValueError('malformed or duplicate outage evidence record')
+        result[key] = value
+    return result
+
+
 def evaluate(evidence, require_outage=False):
     assertion = json.loads((evidence/'fixture/assertions.json').read_text())
     if assertion.get('status') != 'PASS':
@@ -204,8 +218,7 @@ def evaluate(evidence, require_outage=False):
             or any(max(sample['peak'] for sample in owned[category]) <= 0 for category in CATEGORIES)):
         raise ValueError('processing, flush or resource peaks were not observed')
     if require_outage:
-        outage = dict(line.split('=', 1) for line in
-                      (evidence/'fixture/m2-outage.txt').read_text().splitlines() if '=' in line)
+        outage = outage_record(evidence/'fixture/m2-outage.txt')
         before = json.loads((evidence/'fixture/m2-outage-frontier-before.json').read_text())
         during = json.loads((evidence/'fixture/m2-outage-frontier-during.json').read_text())
         pre_replay = json.loads((evidence/'fixture/m2-outage-frontier-before-replay.json').read_text())
@@ -218,6 +231,8 @@ def evaluate(evidence, require_outage=False):
         integer(stopped.get('group_id'), 'stopped processor group ID', True)
         baseline = integer(int(outage.get('failure_baseline', '')), 'outage failure baseline')
         after = integer(int(outage.get('failure_after', '')), 'outage failed requests')
+        stopped_unix = integer(int(outage.get('stopped_unix', '')), 'outage stop time', True)
+        restarted_unix = integer(int(outage.get('restarted_unix', '')), 'database restart time', True)
         task_id = (evidence/'fixture/task-id.txt').read_text().strip()
         topic = (evidence/'fixture/topic-generation.txt').read_text().strip()
         expected_topic = task_id + '.raw'
@@ -229,7 +244,8 @@ def evaluate(evidence, require_outage=False):
                     or frontier.get('partition') != 0
                     or frontier.get('status') != 'committed'):
                 raise ValueError('outage frontier belongs to a different task/topic/partition')
-        if (after <= baseline or not failure_counts or max(failure_counts) <= baseline
+        if (restarted_unix < stopped_unix or after <= baseline
+                or not failure_counts or max(failure_counts) <= baseline
                 or any(type(frontier.get('offset')) is not int
                        for frontier in (before, during, pre_replay, recovered))
                 or (before['offset'], during['offset'], pre_replay['offset'], recovered['offset']) != (1, 1, 1, 2)

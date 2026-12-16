@@ -1,5 +1,9 @@
 # Milestone 0 handover
 
+### M2A-1 outage evidence formatting — local correction candidate
+
+Hosted [run 49727460757](https://github.com/KevinKattakayam/datadog/actions/runs/49727460757) at `b3046f3e0e22211a4fa52b06e9e64f25badd3415` passed 20 host tests, 74 Rust tests (2 ignored), builds, both exact C5 oracles, control measurement, cleanup and all 25 benchmark hashes. Variation measurement failed and the final gate correctly rejected the run: the fixture wrote restart time and observed database readiness on one line, while the evaluator requires one key per line. The fixture now emits distinct newline-terminated records; the evaluator rejects malformed or duplicate records. Static admission and 21 host regressions passed locally, including execution of the real writer line into a complete synthetic outage fixture. Hosted control and variation measurements plus raw-artifact review remain required. The one-second sampler may miss shorter peaks, and cgroup memory is shared. **M2A-1 remains NOT ACCEPTED; M2A-2 has not begun.**
+
 ### M2A-1 second shutdown race — local correction candidate
 
 Hosted [run 49725514102](https://github.com/KevinKattakayam/datadog/actions/runs/49725514102) passed both exact C5 fixtures and cleanup but failed variation measurement on a zero-member group that disappeared during sampling. The previous run 49723267675 failed on a distinct one-member zero-RSS exit transition. The sampler/evaluator now mark only reverified task-owned group disappearance as unavailable, without giving it peak or metric coverage. Static admission and 20 Python tests passed locally. The workflow requires 20 tests; a new hosted control and outage variation run with raw-artifact review is still required. M2A-1 remains **NOT ACCEPTED**.

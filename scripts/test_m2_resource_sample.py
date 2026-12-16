@@ -1,15 +1,18 @@
 """Host-only, synthetic regressions for M2 resource evidence and sampler."""
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import m2_resource_sample as sampler
-from m2_resource_evidence import evaluate, process_and_cgroup
+from m2_resource_evidence import evaluate, outage_record, process_and_cgroup
 
 
 class Response:
@@ -81,6 +84,21 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_outage_records_reject_ambiguous_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'m2-outage.txt'
+            path.write_text('restarted_unix=123\ndatabase_ready=1\n')
+            self.assertEqual(outage_record(path),
+                             {'restarted_unix': '123', 'database_ready': '1'})
+            for body in ('restarted_unix=123 database_ready=1\n',
+                         'database_ready=1\ndatabase_ready=0\n',
+                         'database_ready=1\nmalformed\n',
+                         'database_ready=1 extra=2\n'):
+                with self.subTest(body=body):
+                    path.write_text(body)
+                    with self.assertRaises(ValueError):
+                        outage_record(path)
+
     def test_verified_group_disappearance_requires_monitor_and_terminal_leader(self):
         def stat(state, pgid, start):
             fields = [state] + ['0'] * 19
@@ -233,7 +251,8 @@ class ResourceSamplerTests(unittest.TestCase):
             status_path = fixture/'m2-outage-processor-stopped.json'
             status = dict(monitor_pid=100, group_id=101, group_stopped=True)
             status_path.write_text(json.dumps(status))
-            outage = dict(failure_baseline=0, failure_after=1, task_id=task,
+            outage = dict(failure_baseline=0, failure_after=1, stopped_unix=1,
+                          restarted_unix=int(time.time()), task_id=task,
                           topic=topic, group=group, generation=generation, partition=0,
                           processor_label='baseline', baseline_monitor_pid=100,
                           processor_stopped=1, source_offset_1_attempts_after_outage=0,
@@ -241,7 +260,21 @@ class ResourceSamplerTests(unittest.TestCase):
             def write_outage(values):
                 (fixture/'m2-outage.txt').write_text(
                     ''.join(f'{key}={value}\n' for key, value in values.items()))
-            write_outage(outage)
+            # Execute the fixture's actual writer line, not a reconstructed
+            # Python version of the restart/readiness record.
+            write_outage({key: value for key, value in outage.items()
+                          if key not in ('restarted_unix', 'database_ready')})
+            writer = next(line for line in (Path(__file__).parent/'m1c_ci_broker_rollup.sh')
+                          .read_text().splitlines() if "printf 'restarted_unix=" in line)
+            before = int(time.time())
+            subprocess.run(['bash', '-c', writer], check=True,
+                           env={**os.environ, 'evidence_dir': str(fixture), 'ready': '1'})
+            after = int(time.time())
+            records = (fixture/'m2-outage.txt').read_text().splitlines()
+            self.assertEqual(records[-1], 'database_ready=1')
+            self.assertRegex(records[-2], r'^restarted_unix=[0-9]+$')
+            self.assertLessEqual(before, int(records[-2].split('=', 1)[1]))
+            self.assertLessEqual(int(records[-2].split('=', 1)[1]), after)
             shapes = {'a-one': (0, 0), 'a-retry': (0, 0), 'a-late-retry': (0, 0),
                       'a-two': (8, 128), 'a-conflict': (8, 128),
                       'a-four': (20, 256), 'b-one': (1, 64)}
@@ -251,7 +284,11 @@ class ResourceSamplerTests(unittest.TestCase):
                 (fixture/'inputs'/f'{label}.json').write_text(json.dumps({'tags': tags}))
             self.assertEqual(evaluate(root, require_outage=True)['status'], 'PASS')
             for key, value in (('failure_after', 0), ('source_offset_1_attempts_after_outage', 1),
-                               ('recovery_commit', None), ('generation', 'wrong')):
+                               ('recovery_commit', None), ('generation', 'wrong'),
+                               ('database_ready', 0), ('database_ready', None),
+                               ('restarted_unix', None), ('restarted_unix', 0),
+                               ('restarted_unix', -1), ('stopped_unix', None),
+                               ('stopped_unix', int(time.time()) + 3600)):
                 with self.subTest(key=key):
                     changed = dict(outage)
                     if value is None:
@@ -261,6 +298,22 @@ class ResourceSamplerTests(unittest.TestCase):
                     write_outage(changed)
                     with self.assertRaises(ValueError):
                         evaluate(root, require_outage=True)
+            write_outage(outage)
+            outage_path = fixture/'m2-outage.txt'
+            for suffix in ('database_ready=1\n', 'database_ready=0\n',
+                           'database_ready=1 extra=2\n', 'malformed\n'):
+                with self.subTest(suffix=suffix):
+                    write_outage(outage)
+                    with outage_path.open('a') as output:
+                        output.write(suffix)
+                    with self.assertRaises(ValueError):
+                        evaluate(root, require_outage=True)
+            write_outage({key: value for key, value in outage.items()
+                          if key != 'database_ready'})
+            with outage_path.open('a') as output:
+                output.write('restarted_unix=123 database_ready=1\n')
+            with self.assertRaises(ValueError):
+                evaluate(root, require_outage=True)
             write_outage(outage)
             for name, wrong_offset in (('during', 2), ('before-replay', 2), ('recovered', 1)):
                 with self.subTest(frontier=name):

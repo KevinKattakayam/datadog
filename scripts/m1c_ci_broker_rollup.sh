@@ -270,7 +270,7 @@ PY
     if admin --query 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  printf 'restarted_unix=%s database_ready=%s\n' "$(date +%s)" "$ready" >> "$evidence_dir/m2-outage.txt"
+  printf 'restarted_unix=%s\ndatabase_ready=%s\n' "$(date +%s)" "$ready" >> "$evidence_dir/m2-outage.txt"
   [[ "$ready" == 1 ]] || { echo 'bounded storage outage database did not recover' >&2; exit 1; }
   prior_attempts=$(admin --query "SELECT count() FROM observability.metric_event_attempts_v2 WHERE source_topic='$topic' AND source_offset=1")
   printf 'source_offset_1_attempts_after_outage=%s\n' "$prior_attempts" >> "$evidence_dir/m2-outage.txt"

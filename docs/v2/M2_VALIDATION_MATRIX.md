@@ -1,5 +1,27 @@
 # M2-0 independent resource and comparative validation matrix
 
+## M2A-2 smoke closure and core readiness
+
+S0/S1 are CLOSED/PASS for the exact smoke contract at `effe483a40aa18a94f7dec0427571e2c6a05ee7b`, hosted run `49751442077`, job `153263581611`, artifact `16977172209` (2,483,661 bytes; SHA-256 `47aa633aa97224e6023dc237566458582e73aa070bfd13688900684e7cd1277d`). Raw archive and snapshot/reducer manifests were independently checked. All 42 host tests passed without skips; static admission, production Rust/Go client builds, both exact smoke oracles, measurement gates, cleanup, evidence caps and benchmark inventory passed. Full Go/Rust unit suites were not run.
+
+| | S0 | S1 |
+|---|---:|---:|
+| Expected = acknowledged = broker = durable = canonical identities | 96 | 1,024 |
+| Actual broker source bytes | 41,056 | 1,492,992 |
+| Observed offsets / committed-next / log-end | 0–95 / 96 / 96 | 0–1023 / 1024 / 1024 |
+| Conflicts / DLQ | 0 / 0 | 0 / 0 |
+| Hour/day aggregate count and sum | 96 / 96 | 1,024 / 1,024 |
+| Snapshot IDs | `7ee8d37409399925e65a6af6d2199c78aaa6cb1b12c5e9308a1e88aebc3137a5` | `61f150a43e30df30e3c6c2e7bb30255a10ebb8f35ce049f59571698fbff883f2` |
+| Reducer semantic checksum | `15b6335e32cdcf803b0f9d425acc02cd75e95c5f0f858c9ac141b02b19302d60` | `ebde9ed097a874341344fda13f92a01d7a294a182e9a561f55a08246f6b188ed` |
+| Samples / valid groups / unavailable / unverified | 85 / 22 / 0 / 0 | 85 / 37 / 0 / 0 |
+| Sampled RSS peak / sampled CPU max | 20,299,776 bytes / 0.29 s | 33,701,888 bytes / 0.48 s |
+| Consumer fresh generations / peak queue | 2 / 0 bytes | 2 / 1,469,664 bytes, 1,009 records |
+| Shared cgroup peak / compressed evidence | 5,703,831,552 bytes / 69,957 bytes | 5,703,831,552 bytes / 2,504,002 bytes |
+
+S1 held one real upstream-200 write response for 22.000294261 s against the unchanged 30 s client timeout. Positive queue occupancy was scraped after release, although its native generation timestamp fell inside the hold. One in-hold frontier check observed uncommitted state; this is not continuous frontier monitoring. Task, host and Docker cleanup passed; all 25 historical benchmark hashes matched. Earlier Docker admission failure cause remains unresolved. These sampled/shared measurements do not establish lifetime peaks, task-exclusive memory, production capacity, throughput, hard bounds or budgets.
+
+Core C1–C4 readiness is specified in [M2A2_FIXED_POLICY_EXPERIMENT_DESIGN.md](M2A2_FIXED_POLICY_EXPERIMENT_DESIGN.md). Parameters still marked provisional require separate admitted calibration before registered repeats. Each arm needs three valid independent repeats and exact acknowledged-source, ledger, frontier and aggregate reconciliation. Correctness, measurement validity, repeatability/uncertainty, budget worksheet and later adaptive comparison are separate gates. C1 must correct its five-second burst versus ten-second native statistics interval by preregistered calibration without changing processor statistics configuration. C3 delay and C4 outage/frontier schedules remain unfrozen pending bounded rehearsal. E1–E3 remain separate and unaccepted.
+
 Status: **M2-0 approved; M2A-1 CLOSED/PASS for bounded fixed-policy accounting; M2A-2 S0/S1 source candidate, not run**. The accepted bounded accounting pilot and its fail-closed gates are recorded in `M2A1_RESOURCE_ACCOUNTING_VALIDATION.md`; no controller or comparative result is accepted. This matrix compares versioned fixed policy with proposed bounded adaptive policy. M1B exact source/attempt reconciliation and M1C sealed-snapshot semantic checksums are independent correctness oracles; physical retries are counted rather than silently discarded. Historical `bench/results/` remains byte-for-byte unchanged and is not reused as a matched baseline.
 
 ## Paired experiment protocol

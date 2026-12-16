@@ -81,6 +81,53 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_verified_group_disappearance_requires_monitor_and_terminal_leader(self):
+        def stat(state, pgid, start):
+            fields = [state] + ['0'] * 19
+            fields[2], fields[19] = str(pgid), str(start)
+            return fields
+        with tempfile.TemporaryDirectory() as directory:
+            status = Path(directory)/'processor-fault-status.json'
+            status.write_text(json.dumps({'monitor_pid': 10, 'group_id': 20,
+                                          'group_stopped': False}))
+            with patch('m2_resource_sample.proc_group', return_value={'members': 0}), \
+                 patch('m2_resource_sample.Path.read_bytes', return_value=(
+                     b'python scripts/run_bounded.py --status-file ' + str(status).encode())):
+                with patch('m2_resource_sample.proc_stat', side_effect=[stat('S', 10, 100), stat('Z', 20, 200)]):
+                    self.assertTrue(sampler.group_disappeared(status, 10, 20, '100', '200'))
+                with patch('m2_resource_sample.proc_stat', side_effect=[stat('S', 10, 101), stat('Z', 20, 200)]):
+                    self.assertFalse(sampler.group_disappeared(status, 10, 20, '100', '200'))
+                with patch('m2_resource_sample.proc_stat', side_effect=[stat('S', 10, 100), stat('S', 20, 200)]):
+                    self.assertFalse(sampler.group_disappeared(status, 10, 20, '100', '200'))
+                with patch('m2_resource_sample.proc_stat', side_effect=[stat('S', 10, 100), stat('Z', 20, 201)]):
+                    self.assertFalse(sampler.group_disappeared(status, 10, 20, '100', '200'))
+                status.write_text('{malformed')
+                with patch('m2_resource_sample.proc_stat', return_value=stat('S', 10, 100)):
+                    self.assertFalse(sampler.group_disappeared(status, 10, 20, '100', '200'))
+
+    def test_disappeared_group_has_no_resource_or_metric_coverage(self):
+        gone = observation()
+        gone['groups'][0].update(members=0, rss_bytes=None, cpu_seconds=None,
+                                 rss_unavailable_reason='group_disappeared', ownership_verified=True)
+        self.assertEqual(process_and_cgroup(gone), [])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence(root, [observation(), gone])
+            self.assertEqual(evaluate(root)['peak_sampled_group_rss_bytes'], 2048)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence(root, [gone])
+            with self.assertRaisesRegex(ValueError, 'incomplete task'):
+                evaluate(root)
+        for key, value in [('ownership_verified', False), ('members', 1),
+                           ('rss_bytes', 0), ('cpu_seconds', 0),
+                           ('rss_unavailable_reason', 'unverified_group_disappearance')]:
+            with self.subTest(key=key):
+                changed = json.loads(json.dumps(gone))
+                changed['groups'][0][key] = value
+                with self.assertRaises(ValueError):
+                    process_and_cgroup(changed)
+
     def test_zero_resident_exit_requires_same_pid_generation_and_terminal_state(self):
         def stat(state, start):
             return '1 (worker) ' + ' '.join([state] + ['0'] * 18 + [start])

@@ -1,5 +1,9 @@
 # Milestone 0 handover
 
+### M2A-1 second shutdown race — local correction candidate
+
+Hosted [run 49725514102](https://github.com/KevinKattakayam/datadog/actions/runs/49725514102) passed both exact C5 fixtures and cleanup but failed variation measurement on a zero-member group that disappeared during sampling. The previous run 49723267675 failed on a distinct one-member zero-RSS exit transition. The sampler/evaluator now mark only reverified task-owned group disappearance as unavailable, without giving it peak or metric coverage. Static admission and 20 Python tests passed locally. The workflow requires 20 tests; a new hosted control and outage variation run with raw-artifact review is still required. M2A-1 remains **NOT ACCEPTED**.
+
 ### M2A-1 exit-transition correction candidate — hosted evidence pending
 
 The sampler classifies verified same-PID exit transitions with zero resident pages as unavailable RSS, while the evaluator excludes them from peaks and metric coverage. Live zero-resident processes, PID reuse and malformed evidence still fail. Static admission and 18 host tests passed locally. The workflow now requires 18 tests; both control and outage-variation hosted runs remain pending. The previous failed run remains recorded below. M2A-1 is **NOT ACCEPTED**.

@@ -40,6 +40,35 @@ def zero_resident_exit(entry, start_time):
     return False
 
 
+def proc_stat(pid):
+    return (Path(f'/proc/{pid}')/'stat').read_text().rsplit(')', 1)[1].split()
+
+
+def group_disappeared(status, monitor_pid, group_id, monitor_start, leader_start):
+    try:
+        state = json.loads(status.read_text())
+        monitor = proc_stat(monitor_pid)
+        if (state.get('monitor_pid') != monitor_pid or state.get('group_id') != group_id
+                or type(state.get('group_stopped')) is not bool or monitor[19] != monitor_start
+                or b'scripts/run_bounded.py' not in (command := Path(f'/proc/{monitor_pid}/cmdline').read_bytes())
+                or str(status).encode() not in command):
+            return False
+        if proc_group(group_id)['members'] != 0:
+            return False
+        try:
+            leader = proc_stat(group_id)
+        except FileNotFoundError:
+            try:
+                os.getpgid(group_id)
+            except ProcessLookupError:
+                return True
+            return False
+        return (leader[19] == leader_start and int(leader[2]) == group_id
+                and leader[0] in ('Z', 'X', 'x'))
+    except (OSError, ValueError, IndexError, KeyError):
+        return False
+
+
 def proc_group(pgid):
     page = os.sysconf('SC_PAGE_SIZE')
     ticks = os.sysconf('SC_CLK_TCK')
@@ -126,9 +155,18 @@ def sample(task_id_file, url):
                 continue  # stale status or PID reuse; never sample an unrelated group
             if os.getpgid(pgid) != pgid:
                 continue
+            monitor_start = proc_stat(pid)[19]
+            leader_start = proc_stat(pgid)[19]
+            measured = proc_group(pgid)
+            if measured['members'] == 0:
+                verified = group_disappeared(status, pid, pgid, monitor_start, leader_start)
+                measured.update(rss_bytes=None, cpu_seconds=None,
+                                rss_unavailable_reason=('group_disappeared' if verified else
+                                                        'unverified_group_disappearance'),
+                                ownership_verified=verified)
             groups.append({'phase': status.name.removesuffix('-status.json'),
                            'monitor_pid': pid, 'group_id': pgid,
-                           **proc_group(pgid), 'cgroup': cgroup(pgid)})
+                           **measured, 'cgroup': cgroup(pgid)})
         except (FileNotFoundError, ProcessLookupError):
             continue
     result = {'status': 'observed' if groups else 'waiting_for_processor', 'groups': groups}

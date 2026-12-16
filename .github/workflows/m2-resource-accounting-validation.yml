@@ -90,7 +90,7 @@ jobs:
           for status in "$py_compile" "$host_tests" "$shell_rc" "$rust_admission" "$rust_tests"; do
             if [ "$status" -ne 0 ]; then exit 1; fi
           done
-          if ! grep -Eq '^Ran 18 tests in ' m2-a1-artifacts/host-tests.txt; then exit 1; fi
+          if ! grep -Eq '^Ran 20 tests in ' m2-a1-artifacts/host-tests.txt; then exit 1; fi
           if ! grep -Fxq 'OK' m2-a1-artifacts/host-tests.txt; then exit 1; fi
           for name in checked_owned_arithmetic_and_capacity native_queue_sample_availability_and_freshness original_generation_time_survives_callback_delay_and_rejects_bad_clock temporary_and_request_guards_clear_on_error_path owned_estimate_tracks_capacity_clones_and_revoked_release detector_estimate_tracks_unique_series_without_growing_on_replay; do
             if ! grep -Eq "^test [^[:space:]]*${name} \.\.\. ok$" m2-a1-artifacts/rust-tests.txt; then exit 1; fi

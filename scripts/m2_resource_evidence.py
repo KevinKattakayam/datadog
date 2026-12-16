@@ -114,6 +114,11 @@ def process_and_cgroup(row):
         cpu = group.get('cpu_seconds')
         cg = group.get('cgroup')
         reason = group.get('rss_unavailable_reason')
+        if reason == 'group_disappeared':
+            if (group.get('ownership_verified') is not True or type(group.get('members')) is not int
+                    or group['members'] != 0 or rss is not None or cpu is not None):
+                raise ValueError('unverified task process-group disappearance')
+            continue  # No RSS, CPU, cgroup or scrape coverage from this row.
         if (type(cpu) not in (int, float) or not math.isfinite(cpu) or cpu < 0):
             raise ValueError('invalid task process-group RSS or CPU')
         if reason is None:

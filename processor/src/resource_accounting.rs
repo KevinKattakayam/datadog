@@ -1,6 +1,7 @@
 //! M2A-1 observations. These are sampled owned-allocation estimates and
 //! librdkafka queue occupancy, never a process-memory limit or native RSS.
 
+use std::cell::Cell;
 use std::mem::size_of;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -148,7 +149,7 @@ pub fn alert_pairs_heap(rows: &Vec<(i32, AlertRow)>) -> Bytes {
 }
 
 /// Fixed-label temporary gauge. Any success, error or cancellation drops it.
-pub struct TemporaryEstimate(&'static str);
+pub struct TemporaryEstimate(&'static str, Cell<bool>);
 pub fn record_owned_estimate(category: &'static str, bytes: Option<u64>) {
     let labels = &[category];
     let available = crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(labels);
@@ -164,14 +165,18 @@ pub fn record_owned_estimate(category: &'static str, bytes: Option<u64>) {
 impl TemporaryEstimate {
     pub fn new(category: &'static str, bytes: Option<u64>) -> Self {
         record_owned_estimate(category, bytes);
-        Self(category)
+        Self(category, Cell::new(bytes.is_some()))
     }
-    pub fn update(&self, bytes: Option<u64>) { record_owned_estimate(self.0, bytes); }
+    pub fn update(&self, bytes: Option<u64>) {
+        record_owned_estimate(self.0, bytes);
+        self.1.set(bytes.is_some());
+    }
 }
 impl Drop for TemporaryEstimate {
     fn drop(&mut self) {
         crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(&[self.0]).set(0.0);
-        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&[self.0]).set(1.0);
+        crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(&[self.0])
+            .set(if self.1.get() { 1.0 } else { 0.0 });
     }
 }
 
@@ -379,5 +384,12 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(category).get(), 0.0);
         assert_eq!(crate::metrics::CLICKHOUSE_INFLIGHT_REQUESTS.get(), before);
+        {
+            let temporary = TemporaryEstimate::new("flush_clones", Some(12));
+            temporary.update(None);
+            assert_eq!(crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(category).get(), 0.0);
+        }
+        assert_eq!(crate::metrics::OWNED_ESTIMATE_BYTES.with_label_values(category).get(), 0.0);
+        assert_eq!(crate::metrics::OWNED_ESTIMATE_AVAILABLE.with_label_values(category).get(), 0.0);
     }
 }

@@ -2,6 +2,8 @@
 
 Status: **M2-0 approved; M2A-1 corrected source candidate, NOT EXECUTABLY ACCEPTED**. Architecture revision `4832222d8b95b602af69d9e2db90e01b7b7b3372`; correction parent `702489d733bf36b348da2c82962ceeaa3d0314c0`. The prior local swap denial has not materially changed. No local preflight, build, test, container or benchmark workload was run. Accepted M1B/M1C revisions and default-disabled V2 activation are unchanged.
 
+Current review correction: `TemporaryEstimate` now keeps an overflowed or otherwise unavailable temporary estimate unavailable when its guard drops; the prior drop path exposed zero bytes with availability 1. The existing Rust error-path test covers this transition. Static admission passed and 15 host sampler/evidence tests passed. One `rust-focused` admission exited 2 for insufficient memory including the 2 GiB reserve; Rust compilation, the corrected test and the hosted pilot remain **NOT RUN** on this revision. The earlier no-local-execution statement above describes the prior checkpoint.
+
 ## Metric contract
 
 | Metric | Meaning and availability | Limit |

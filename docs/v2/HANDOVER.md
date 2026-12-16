@@ -1,5 +1,9 @@
 # Milestone 0 handover
 
+### M2A-1 hosted measurement failure — correction required
+
+`development/m2-resource-adaptive` published `6ba914eadcc46751db76330b130c69f0d0006345`. Hosted [run 49723267675](https://github.com/KevinKattakayam/datadog/actions/runs/49723267675) passed builds, 15 host tests, 74 Rust tests (2 ignored), the control C5 oracle and cleanup, and 25 benchmark hashes. The independently verified artifact `16964348575` (SHA-256 `7615004bc12e313b2a3f8712eacbf6c70db32404422c9b32c479e485c87aa283`) shows one exit-transition process-group sample with zero RSS; the evidence evaluator rejected it. The variation fixture never started. See [M2A1_RESOURCE_ACCOUNTING_VALIDATION.md](M2A1_RESOURCE_ACCOUNTING_VALIDATION.md). M2A-1 remains **NOT ACCEPTED**; the next correction must preserve missing-data semantics and positive measurement coverage.
+
 ### Current M2A-1 corrected resource-accounting candidate — executable acceptance pending
 
 Targeted review found that dropping an unavailable temporary estimate advertised zero bytes as a valid measurement. The source correction and focused Rust regression are pending executable Rust validation; static admission and all 15 Python sampler/evidence tests passed locally. A single `rust-focused` admission denied compilation for insufficient memory including the 2 GiB reserve. The two-run hosted pilot and raw artifact review remain mandatory before M2A-1 acceptance. The previous candidate paragraph below is retained as checkpoint history.

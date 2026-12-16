@@ -1,5 +1,28 @@
 # M2A-1 accounting candidate and validation
 
+## Formal bounded acceptance — 2026-12-16
+
+**ACCEPT M2A-1 resource accounting for the bounded fixed-policy pilot at implementation `93cd1f1d7ec0fb2f1147a37a6068ad959a15283e`.** [Hosted run 49730002039](https://github.com/KevinKattakayam/datadog/actions/runs/49730002039), job `153193598438`, passed static and workload admission, 21/21 Python tests, 74 Rust tests (zero failed, two intentionally ignored), six named accounting regressions, Rust/Go builds, both independent C5 correctness oracles, both measurement evaluators, outage/replay checks, sampler stop-file termination, fixture/host/Docker cleanup, 25/25 historical benchmark hashes and the final fail-closed gate. All recorded test/build/fixture/sampler/evidence/cleanup exit codes were zero. This is an acceptance of measured accounting under this fixture, not of adaptive processing.
+
+Artifact `16967517844` (`m2-resource-accounting-49730002039`, 132,608 bytes) was downloaded; its ZIP integrity and SHA-256 `7cda601c27be7485a6f939bc62d2bdd9702684d7ed7caea86e23425ffe63d93d` matched GitHub metadata. Independent review checked the source revision, 12 recorded source hashes, raw sample counts and peak calculations, outage records/frontiers, acknowledged broker identities, stored row hashes and numerical outputs, and fixture/cleanup exits. The archive contains **six sealed snapshot packages**, including physical chunks. All 24 files declared by their manifests matched declared sizes and SHA-256 hashes. The reviewer inspected the executed C5 oracle and its retained results; the full C5 semantic oracle was not independently reimplemented.
+
+| Raw observation | Control | Outage variation |
+| --- | ---: | ---: |
+| Samples / qualifying task-group samples | 139 / 30 | 132 / 38 |
+| Verified unavailable / unverified group observations | 0 / 0 | 1 / 0 |
+| Peak sampled group RSS / maximum sampled group CPU | 20,103,168 B / 0.18 s | 20,303,872 B / 0.20 s |
+| Maximum observed cgroup current / recorded cgroup peak | 4,712,067,072 B / 5,603,258,368 B | 4,699,328,512 B / 5,603,258,368 B |
+| Native consumer, alert, DLQ queue byte peaks | 0, 0, 0 | 0, 0, 0 |
+| Owned batch, detector, flush-clone estimate peaks | 3,862, 5,152, 2,686 B | 27,240, 5,152, 20,635 B |
+| Logical payload peak / maximum ClickHouse requests in flight | 312 B / 1 | 5,741 B / 1 |
+| Started / failed ClickHouse write requests | 8 / 0 | 6 / 3 |
+
+Both pilots acknowledged seven records, observed broker offsets 0–6, and passed exact source/ledger/snapshot/aggregation reconciliation: physical attempts 5/7/8 at A/replay/B, sources 5/6/7, canonical identities 4/4/3, and one late conflict. Tenant A's sum was 7 through replay and 5 after conflict; tenant B's sum stayed 3. Variation recorded separate `stopped_unix=1797400756`, `restarted_unix=1797400760`, and observed `database_ready=1`; the outage failure counter rose 0→1, baseline process-group termination was verified, source offset 1 had no durable attempt before replay, and committed frontiers were exactly 1/1/1/2. Samplers stopped after cleanup; task-owned host and Docker cleanup succeeded. The unavailable variation observation contributed no resource peak or metric coverage.
+
+Earlier failed hosted attempts remain historical failures: [49369647287](https://github.com/KevinKattakayam/datadog/actions/runs/49369647287) and [49723267675](https://github.com/KevinKattakayam/datadog/actions/runs/49723267675) rejected zero-RSS process-exit samples; [49725514102](https://github.com/KevinKattakayam/datadog/actions/runs/49725514102) rejected a disappearing group; [49727460757](https://github.com/KevinKattakayam/datadog/actions/runs/49727460757) rejected the combined outage record. Their original conclusions below are unchanged.
+
+The one-second sampler can miss shorter peaks. Shared cgroup memory is not task-exclusive; owned-memory estimates are not total allocation, and native queue occupancy is not total native memory. This pilot proves neither lifetime peaks, production capacity, throughput, hard resource budgets nor adaptive-policy correctness. M1B/M1C accepted contracts remain unchanged, V2 activation stays disabled, and M2A-2 has not begun.
+
 ## Outage-record correction — local candidate
 
 At `b3046f3e0e22211a4fa52b06e9e64f25badd3415`, [run 49727460757](https://github.com/KevinKattakayam/datadog/actions/runs/49727460757), job `153185311773`, passed static admission, 20 host tests, 74 Rust tests (2 ignored), builds, both exact C5 correctness oracles, control measurement, cleanup and 25 historical benchmark hashes. The 131,842-byte artifact `16966874238` matched SHA-256 `a344fd16c5dff2e6362c51ae04ccaf6bd8e2444bb6bbc6cd95ed355e1039d073`. Control measurement passed with 147 rows, including two verified unavailable group-disappearance observations. Variation's 131 samples and C5/outage fixture passed, but its measurement evaluator failed: the fixture wrote `restarted_unix` and `database_ready` on one line, so the line-oriented reader could not find a separate readiness key. The final gate correctly failed closed. Variation measurements are **not accepted**.

@@ -104,16 +104,24 @@ def owned_observation(values, category):
 
 
 def process_and_cgroup(row):
-    if row.get('status') != 'observed' or not isinstance(row.get('groups'), list):
+    if row.get('status') != 'observed':
         return []
+    if not isinstance(row.get('groups'), list):
+        raise ValueError('malformed task process groups')
     valid = []
     for group in row['groups']:
         rss = group.get('rss_bytes')
         cpu = group.get('cpu_seconds')
         cg = group.get('cgroup')
-        if (type(rss) is not int or rss <= 0 or not isinstance(cpu, (int, float))
-                or not math.isfinite(cpu) or cpu < 0):
+        reason = group.get('rss_unavailable_reason')
+        if (type(cpu) not in (int, float) or not math.isfinite(cpu) or cpu < 0):
             raise ValueError('invalid task process-group RSS or CPU')
+        if reason is None:
+            if type(rss) is not int or rss <= 0:
+                raise ValueError('invalid task process-group RSS or CPU')
+        elif (reason != 'process_exit_transition' or rss is not None
+              or type(group.get('members')) is not int or group['members'] <= 0):
+            raise ValueError('unverified task process-group RSS')
         if not isinstance(cg, dict):
             raise ValueError('missing cgroup observation')
         current, peak = cg.get('memory_current'), cg.get('memory_peak')
@@ -123,7 +131,8 @@ def process_and_cgroup(row):
         events = cg.get('memory_events')
         if not isinstance(events, dict) or any(type(n) is not int or n < 0 for n in events.values()):
             raise ValueError('invalid cgroup memory events')
-        valid.append((rss, float(cpu), current, peak, cg['shared_with_sampler']))
+        if reason is None:
+            valid.append((rss, float(cpu), current, peak, cg['shared_with_sampler']))
     return valid
 
 
@@ -149,9 +158,10 @@ def evaluate(evidence, require_outage=False):
     process = []
     for row in rows:
         observed_ns = integer(row.get('observed_unix_ns'), 'observation time', True)
-        process.extend(process_and_cgroup(row))
+        qualified = process_and_cgroup(row)
+        process.extend(qualified)
         # A loopback scrape alone is not evidence for this task's processor.
-        if row.get('status') != 'observed' or not row.get('groups') or row.get('metrics') is None:
+        if row.get('status') != 'observed' or not qualified or row.get('metrics') is None:
             continue
         scrape_ns = integer(row.get('metrics_scrape_unix_ns'), 'scrape time', True)
         if scrape_ns > observed_ns or observed_ns - scrape_ns > 2_000_000_000:

@@ -1,5 +1,9 @@
 # Milestone 0 handover
 
+### M2A-1 exit-transition correction candidate — hosted evidence pending
+
+The sampler classifies verified same-PID exit transitions with zero resident pages as unavailable RSS, while the evaluator excludes them from peaks and metric coverage. Live zero-resident processes, PID reuse and malformed evidence still fail. Static admission and 18 host tests passed locally. The workflow now requires 18 tests; both control and outage-variation hosted runs remain pending. The previous failed run remains recorded below. M2A-1 is **NOT ACCEPTED**.
+
 ### M2A-1 hosted measurement failure — correction required
 
 `development/m2-resource-adaptive` published `6ba914eadcc46751db76330b130c69f0d0006345`. Hosted [run 49723267675](https://github.com/KevinKattakayam/datadog/actions/runs/49723267675) passed builds, 15 host tests, 74 Rust tests (2 ignored), the control C5 oracle and cleanup, and 25 benchmark hashes. The independently verified artifact `16964348575` (SHA-256 `7615004bc12e313b2a3f8712eacbf6c70db32404422c9b32c479e485c87aa283`) shows one exit-transition process-group sample with zero RSS; the evidence evaluator rejected it. The variation fixture never started. See [M2A1_RESOURCE_ACCOUNTING_VALIDATION.md](M2A1_RESOURCE_ACCOUNTING_VALIDATION.md). M2A-1 remains **NOT ACCEPTED**; the next correction must preserve missing-data semantics and positive measurement coverage.

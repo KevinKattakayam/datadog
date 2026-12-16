@@ -26,10 +26,25 @@ METRICS = (
 )
 
 
+def zero_resident_exit(entry, start_time):
+    for _ in range(3):
+        try:
+            later = (entry/'stat').read_text().rsplit(')', 1)[1].split()
+        except FileNotFoundError:
+            return True
+        if later[19] != start_time:
+            return False  # PID reuse cannot prove this task's exit.
+        if later[0] in ('Z', 'X', 'x'):
+            return True
+        time.sleep(.01)
+    return False
+
+
 def proc_group(pgid):
     page = os.sysconf('SC_PAGE_SIZE')
     ticks = os.sysconf('SC_CLK_TCK')
     rss = cpu = members = 0
+    exiting = unverified_zero = 0
     for entry in Path('/proc').iterdir():
         if not entry.name.isdecimal():
             continue
@@ -38,12 +53,25 @@ def proc_group(pgid):
             if int(stat[2]) != pgid or stat[0] == 'Z':
                 continue
             resident = int((entry/'statm').read_text().split()[1])
+            if resident < 0:
+                raise ValueError('negative resident pages')
+            if resident == 0:
+                # statm can reach zero while a process is disappearing. Only
+                # classify that transition after /proc confirms the same PID
+                # has exited; a still-live zero-RSS task is unverified.
+                if zero_resident_exit(entry, stat[19]):
+                    exiting += 1
+                else:
+                    unverified_zero += 1
             rss += resident * page
             cpu += (int(stat[11]) + int(stat[12])) / ticks
             members += 1
-        except (OSError, ValueError, IndexError):
+        except FileNotFoundError:
             continue  # process exited during the scan
-    return {'members': members, 'rss_bytes': rss, 'cpu_seconds': cpu}
+    reason = ('unverified_zero_resident' if unverified_zero else
+              'process_exit_transition' if exiting else None)
+    return {'members': members, 'rss_bytes': None if reason else rss,
+            'rss_unavailable_reason': reason, 'cpu_seconds': cpu}
 
 
 def cgroup(pid):
@@ -101,7 +129,7 @@ def sample(task_id_file, url):
             groups.append({'phase': status.name.removesuffix('-status.json'),
                            'monitor_pid': pid, 'group_id': pgid,
                            **proc_group(pgid), 'cgroup': cgroup(pgid)})
-        except (OSError, KeyError, ValueError, ProcessLookupError):
+        except (FileNotFoundError, ProcessLookupError):
             continue
     result = {'status': 'observed' if groups else 'waiting_for_processor', 'groups': groups}
     try:

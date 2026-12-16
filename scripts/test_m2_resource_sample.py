@@ -5,11 +5,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import m2_resource_sample as sampler
-from m2_resource_evidence import evaluate
+from m2_resource_evidence import evaluate, process_and_cgroup
 
 
 class Response:
@@ -81,6 +81,55 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_zero_resident_exit_requires_same_pid_generation_and_terminal_state(self):
+        def stat(state, start):
+            return '1 (worker) ' + ' '.join([state] + ['0'] * 18 + [start])
+        entry = MagicMock()
+        with patch('m2_resource_sample.time.sleep'):
+            (entry/'stat').read_text.side_effect = [stat('S', '42'), stat('Z', '42')]
+            self.assertTrue(sampler.zero_resident_exit(entry, '42'))
+            (entry/'stat').read_text.side_effect = [FileNotFoundError()]
+            self.assertTrue(sampler.zero_resident_exit(entry, '42'))
+            (entry/'stat').read_text.side_effect = [stat('Z', '99')]
+            self.assertFalse(sampler.zero_resident_exit(entry, '42'))
+            (entry/'stat').read_text.side_effect = [stat('S', '42')] * 3
+            self.assertFalse(sampler.zero_resident_exit(entry, '42'))
+
+    def test_exit_transition_never_becomes_zero_rss_or_metric_coverage(self):
+        live = observation()
+        exiting = observation()
+        exiting['groups'][0].update(members=1, rss_bytes=None,
+                                    rss_unavailable_reason='process_exit_transition',
+                                    cpu_seconds=0.06)
+        self.assertEqual(process_and_cgroup(exiting), [])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence(root, [live, exiting])
+            self.assertEqual(evaluate(root)['peak_sampled_group_rss_bytes'], 2048)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence(root, [exiting])
+            with self.assertRaisesRegex(ValueError, 'incomplete task'):
+                evaluate(root)
+
+    def test_malformed_process_and_cgroup_evidence_fails_closed(self):
+        baseline = observation()
+        for field, value in [('rss_bytes', 0), ('rss_bytes', -1),
+                             ('rss_bytes', 'bad'), ('cpu_seconds', float('nan')),
+                             ('cpu_seconds', -1), ('cpu_seconds', 'bad'),
+                             ('cgroup', None)]:
+            with self.subTest(field=field, value=value):
+                row = json.loads(json.dumps(baseline))
+                row['groups'][0][field] = value
+                with self.assertRaises(ValueError):
+                    process_and_cgroup(row)
+        row = observation()
+        row['groups'][0].update(members=1, rss_bytes=None,
+                                rss_unavailable_reason='unverified_zero_resident')
+        with self.assertRaisesRegex(ValueError, 'unverified'):
+            process_and_cgroup(row)
+        self.assertTrue(process_and_cgroup(baseline)[0][-1])
+
     def test_only_fixed_resource_series_are_retained(self):
         body = (b'# HELP ignored\nprocessor_native_queue_bytes{role="consumer"} 12\n'
                 b'processor_owned_estimate_bytes{category="batch"} 42\n'

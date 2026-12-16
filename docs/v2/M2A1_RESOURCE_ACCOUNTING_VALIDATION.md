@@ -1,5 +1,11 @@
 # M2A-1 accounting candidate and validation
 
+## Exit-transition correction candidate
+
+The sampler now publishes `rss_bytes=null` with `rss_unavailable_reason=process_exit_transition` only after a zero-resident process is rechecked with the same `/proc` start time and observed gone or terminal. A still-live zero-resident process or changed PID generation is marked unverified and rejected by the evaluator. Exit-transition rows retain their diagnostics but contribute neither RSS/cgroup peaks nor native/application metric coverage. Positive task RSS, CPU, cgroup, native and owned observations remain mandatory. The sampler remains one-second resolution and can miss shorter peaks. The workflow requires **18** host tests and still runs control then variation sequentially with separate task directories and fail-closed artifact/cleanup gates.
+
+Local static admission exited 0; `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v scripts/test_m2_resource_sample.py` passed **18/18**. These include terminal-state/PID-reuse classification, mixed valid and exit-transition samples, only-unavailable coverage refusal, malformed RSS/CPU/cgroup rejection, and shared-cgroup marking. Hosted control and outage variation on this corrected source are **NOT RUN**; M2A-1 remains **NOT ACCEPTED**.
+
 ## Hosted run 49723267675 — failed measurement gate
 
 Commit `6ba914eadcc46751db76330b130c69f0d0006345` was pushed only to `development/m2-resource-adaptive`. [Run 49723267675](https://github.com/KevinKattakayam/datadog/actions/runs/49723267675), job `153171677081`, failed its final gate. Artifact `16964348575` (`m2-resource-accounting-49723267675`, 73,935 bytes) was downloaded, ZIP-tested and matched GitHub SHA-256 `7615004bc12e313b2a3f8712eacbf6c70db32404422c9b32c479e485c87aa283`.

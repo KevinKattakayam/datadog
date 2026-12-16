@@ -41,8 +41,8 @@ jobs:
           mkdir -p m2a2-artifacts m2a2-build
           git rev-parse HEAD > m2a2-artifacts/revision.txt
           python3 scripts/resource_preflight.py static > m2a2-artifacts/static-preflight.json
-          python3 -m unittest -v scripts/test_m2_resource_sample.py scripts/test_m2a2_smoke.py > m2a2-artifacts/host-tests.txt 2>&1
-          grep -Eq '^Ran 32 tests in ' m2a2-artifacts/host-tests.txt
+          python3 -m unittest -v scripts/test_m2_resource_sample.py scripts/test_m2a2_smoke.py scripts/test_docker_admission_probe.py > m2a2-artifacts/host-tests.txt 2>&1
+          grep -Eq '^Ran 42 tests in ' m2a2-artifacts/host-tests.txt
           grep -Fxq 'OK' m2a2-artifacts/host-tests.txt
           python3 -m py_compile scripts/m2a2_smoke_fixture.py scripts/m2a2_smoke_oracle.py scripts/m2a2_smoke_measure.py scripts/m2a2_response_hold.py
           bash -n scripts/m1c_ci_broker_rollup.sh scripts/m2a2_ci_smoke.sh

@@ -3,6 +3,7 @@
 import argparse, json, os, shutil, subprocess
 from pathlib import Path
 from cgroup_preflight import inspect
+from docker_admission_probe import probe_docker
 p = argparse.ArgumentParser()
 p.add_argument("profile", choices=["static", "go", "rust-focused", "rust-full", "clickhouse-local", "kafka-clickhouse-local", "m1b-distributed-small", "m1b-distributed-rebalance", "m1b-crash-minimal", "m1b-ack-small", "stack", "chaos", "benchmark"])
 a = p.parse_args()
@@ -61,15 +62,8 @@ if mem['SwapTotal']-mem['SwapFree'] > GiB: reasons.append('more than 1 GiB swap 
 workloads = subprocess.run(['ps','-eo','pid,comm,rss,pcpu','--sort=-rss'], capture_output=True, text=True).stdout.splitlines()[:16]
 docker = None
 if a.profile in ('clickhouse-local','kafka-clickhouse-local','m1b-distributed-small','m1b-distributed-rebalance','m1b-crash-minimal','m1b-ack-small','stack','chaos','benchmark'):
-    try:
-        r = subprocess.run(['docker','info','--format','{{json .}}'], capture_output=True, text=True, timeout=5)
-        docker = {'exit_code':r.returncode, 'stderr':r.stderr.strip()}
-        if r.returncode: reasons.append('container inventory unavailable')
-        else:
-            r = subprocess.run(['docker','ps','--format','{{.Names}} {{.Status}}'], capture_output=True, text=True, timeout=5)
-            docker['workloads'] = r.stdout.splitlines()
-            if r.returncode: reasons.append('container workload inventory failed')
-    except (OSError, subprocess.TimeoutExpired): reasons.append('Docker unavailable')
+    docker, docker_reason = probe_docker()
+    if docker_reason: reasons.append(docker_reason)
 # Static checks are separately admitted: no compilation, services or load generation.
 if a.profile == 'static':
     reasons = [s for s in reasons if not s.startswith('cgroup')]

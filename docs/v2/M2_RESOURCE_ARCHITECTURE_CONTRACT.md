@@ -1,6 +1,6 @@
 # M2-0 resource-adaptive processing architecture contract
 
-Status: **M2-0 architecture approved, version `m2.resource.v1`; no accepted M2 runtime measurement**. Parent is the M1C documentation closure `217044dbc3661185496cb6eb3b9d13220510291c`; accepted executable M1C is `58cd4f1e236555b2617644aa2cf905d083f15adf`. M1B and M1C development evidence remains accepted at its exact revisions. The V2 ledger and authoritative reads stay disabled by default. This contract covers resource control, not deterministic detector replay, online M1C snapshots or production capacity.
+Status: **M2-0 architecture approved, version `m2.resource.v1`; M2A-1 bounded accounting accepted, M2A-2 smoke unverified**. Parent is the M1C documentation closure `217044dbc3661185496cb6eb3b9d13220510291c`; accepted executable M1C is `58cd4f1e236555b2617644aa2cf905d083f15adf`. M1B and M1C development evidence remains accepted at its exact revisions. The V2 ledger and authoritative reads stay disabled by default. This contract covers resource control, not deterministic detector replay, online M1C snapshots or production capacity.
 
 ## Source-grounded inventory
 

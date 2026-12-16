@@ -14,7 +14,12 @@ evidence_dir=${7:?evidence directory}
 read_hook=${8:-}
 [[ -z "$read_hook" || "$read_hook" == c6 ]] || { echo 'unsupported read hook' >&2; exit 2; }
 mkdir -p "$evidence_dir"
-task_dir=$(mktemp -d /tmp/m1c-c5-ci.XXXXXX)
+if [[ -n "${M2A2_SMOKE_MODE:-}" ]]; then
+  [[ "$M2A2_SMOKE_MODE" == s0 || "$M2A2_SMOKE_MODE" == s1 ]] || exit 2
+  task_dir=$(mktemp -d "/tmp/m2a2-$M2A2_SMOKE_MODE-ci.XXXXXX")
+else
+  task_dir=$(mktemp -d /tmp/m1c-c5-ci.XXXXXX)
+fi
 task_id=${task_dir##*/}
 printf '%s\n' "$task_id" > "$evidence_dir/task-id.txt"
 network=$task_id-net kafka=$task_id-kafka ch=$task_id-ch
@@ -155,14 +160,21 @@ processor_statuses=()
 start_processor() {
   local label=$1 failpoint=${2:-}
   local status="$task_dir/processor-$label-status.json"
+  local smoke_url=http://127.0.0.1:18126 smoke_batch=1 smoke_timeout=
+  if [[ -n "${M2A2_SMOKE_MODE:-}" ]]; then
+    smoke_url=${M2A2_CLICKHOUSE_URL:-$smoke_url}
+    smoke_batch=${M2A2_BATCH_SIZE:-16}
+    smoke_timeout=30000
+  fi
   m1b_generation_check_principal "$task_dir" processor
   (
     m1b_auth_client "$task_dir" processor
     export KAFKA_BOOTSTRAP_SERVERS=localhost:29096 KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group"
-    export CLICKHOUSE_URL=http://127.0.0.1:18126 CLICKHOUSE_USER=m1c_processor
+    export CLICKHOUSE_URL="$smoke_url" CLICKHOUSE_USER=m1c_processor
     CLICKHOUSE_PASSWORD=$(cat "$task_dir/processor-ch.password"); export CLICKHOUSE_PASSWORD
     export PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_EXPECTED_TOPIC_GENERATION="$id" PROCESSOR_FAILPOINT="$failpoint"
-    export PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info
+    export PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE="$smoke_batch" PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info
+    if [[ -n "$smoke_timeout" ]]; then export PROCESSOR_CLICKHOUSE_TIMEOUT_MS="$smoke_timeout"; fi
     exec python3 scripts/run_bounded.py --timeout 180 --address-gib 2 --reserve-gib 2 --rss-mib 384 --status-file "$status" -- "$processor_bin"
   ) > "$evidence_dir/processor-$label.txt" 2>&1 &
   processor_pid=$!
@@ -216,6 +228,10 @@ reduce() {
   "$reducer_bin" --snapshot "$(snapshot_dir "$label")" --output "$task_dir/rebuilds-$label" \
     --verifier "$PWD/scripts/m1c_snapshot_export.py" --code-revision "$(git rev-parse HEAD)" > "$evidence_dir/rebuild-$label-path.txt"
 }
+if [[ -n "${M2A2_SMOKE_MODE:-}" ]]; then
+  source scripts/m2a2_ci_smoke.sh
+  exit 0
+fi
 start_ingestor first
 start_processor baseline
 if [[ "${M2_RESOURCE_OBSERVE:-0}" == 1 ]]; then

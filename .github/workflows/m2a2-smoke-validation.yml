@@ -1,0 +1,154 @@
+name: M2A-2 bounded fixed-policy smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [validation/m2a2-smoke]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2a2-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: ${{ github.ref == 'refs/heads/validation/m2a2-smoke' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          pkg-config --exists openssl libcurl libsasl2
+      - name: Source and host regression gate
+        id: host
+        continue-on-error: true
+        run: |
+          mkdir -p m2a2-artifacts m2a2-build
+          git rev-parse HEAD > m2a2-artifacts/revision.txt
+          python3 scripts/resource_preflight.py static > m2a2-artifacts/static-preflight.json
+          python3 -m unittest -v scripts/test_m2_resource_sample.py scripts/test_m2a2_smoke.py > m2a2-artifacts/host-tests.txt 2>&1
+          grep -Eq '^Ran 32 tests in ' m2a2-artifacts/host-tests.txt
+          grep -Fxq 'OK' m2a2-artifacts/host-tests.txt
+          python3 -m py_compile scripts/m2a2_smoke_fixture.py scripts/m2a2_smoke_oracle.py scripts/m2a2_smoke_measure.py scripts/m2a2_response_hold.py
+          bash -n scripts/m1c_ci_broker_rollup.sh scripts/m2a2_ci_smoke.sh
+      - name: Build actual pinned production clients
+        id: build
+        if: ${{ steps.host.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          python3 scripts/resource_preflight.py rust-full > m2a2-artifacts/rust-preflight.json
+          (cd processor && cargo build --locked -j 1) > m2a2-artifacts/rust-build.txt 2>&1
+          cp processor/target/debug/processor m2a2-build/processor
+          python3 scripts/resource_preflight.py go > m2a2-artifacts/go-preflight.json
+          (cd ingestor && go build -p 1 -o ../m2a2-build/ingestor ./cmd/server && go build -p 1 -o ../m2a2-build/topicid ./cmd/topicid && go build -p 1 -o ../m2a2-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../m2a2-build/rawobserver ./cmd/rawobserver) > m2a2-artifacts/go-build.txt 2>&1
+          python3 scripts/resource_preflight.py go > m2a2-artifacts/reducer-preflight.json
+          (cd tools/m1c-reducer && go build -p 1 -o "$GITHUB_WORKSPACE/m2a2-build/reducer" .) > m2a2-artifacts/reducer-build.txt 2>&1
+          sha256sum m2a2-build/* > m2a2-artifacts/binary-sha256.txt
+      - name: Sequential isolated S0 and S1 fixtures
+        id: pilots
+        if: ${{ steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          overall=0
+          for mode in s0 s1; do
+            mkdir -p "m2a2-artifacts/$mode/fixture"
+            python3 scripts/m2_resource_sample.py --task-id-file "m2a2-artifacts/$mode/fixture/task-id.txt" --output "m2a2-artifacts/$mode/samples.jsonl" --stop-file "m2a2-artifacts/$mode/stop-sampler" --status-file "m2a2-artifacts/$mode/sampler-status.json" --max-seconds 360 > "m2a2-artifacts/$mode/sampler.log" 2>&1 &
+            sampler=$!
+            limit=300; [ "$mode" != s0 ] || limit=180
+            M2A2_SMOKE_MODE="$mode" timeout --signal=TERM --kill-after=10 "$limit" bash scripts/m1c_ci_broker_rollup.sh m2a2-build/processor m2a2-build/ingestor m2a2-build/topicid m2a2-build/groupoffset m2a2-build/rawobserver m2a2-build/reducer "m2a2-artifacts/$mode/fixture" > "m2a2-artifacts/$mode/fixture.log" 2>&1
+            fixture_rc=$?
+            docker image inspect confluentinc/cp-kafka:7.6.0 clickhouse/clickhouse-server:24.3-alpine --format '{{json .RepoDigests}}' > "m2a2-artifacts/$mode/image-digests.txt" 2> "m2a2-artifacts/$mode/image-digests-error.txt"
+            image_rc=$?
+            if [ "$image_rc" -eq 0 ]; then
+              python3 - "m2a2-artifacts/$mode/image-digests.txt" <<'PY'
+          import json,sys
+          rows=[json.loads(line) for line in open(sys.argv[1])]
+          assert len(rows)==2 and all(isinstance(row,list) and row for row in rows)
+          PY
+              image_rc=$?
+            fi
+            date +%s%N > "m2a2-artifacts/$mode/fixture-finished-unix-ns.txt"
+            touch "m2a2-artifacts/$mode/stop-sampler"
+            wait "$sampler"
+            sampler_rc=$?
+            python3 - "m2a2-artifacts/$mode/post-host-resources.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          mem={parts[0].rstrip(':'):int(parts[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if len(parts:=line.split())>=2 and parts[1].isdigit()}
+          Path(sys.argv[1]).write_text(json.dumps({'mem_available_bytes':mem['MemAvailable'],'swap_used_bytes':mem['SwapTotal']-mem['SwapFree'],'memory_pressure':Path('/proc/pressure/memory').read_text()},sort_keys=True)+'\n')
+          PY
+            measurement_rc=2
+            if [ "$fixture_rc" -eq 0 ] && [ "$sampler_rc" -eq 0 ]; then
+              python3 scripts/m2a2_smoke_measure.py "m2a2-artifacts/$mode" "$mode" > "m2a2-artifacts/$mode/measurement.json" 2> "m2a2-artifacts/$mode/measurement-error.txt"
+              measurement_rc=$?
+            fi
+            python3 scripts/m2a2_evidence_cap.py "m2a2-artifacts/$mode" "$mode" > "m2a2-artifacts/$mode/evidence-size.txt" 2> "m2a2-artifacts/$mode/evidence-error.txt"
+            cap_rc=$?
+            printf 'fixture=%s image=%s sampler=%s measurement=%s evidence_cap=%s\n' "$fixture_rc" "$image_rc" "$sampler_rc" "$measurement_rc" "$cap_rc" > "m2a2-artifacts/$mode/outcomes.txt"
+            if [ "$fixture_rc" -ne 0 ] || [ "$image_rc" -ne 0 ] || [ "$sampler_rc" -ne 0 ] || [ "$measurement_rc" -ne 0 ] || [ "$cap_rc" -ne 0 ]; then overall=1; fi
+            # A failed cleanup forbids another scenario in the same runner.
+            if [ ! -f "m2a2-artifacts/$mode/fixture/exits.txt" ] || ! grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "m2a2-artifacts/$mode/fixture/exits.txt"; then overall=1; break; fi
+          done
+          exit "$overall"
+      - name: Recover task-owned cleanup after interrupted fixture
+        id: cleanup
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p m2a2-artifacts
+          result=0
+          for mode in s0 s1; do
+            id_file="m2a2-artifacts/$mode/fixture/task-id.txt"
+            [ -f "$id_file" ] || continue
+            id=$(cat "$id_file")
+            if [[ ! "$id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ ]]; then result=1; continue; fi
+            python3 scripts/m2a2_fallback_cleanup.py "$id" "m2a2-artifacts/$mode/fixture" || result=1
+          done
+          printf 'fallback_cleanup=%s\n' "$result" > m2a2-artifacts/fallback-cleanup-exit.txt
+          exit "$result"
+      - name: Historical benchmark inventory
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p m2a2-artifacts
+          python3 scripts/m1c_benchmark_integrity.py m2a2-artifacts/benchmark-integrity.json > m2a2-artifacts/benchmark-output.txt 2>&1
+      - name: Require all smoke gates
+        if: always()
+        env:
+          HOST: ${{ steps.host.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          PILOTS: ${{ steps.pilots.outcome }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+        run: |
+          printf 'host=%s build=%s pilots=%s cleanup=%s benchmarks=%s\n' "$HOST" "$BUILD" "$PILOTS" "$CLEANUP" "$BENCHMARKS" | tee m2a2-artifacts/outcomes.txt
+          for status in "$HOST" "$BUILD" "$PILOTS" "$CLEANUP" "$BENCHMARKS"; do test "$status" = success; done
+          for mode in s0 s1; do
+            grep -Fxq 'fixture=0 image=0 sampler=0 measurement=0 evidence_cap=0' "m2a2-artifacts/$mode/outcomes.txt"
+            grep -Fq '"status": "PASS"' "m2a2-artifacts/$mode/fixture/assertions.json"
+            grep -Fq '"status": "PASS"' "m2a2-artifacts/$mode/measurement.json"
+          done
+      - name: Upload bounded raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-smoke-${{ github.run_id }}
+          path: m2a2-artifacts/
+          retention-days: 7

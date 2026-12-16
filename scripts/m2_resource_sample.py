@@ -24,6 +24,7 @@ METRICS = (
     'processor_clickhouse_requests_started_total',
     'processor_clickhouse_request_failures_total',
 )
+TASK_ID = re.compile(r'(?:m1c-c5|m2a2-(?:s0|s1))-ci\.[A-Za-z0-9]{6}\Z')
 
 
 def zero_resident_exit(entry, start_time):
@@ -138,7 +139,7 @@ def sample(task_id_file, url):
     task_id = task_id_file.read_text().strip()
     if '/' in task_id or '\\' in task_id:
         raise ValueError('unexpected task id')
-    if not re.fullmatch(r'm1c-c5-ci\.[A-Za-z0-9]{6}', task_id):
+    if not TASK_ID.fullmatch(task_id):
         return {'status': 'waiting_for_task'}  # publication may be incomplete
     task = Path('/tmp') / task_id
     groups = []

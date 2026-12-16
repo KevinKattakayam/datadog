@@ -20,7 +20,7 @@ import sys
 from m1c_snapshot_export import CaptureError, DockerScanner, capture, run_checked
 
 
-TASK = re.compile(r"m1c-c5-ci\.[A-Za-z0-9]{6}\Z")
+TASK = re.compile(r"(?:m1c-c5|m2a2-(?:s0|s1))-ci\.[A-Za-z0-9]{6}\Z")
 GENERATION = re.compile(r"kafka-id:[0-9a-f]{32}\Z")
 
 

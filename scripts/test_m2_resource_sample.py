@@ -84,6 +84,11 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_c1_task_namespace_is_registered(self):
+        self.assertTrue(sampler.TASK_ID.fullmatch('m2a2-c1-steady-ci.Abc123'))
+        self.assertTrue(sampler.TASK_ID.fullmatch('m2a2-c1-burst-ci.Zyx987'))
+        self.assertFalse(sampler.TASK_ID.fullmatch('m2a2-c1-other-ci.Abc123'))
+
     def test_outage_records_reject_ambiguous_fields(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'m2-outage.txt'

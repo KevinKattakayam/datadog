@@ -5,7 +5,7 @@ from pathlib import Path
 from cgroup_preflight import inspect
 from docker_admission_probe import probe_docker
 p = argparse.ArgumentParser()
-p.add_argument("profile", choices=["static", "go", "rust-focused", "rust-full", "clickhouse-local", "kafka-clickhouse-local", "m1b-distributed-small", "m1b-distributed-rebalance", "m1b-crash-minimal", "m1b-ack-small", "stack", "chaos", "benchmark"])
+p.add_argument("profile", choices=["static", "go", "rust-focused", "rust-full", "clickhouse-local", "kafka-clickhouse-local", "m1b-distributed-small", "m1b-distributed-rebalance", "m1b-crash-minimal", "m1b-ack-small", "m2a2-c1", "stack", "chaos", "benchmark"])
 a = p.parse_args()
 # Conservative incremental peak estimates, not measured hard maxima; retain 2 GiB reserve.
 # Focused Rust applies only to one-job incremental unit/contract builds with warm artifacts.
@@ -34,6 +34,12 @@ peaks = {"static": (0.25, 0.1), "go": (2, 3),
          # proxy sampled 64, daemon/client 192 MiB = 2 GiB total.
          # CH retains its previously validated 768 MiB cap (512 MiB hit max).
          "m1b-ack-small": (2, 3),
+         # C1 uses the existing 768 MiB Kafka and ClickHouse caps, plus the
+         # 384 MiB processor, 128 MiB ingestor, 64 MiB sampler, and bounded
+         # observer/export/client allowance. 2.75 GiB is an incremental
+         # planning envelope, not a measured guarantee; each process and
+         # service retains its own cancellation/cgroup ceiling.
+         "m2a2-c1": (2.75, 5),
          "stack": (8, 15), "chaos": (10, 20), "benchmark": (12, 25)}
 GiB = 1024**3
 mem = {s.split(':')[0]: int(s.split()[1])*1024 for s in Path('/proc/meminfo').read_text().splitlines()}
@@ -61,7 +67,7 @@ for cg in cgroups:
 if mem['SwapTotal']-mem['SwapFree'] > GiB: reasons.append('more than 1 GiB swap already occupied')
 workloads = subprocess.run(['ps','-eo','pid,comm,rss,pcpu','--sort=-rss'], capture_output=True, text=True).stdout.splitlines()[:16]
 docker = None
-if a.profile in ('clickhouse-local','kafka-clickhouse-local','m1b-distributed-small','m1b-distributed-rebalance','m1b-crash-minimal','m1b-ack-small','stack','chaos','benchmark'):
+if a.profile in ('clickhouse-local','kafka-clickhouse-local','m1b-distributed-small','m1b-distributed-rebalance','m1b-crash-minimal','m1b-ack-small','m2a2-c1','stack','chaos','benchmark'):
     docker, docker_reason = probe_docker()
     if docker_reason: reasons.append(docker_reason)
 # Static checks are separately admitted: no compilation, services or load generation.

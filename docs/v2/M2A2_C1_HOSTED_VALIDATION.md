@@ -1,0 +1,138 @@
+# M2A-2 C1 hosted validation candidate
+
+Status: **prepared and locally reviewed; not published, dispatched, or run**.
+The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
+restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
+other ref is skipped by the job-level ref guard. It has no pull request, main,
+master, or development-branch trigger. The fixed concurrency group prevents
+overlapping runs, and cancellation does not replace a run already in progress.
+The candidate branch publication command is intentionally held for review.
+
+## Hosted execution order
+
+1. Checkout the exact candidate revision without persisted checkout credentials;
+   record the workflow, commit, toolchain versions, harness digests, manifest
+   configuration digest, and a static resource-admission receipt.
+2. Run all C1 host suites, relevant retained M1B/M1C tests, M2A-1 sampler tests,
+   S0/S1 smoke tests, Docker admission diagnostic tests, and Python/Bash syntax
+   gates. The hosted socket-dependent lifecycle cases run without the local
+   sandbox restriction.
+3. Under fresh `go` admission, run complete ingestor, Go SDK, and reducer unit
+   suites; build the reducer; and run its actual eight-case reducer integration
+   suite. Under fresh `rust-full` admission, run the complete locked processor
+   suite. Re-admit before the production Go and Rust builds. Retain SHA-256
+   digests of the reducer, processor, ingestor, topic identity, group offset,
+   and raw observer binaries. The fixture receives only these built binaries.
+4. Run the accepted C5 authenticated Kafka/ClickHouse broker, capture, snapshot,
+   reducer, reconciliation, and task-owned cleanup fixture in a separate
+   compatibility directory. Then run S0 and S1, sequentially, with their
+   established smoke oracle and evidence-cap checks and with the live M2
+   sampler. These fixtures are compatibility evidence, separate from C1.
+5. Generate one run suffix and event timestamp and run the C1 steady arm first.
+   The production adapter performs its own fresh `m2a2-c1` admission before
+   task creation. Run the independent C1 correctness oracle and arm measurement
+   evaluator on retained evidence. Verify cleanup receipts and absence of the
+   task directory, labeled containers, network, and volumes before attempting
+   the burst arm. Any unsafe or unverified cleanup stops the pair.
+6. Run burst with the same semantic event identities and timestamp, a distinct
+   task namespace, and its own fresh admission. Reconcile and measure it, then
+   run the actual matched-pair CLI. Only its independently computed `FEASIBLE`
+   result passes the calibration gate. Correctness completion alone is not a
+   calibration result, and calibration FEASIBLE leaves overall M2A-2
+   `NOT_ACCEPTED`.
+7. Verify all 25 historical benchmark files and hashes, run task-scoped
+   fallback cleanup even after failure, cancellation, or admission denial,
+   validate evidence-size budgets, apply the final mandatory-outcome gate, and
+   upload bounded evidence even when an earlier step fails.
+
+The production build commands are single-job and admission-gated:
+
+```sh
+(cd tools/m1c-reducer && go build -p 1 -o "$GITHUB_WORKSPACE/c1-build/reducer" .)
+(cd ingestor && go build -p 1 -o ../c1-build/ingestor ./cmd/server && \
+  go build -p 1 -o ../c1-build/topicid ./cmd/topicid && \
+  go build -p 1 -o ../c1-build/groupoffset ./cmd/groupoffset && \
+  go build -p 1 -o ../c1-build/rawobserver ./cmd/rawobserver)
+(cd processor && CARGO_BUILD_JOBS=1 cargo build --locked -j 1)
+```
+
+The full Go suites run as `(cd ingestor && go test -p 1 -count=1 ./...)`,
+`(cd sdk/go && go test -p 1 -count=1 ./...)`, and
+`(cd tools/m1c-reducer && go test -p 1 -count=1 ./...)`. The processor suite is
+`(cd processor && cargo test --locked -j 1 -- --test-threads=1)`.
+
+```sh
+M1C_REDUCER_BIN="$GITHUB_WORKSPACE/c1-build/reducer" \
+  python3 -m unittest -v scripts/test_m1c_reducer.py
+```
+
+## Admission, service bounds, and deadlines
+
+The registered C1 admission profile estimates a 2.75 GiB incremental peak and
+requires 4.75 GiB effective memory headroom including the unchanged 2 GiB
+reserve; its 5 GiB incremental disk estimate requires 7 GiB free including
+the disk reserve. The estimate counts the simultaneous 768 MiB Kafka and
+768 MiB ClickHouse service ceilings, 384 MiB processor, 128 MiB ingestor and
+64 MiB sampler process-group
+cancellation ceilings, and 0.6875 GiB for concurrent capture/export/reducer,
+client, and daemon overhead. This is a planning envelope, not a measured
+guarantee. The standard hosted runner is not presumed to meet it: each arm
+must pass the existing independent Docker-aware profile with its original
+occupied-swap and cgroup checks. Admission denial is retained and classified
+`BLOCKED`; it never starts that arm. No profile or service limit is relaxed.
+
+Kafka and ClickHouse retain the C1 hard memory, swap, CPU, PID and image
+contracts. Existing bounded-runner address-space and process-group RSS
+cancellation controls remain in force. The job timeout is 270 minutes, with
+separate 20-minute host, 55-minute Go/Rust/reducer, 35-minute production build,
+20-minute C5, 25-minute S0/S1, 65-minute C1-pair and 10-minute cleanup
+deadlines. Each C1 arm is separately bounded to 900 seconds; its registered
+sampler, readiness and drain deadlines remain controlled by the adapter,
+including the 180-second drain cap.
+
+## Registered workload and outcome gates
+
+Each arm remains exactly 1,600 identities, one authenticated tenant and one
+partition, with matched deterministic payloads. Steady is 20 offers/s across
+80 seconds. Burst is four 10-second windows at 40 offers/s beginning at
+seconds 0, 20, 40, and 60. Both use a common 80-second observation window, a
+250 ms sender-lateness threshold, and the unchanged 10-second native-statistics
+interval. The production adapter retains 8 MiB decoded source, 16 MiB raw
+broker, 32 MiB per-arm retained evidence, and 180-second drain caps. The
+independent oracle and measurement evaluator bind the fixture, manifest,
+source revision, binary/harness/configuration digests, lifecycle identities,
+observed broker frontiers, snapshots, reducer outputs, samples and cleanup.
+
+The aggregate retained artifact budget is 192 MiB: 32 MiB per C1 arm, 32 MiB
+for C5, 20 MiB for S0, 60 MiB for S1, and 16 MiB for metadata, test/build logs,
+and wrapper diagnostics. Every category and the combined tree is checked;
+required evidence is never silently truncated. The artifact excludes built
+binaries, credentials, private keys, and unrelated host data. Artifact upload
+uses `always()` and a 14-day retention period; the report retains failed,
+incomplete, and blocked evidence within the same caps.
+
+The pair evaluator owns `FEASIBLE`, `INCONCLUSIVE`, `BLOCKED`, and `FAIL` with
+its existing precedence: contradictory evidence, correctness/resource/cleanup
+failure or cap violation is `FAIL`; documented pre-execution admission denial
+is `BLOCKED`; otherwise valid missing stimulus or measurement coverage is
+`INCONCLUSIVE`; only two correctness-PASS, measurement-PASS, fully matched,
+cleaned arms with verified stimulus produce `FEASIBLE`. The workflow writes
+`metadata/hosted-candidate-outcome.json` with the pair result, prerequisite
+statuses and explicit workflow-level reason. The final gate succeeds only
+when every prerequisite and compatibility step passes, the actual pair report
+says `FEASIBLE`, and overall M2A-2 remains `NOT_ACCEPTED`. A required
+pre-calibration gate failure is reported as `BLOCKED`; a runtime failure or
+integrity violation retains `FAIL` precedence, and cleanup or benchmark
+integrity failures are `FAIL`.
+
+## Required review before publication
+
+Local checks may validate YAML structure, shell syntax, host regressions,
+documentation links, whitespace, and historical benchmark hashes, but do not
+prove runner admission or distributed compatibility. Review the complete
+artifact from the isolated hosted run before any feasibility claim. A real
+broker-backed execution, artifact review, prebuilt-binary provenance, actual
+runner admission, and verified cleanup remain outstanding until that run.
+This workflow is not the final measurement/repetition workflow and cannot
+establish baseline acceptance, capacity, production budgets, adaptive
+thresholds, V2 activation, or overall M2A-2 acceptance.

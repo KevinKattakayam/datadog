@@ -23,8 +23,10 @@ METRICS = (
     'processor_clickhouse_peak_inflight_requests',
     'processor_clickhouse_requests_started_total',
     'processor_clickhouse_request_failures_total',
+    'processor_clickhouse_write_duration_seconds_sum',
+    'processor_clickhouse_write_duration_seconds_count',
 )
-TASK_ID = re.compile(r'(?:m1c-c5|m2a2-(?:s0|s1))-ci\.[A-Za-z0-9]{6}\Z')
+TASK_ID = re.compile(r'(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst))-ci\.[A-Za-z0-9]{6}\Z')
 
 
 def zero_resident_exit(entry, start_time):
@@ -121,6 +123,35 @@ def cgroup(pid):
         return None
 
 
+def host_resources():
+    """Capture the host-wide swap and PSI sample used by the bounded runner."""
+    values = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        key, _, rest = line.partition(':')
+        if key in ('MemAvailable', 'SwapTotal', 'SwapFree'):
+            fields = rest.split()
+            if len(fields) < 2 or fields[1] != 'kB':
+                raise ValueError('malformed host memory observation')
+            values[key] = int(fields[0]) * 1024
+    if set(values) != {'MemAvailable', 'SwapTotal', 'SwapFree'} or values['SwapFree'] > values['SwapTotal']:
+        raise ValueError('incomplete host memory observation')
+    pressure = {}
+    for line in Path('/proc/pressure/memory').read_text().splitlines():
+        fields = line.split()
+        if not fields or fields[0] not in ('some', 'full'):
+            continue
+        row = dict(field.split('=', 1) for field in fields[1:] if '=' in field)
+        if not {'avg10', 'total'} <= row.keys():
+            raise ValueError('malformed host memory pressure observation')
+        pressure[fields[0]] = {'avg10': float(row['avg10']), 'total_us': int(row['total'])}
+    if set(pressure) != {'some', 'full'}:
+        raise ValueError('incomplete host memory pressure observation')
+    return {'mem_available_bytes': values['MemAvailable'],
+            'swap_total_bytes': values['SwapTotal'], 'swap_free_bytes': values['SwapFree'],
+            'swap_used_bytes': values['SwapTotal'] - values['SwapFree'],
+            'memory_pressure': pressure}
+
+
 def metrics(url):
     parsed = urlsplit(url)
     if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost') or parsed.path != '/metrics':
@@ -203,7 +234,8 @@ def main(argv=None):
                     reason = 'stop_file'
                     break
                 observation = sample(args.task_id_file, args.metrics_url)
-                row = {'observed_unix_ns': time.time_ns(), **observation}
+                row = {'observed_unix_ns': time.time_ns(),
+                       'host_resources': host_resources(), **observation}
                 out.write(json.dumps(row, sort_keys=True) + '\n')
                 out.flush()
                 count += 1

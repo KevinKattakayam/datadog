@@ -1,0 +1,21 @@
+{
+  "admitted": true,
+  "affinity_cpus": 8,
+  "command": "python3 scripts/resource_preflight.py static",
+  "disk_available_bytes": {
+    "temporary": 26863419392,
+    "workspace": 52699332608
+  },
+  "effective_headroom_bytes": 4393238528,
+  "exit_code": 0,
+  "incremental_peak_estimate_gib": 0.25,
+  "load_averages": [
+    1.71435546875,
+    1.380859375,
+    1.05224609375
+  ],
+  "occupied_swap_bytes": 3670016,
+  "profile": "static",
+  "reasons": [],
+  "reserve_gib": 2
+}

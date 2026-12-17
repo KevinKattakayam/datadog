@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from m1c_broker_capture import parse_log_end, parse_offset, stopped_status
+from m1c_broker_capture import TASK, parse_log_end, parse_offset, stopped_status
 from m1c_snapshot_export import CaptureError, capture, verify
 from test_m1c_snapshot_export import Scanner
 from test_m1c_reference import attempt
@@ -42,6 +42,14 @@ def frontier(generation='g1', commit=0, end=2):
 
 
 class BrokerCaptureTests(unittest.TestCase):
+    def test_task_namespace_adds_only_registered_c1_modes(self):
+        for task in ("m1c-c5-ci.Abc123", "m2a2-s0-ci.Abc123", "m2a2-s1-ci.Abc123",
+                     "m2a2-c1-steady-ci.Abc123", "m2a2-c1-burst-ci.XyZ789"):
+            self.assertIsNotNone(TASK.fullmatch(task), task)
+        for task in ("m2a2-c1-other-ci.Abc123", "m2a2-c1-steady-ci.Abc12/",
+                     "m2a2-c1-steady-ci.Abc123-extra"):
+            self.assertIsNone(TASK.fullmatch(task), task)
+
     def test_authenticated_offset_and_log_end_require_exact_evidence(self):
         row={'group':'g','topic':'raw','partition':0,'status':'absent','offset':-1}
         self.assertEqual(parse_offset(json.dumps(row).encode(),'g','raw',0),-1)

@@ -1,0 +1,490 @@
+name: M2A-2 C1 isolated feasibility calibration
+
+on:
+  push:
+    branches: [validation/m2a2-c1-calibration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2a2-c1-calibration
+  cancel-in-progress: false
+
+jobs:
+  calibration:
+    if: ${{ github.ref == 'refs/heads/validation/m2a2-c1-calibration' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install locked native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          pkg-config --exists openssl libcurl libsasl2
+      - name: Record source and workflow provenance; static admission
+        id: metadata
+        continue-on-error: true
+        run: |
+          mkdir -p c1-artifacts/{metadata,build,tests,compatibility,c1}
+          git rev-parse HEAD > c1-artifacts/metadata/source-revision.txt
+          git status --porcelain=v1 > c1-artifacts/metadata/source-status.txt
+          python3 --version > c1-artifacts/metadata/python-version.txt 2>&1
+          go version > c1-artifacts/metadata/go-version.txt 2>&1
+          rustc --version > c1-artifacts/metadata/rust-version.txt 2>&1
+          cp .github/workflows/m2a2-c1-calibration.yml c1-artifacts/metadata/workflow.yml
+          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
+          python3 scripts/resource_preflight.py static > c1-artifacts/metadata/static-preflight.json 2>&1
+          cat c1-artifacts/metadata/static-preflight.json
+          set +e
+          docker version > c1-artifacts/metadata/docker-version.txt 2>&1
+          docker_rc=$?
+          set -e
+          printf '%s\n' "$docker_rc" > c1-artifacts/metadata/docker-version.exit
+      - name: C1 and retained host regressions
+        id: host
+        if: ${{ steps.metadata.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          set +e
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/c1-pycache"
+          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
+          compile_rc=$?
+          python3 -m unittest -v \
+            scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py \
+            scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py \
+            scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py \
+            scripts/test_m2a2_c1_measure.py scripts/test_m2_resource_sample.py \
+            scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py \
+            scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py \
+            scripts/test_m1c_read_service.py scripts/test_m1b_ci_lifecycle.py \
+            scripts/test_m1b_ci_oracles.py scripts/test_m1b_kafka_protocol.py \
+            scripts/test_m1b_process_lifecycle.py scripts/test_m1b_security.py \
+            scripts/test_m1b_security_reliability.py scripts/test_m2a2_smoke.py \
+            scripts/test_docker_admission_probe.py > c1-artifacts/tests/host-tests.txt 2>&1
+          tests_rc=$?
+          bash -n scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh scripts/m1c_ci_broker_rollup.sh scripts/m2a2_ci_smoke.sh scripts/m2a2_c1_infra.sh > c1-artifacts/tests/shell-syntax.txt 2>&1
+          shell_rc=$?
+          set -e
+          cat c1-artifacts/tests/python-compile.txt c1-artifacts/tests/host-tests.txt c1-artifacts/tests/shell-syntax.txt
+          printf 'compile=%s host_tests=%s shell=%s\n' "$compile_rc" "$tests_rc" "$shell_rc" > c1-artifacts/tests/host-exits.txt
+          test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0 && test "$shell_rc" -eq 0
+          grep -Eq '^Ran 215 tests in ' c1-artifacts/tests/host-tests.txt
+          grep -Fxq OK c1-artifacts/tests/host-tests.txt
+      - name: Full reducer, Go and Rust unit suites
+        id: units
+        if: ${{ steps.host.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 55
+        env:
+          M1C_REDUCER_BIN: ${{ runner.temp }}/c1-build/reducer
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/c1-build"
+          python3 scripts/resource_preflight.py go > c1-artifacts/tests/go-admission.json 2>&1
+          go_admission=$?
+          go_rc=2 reducer_diff_rc=2 go_build_rc=2
+          if [ "$go_admission" -eq 0 ]; then
+            (cd ingestor && go test -p 1 -count=1 ./...) > c1-artifacts/tests/ingestor-go-tests.txt 2>&1
+            ingestor_rc=$?
+            (cd sdk && go test -p 1 -count=1 ./...) > c1-artifacts/tests/sdk-go-tests.txt 2>&1
+            sdk_rc=$?
+            (cd tools/m1c-reducer && go test -p 1 -count=1 ./...) > c1-artifacts/tests/reducer-go-tests.txt 2>&1
+            reducer_rc=$?
+            go_rc=$((ingestor_rc || sdk_rc || reducer_rc))
+            if [ "$go_rc" -eq 0 ]; then
+              python3 scripts/resource_preflight.py go > c1-artifacts/tests/reducer-build-admission.json 2>&1
+              reducer_build_admission=$?
+              if [ "$reducer_build_admission" -eq 0 ]; then
+                (cd tools/m1c-reducer && go build -p 1 -o "$GITHUB_WORKSPACE/c1-build/reducer" .) > c1-artifacts/tests/reducer-go-build.txt 2>&1
+                go_build_rc=$?
+              else go_build_rc=2; fi
+              if [ "$go_build_rc" -eq 0 ]; then
+                M1C_REDUCER_BIN="$GITHUB_WORKSPACE/c1-build/reducer" python3 -m unittest -v scripts/test_m1c_reducer.py > c1-artifacts/tests/reducer-integration.txt 2>&1
+                reducer_diff_rc=$?
+                if [ "$reducer_diff_rc" -eq 0 ]; then
+                  grep -Eq '^Ran 8 tests in ' c1-artifacts/tests/reducer-integration.txt || reducer_diff_rc=1
+                  grep -Fxq OK c1-artifacts/tests/reducer-integration.txt || reducer_diff_rc=1
+                fi
+              fi
+            fi
+          else
+            cp c1-artifacts/tests/go-admission.json c1-artifacts/tests/go-admission-denial.json
+          fi
+          printf 'go_admission=%s go_units=%s reducer_build=%s reducer_integration=%s\n' "$go_admission" "$go_rc" "$go_build_rc" "$reducer_diff_rc" > c1-artifacts/tests/go-exits.txt
+          python3 scripts/resource_preflight.py rust-full > c1-artifacts/tests/rust-admission.json 2>&1
+          rust_admission=$?
+          rust_rc=2
+          if [ "$rust_admission" -eq 0 ]; then
+            (cd processor && cargo test --locked -j 1 -- --test-threads=1) > c1-artifacts/tests/rust-tests.txt 2>&1
+            rust_rc=$?
+          fi
+          set -e
+          for f in ingestor-go-tests.txt sdk-go-tests.txt reducer-go-tests.txt reducer-go-build.txt reducer-integration.txt rust-tests.txt; do test ! -f "c1-artifacts/tests/$f" || cat "c1-artifacts/tests/$f"; done
+          cat c1-artifacts/tests/go-admission.json c1-artifacts/tests/rust-admission.json
+          printf 'rust_admission=%s rust_units=%s\n' "$rust_admission" "$rust_rc" > c1-artifacts/tests/rust-exits.txt
+          test "$go_admission" -eq 0 && test "$go_rc" -eq 0 && test "$go_build_rc" -eq 0 && test "$reducer_diff_rc" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_rc" -eq 0
+      - name: Build production and broker observation binaries
+        id: build
+        if: ${{ steps.units.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          mkdir -p c1-build
+          python3 scripts/resource_preflight.py go > c1-artifacts/build/go-admission.json 2>&1
+          (cd ingestor && go build -p 1 -o ../c1-build/ingestor ./cmd/server && go build -p 1 -o ../c1-build/topicid ./cmd/topicid && go build -p 1 -o ../c1-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../c1-build/rawobserver ./cmd/rawobserver) > c1-artifacts/build/go-build.txt 2>&1
+          cp "$GITHUB_WORKSPACE/c1-build/reducer" c1-build/reducer
+          python3 scripts/resource_preflight.py rust-full > c1-artifacts/build/rust-admission.json 2>&1
+          (cd processor && cargo build --locked -j 1) > c1-artifacts/build/rust-build.txt 2>&1
+          cp processor/target/debug/processor c1-build/processor
+          sha256sum c1-build/* > c1-artifacts/build/binary-sha256.txt
+          sha256sum scripts/m2a2_c1_manifest_config.json > c1-artifacts/build/manifest-config-sha256.txt
+          cat c1-artifacts/build/binary-sha256.txt c1-artifacts/build/manifest-config-sha256.txt
+      - name: C5 authenticated broker and snapshot compatibility fixture
+        id: c5
+        if: ${{ steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          set +e
+          mkdir -p c1-artifacts/compatibility/c5
+          bash scripts/m1c_ci_broker_rollup.sh "$GITHUB_WORKSPACE/c1-build/processor" "$GITHUB_WORKSPACE/c1-build/ingestor" "$GITHUB_WORKSPACE/c1-build/topicid" "$GITHUB_WORKSPACE/c1-build/groupoffset" "$GITHUB_WORKSPACE/c1-build/rawobserver" "$GITHUB_WORKSPACE/c1-build/reducer" c1-artifacts/compatibility/c5 > c1-artifacts/compatibility/c5-output.txt 2>&1
+          rc=$?
+          set -e
+          cat c1-artifacts/compatibility/c5-output.txt
+          test "$rc" -eq 0
+          grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' c1-artifacts/compatibility/c5/exits.txt
+      - name: S0 and S1 sampler and smoke compatibility fixtures
+        id: smoke
+        if: ${{ steps.c5.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          set +e
+          result=0
+          for mode in s0 s1; do
+            mkdir -p "c1-artifacts/compatibility/$mode/fixture"
+            python3 scripts/m2_resource_sample.py \
+              --task-id-file "c1-artifacts/compatibility/$mode/fixture/task-id.txt" \
+              --output "c1-artifacts/compatibility/$mode/samples.jsonl" \
+              --stop-file "c1-artifacts/compatibility/$mode/stop-sampler" \
+              --status-file "c1-artifacts/compatibility/$mode/sampler-status.json" \
+              --max-seconds 360 > "c1-artifacts/compatibility/$mode/sampler.log" 2>&1 &
+            sampler=$!
+            printf '%s\n' "$sampler" > "c1-artifacts/compatibility/$mode/sampler.pid"
+            limit=300; [ "$mode" != s0 ] || limit=180
+            M2A2_SMOKE_MODE="$mode" timeout --signal=TERM --kill-after=10 "${limit}s" bash scripts/m1c_ci_broker_rollup.sh "$GITHUB_WORKSPACE/c1-build/processor" "$GITHUB_WORKSPACE/c1-build/ingestor" "$GITHUB_WORKSPACE/c1-build/topicid" "$GITHUB_WORKSPACE/c1-build/groupoffset" "$GITHUB_WORKSPACE/c1-build/rawobserver" "$GITHUB_WORKSPACE/c1-build/reducer" "c1-artifacts/compatibility/$mode/fixture" > "c1-artifacts/compatibility/$mode/fixture-output.txt" 2>&1
+            fixture_rc=$?
+            date +%s%N > "c1-artifacts/compatibility/$mode/fixture-finished-unix-ns.txt"
+            touch "c1-artifacts/compatibility/$mode/stop-sampler"
+            wait "$sampler"
+            sampler_rc=$?
+            rm -f -- "c1-artifacts/compatibility/$mode/sampler.pid"
+            cat "c1-artifacts/compatibility/$mode/fixture-output.txt"
+            cat "c1-artifacts/compatibility/$mode/sampler.log"
+            measurement_rc=2 cap_rc=2
+            if [ "$fixture_rc" -eq 0 ] && [ "$sampler_rc" -eq 0 ]; then
+              python3 scripts/m2a2_smoke_measure.py "c1-artifacts/compatibility/$mode" "$mode" > "c1-artifacts/compatibility/$mode/measurement.json" 2> "c1-artifacts/compatibility/$mode/measurement-error.txt"
+              measurement_rc=$?
+            fi
+            python3 scripts/m2a2_evidence_cap.py "c1-artifacts/compatibility/$mode" "$mode" > "c1-artifacts/compatibility/$mode/evidence-size.txt" 2> "c1-artifacts/compatibility/$mode/evidence-error.txt"
+            cap_rc=$?
+            printf 'fixture=%s sampler=%s measurement=%s evidence_cap=%s\n' "$fixture_rc" "$sampler_rc" "$measurement_rc" "$cap_rc" > "c1-artifacts/compatibility/$mode/outcomes.txt"
+            if [ "$fixture_rc" -ne 0 ] || [ "$sampler_rc" -ne 0 ] || [ "$measurement_rc" -ne 0 ] || [ "$cap_rc" -ne 0 ] || ! grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "c1-artifacts/compatibility/$mode/fixture/exits.txt"; then result=1; break; fi
+          done
+          set -e
+          exit "$result"
+      - name: Fresh per-arm admission and sequential C1 calibration
+        id: calibration
+        if: ${{ steps.smoke.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 65
+        run: |
+          set +e
+          mkdir -p c1-artifacts/c1/steady c1-artifacts/c1/burst
+          result=0
+          suffix=$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(6)))')
+          timestamp=$(date -u +%s)
+          printf '%s\n' "$suffix" > c1-artifacts/c1/matched-run-id.txt
+          printf '%s\n' "$timestamp" > c1-artifacts/c1/common-timestamp.txt
+          for arm in steady burst; do
+            evidence="c1-artifacts/c1/$arm"
+            ns="m2a2-c1-$arm-ci.$suffix"
+            set +e
+            timeout --signal=TERM --kill-after=15 900s python3 scripts/m2a2_c1_fixture.py "$arm" \
+              --task-namespace "$ns" --timestamp "$timestamp" --evidence-dir "$evidence" \
+              --ingestor "$GITHUB_WORKSPACE/c1-build/ingestor" --processor "$GITHUB_WORKSPACE/c1-build/processor" \
+              --topicid "$GITHUB_WORKSPACE/c1-build/topicid" --groupoffset "$GITHUB_WORKSPACE/c1-build/groupoffset" \
+              --rawobserver "$GITHUB_WORKSPACE/c1-build/rawobserver" --reducer "$GITHUB_WORKSPACE/c1-build/reducer" \
+              --manifest-config scripts/m2a2_c1_manifest_config.json --source-revision "$(git rev-parse HEAD)" \
+              > "$evidence/fixture-output.txt" 2>&1
+            fixture_rc=$?
+            cat "$evidence/fixture-output.txt"
+            if [ -f "$evidence/manifest.json" ]; then
+              python3 scripts/m2a2_c1_oracle.py "$evidence" --output "$evidence/reconciliation.json" > "$evidence/oracle-output.txt" 2>&1
+              oracle_rc=$?
+            else oracle_rc=2; fi
+            if [ -f "$evidence/reconciliation.json" ]; then
+              python3 scripts/m2a2_c1_measure.py arm "$evidence" --correctness-report "$evidence/reconciliation.json" --output "$evidence/measurement-report.json" > "$evidence/measurement-output.txt" 2>&1
+              measure_rc=$?
+            else
+              python3 scripts/m2a2_c1_measure.py arm "$evidence" --output "$evidence/measurement-report.json" > "$evidence/measurement-output.txt" 2>&1
+              measure_rc=$?
+            fi
+            printf 'fixture=%s oracle=%s measurement=%s\n' "$fixture_rc" "$oracle_rc" "$measure_rc" > "$evidence/exits.txt"
+            fixture_status=$(python3 - "$evidence/outcome.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          d=json.loads(p.read_text())
+          print(d.get('status','MISSING'))
+          PY
+            )
+            if [ "$fixture_status" = BLOCKED ]; then
+              result=1
+              break
+            fi
+            bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$ns" "$evidence/fallback-cleanup" > "$evidence/fallback-cleanup-output.txt" 2>&1
+            cleanup_rc=$?
+            if [ "$cleanup_rc" -ne 0 ] || [ -e "/tmp/$ns" ] || [ -L "/tmp/$ns" ] || \
+               [ -n "$(docker ps -aq --filter "label=m1c.task=$ns")" ] || \
+               docker network inspect "$ns-net" >/dev/null 2>&1 || \
+               docker volume inspect "$ns-ch-data" >/dev/null 2>&1 || docker volume inspect "$ns-kafka-data" >/dev/null 2>&1; then
+              result=1; break
+            fi
+            if [ "$fixture_status" != FIXTURE_COMPLETE_UNRECONCILED ] || \
+               ! python3 - "$evidence/outcome.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          d=json.loads(Path(sys.argv[1]).read_text())
+          raise SystemExit(0 if d.get('cleanup')=='PASS' else 1)
+          PY
+            then result=1; break; fi
+            if [ "$fixture_rc" -ne 0 ] || [ "$oracle_rc" -ne 0 ] || [ "$measure_rc" -ne 0 ]; then result=1; break; fi
+          done
+          if [ -d c1-artifacts/c1/steady ] && [ -d c1-artifacts/c1/burst ]; then
+            python3 scripts/m2a2_c1_measure.py pair c1-artifacts/c1/steady c1-artifacts/c1/burst --output c1-artifacts/c1/calibration-report.json > c1-artifacts/c1/pair-output.txt 2>&1
+            pair_rc=$?
+            cat c1-artifacts/c1/pair-output.txt
+            test "$pair_rc" -eq 0 || result=1
+          fi
+          exit "$result"
+      - name: Verify historical benchmark integrity
+        id: benchmarks
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p c1-artifacts/metadata
+          python3 scripts/m1c_benchmark_integrity.py c1-artifacts/metadata/benchmark-integrity.json > c1-artifacts/metadata/benchmark-output.txt 2>&1
+          rc=$?
+          cat c1-artifacts/metadata/benchmark-output.txt
+          test "$rc" -eq 0
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          d=json.loads(Path('c1-artifacts/metadata/benchmark-integrity.json').read_text())
+          if d.get('expected_count')!=25 or d.get('actual_count')!=25 or len(d.get('files',[]))!=25 or not all(row.get('matched') is True for row in d['files']):
+              raise SystemExit('historical benchmark inventory did not verify 25/25')
+          PY
+      - name: Task-scoped fallback cleanup and evidence-size gate
+        id: cleanup
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set +e
+          cleanup_rc=0
+          for arm in steady burst; do
+            ns="m2a2-c1-$arm-ci.$(cat c1-artifacts/c1/matched-run-id.txt 2>/dev/null)"
+            if [[ "$ns" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ ]]; then
+              if python3 - "c1-artifacts/c1/$arm/outcome.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          if not p.is_file(): raise SystemExit(1)
+          d=json.loads(p.read_text())
+          started=any(isinstance(s,dict) and s.get('name')=='task' and s.get('status')=='PASS' for s in d.get('stages',[]))
+          raise SystemExit(0 if d.get('status')=='BLOCKED' and not started else 1)
+          PY
+              then
+                printf 'fallback_cleanup=not_required_pre_execution_block\n' > "c1-artifacts/c1/$arm/fallback-cleanup-output.txt"
+                continue
+              fi
+              bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$ns" "c1-artifacts/c1/$arm/fallback-cleanup" > "c1-artifacts/c1/$arm/fallback-cleanup-output.txt" 2>&1 || cleanup_rc=1
+            fi
+          done
+          for mode in s0 s1; do
+            id_file="c1-artifacts/compatibility/$mode/fixture/task-id.txt"
+            if [ -f "$id_file" ]; then
+              id=$(cat "$id_file")
+              if [[ "$id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ ]]; then
+                python3 scripts/m2a2_fallback_cleanup.py "$id" "c1-artifacts/compatibility/$mode/fixture" || cleanup_rc=1
+                if [ -n "$(docker ps -aq --filter "label=m1c.task=$id")" ] || \
+                   docker network inspect "$id-net" >/dev/null 2>&1 || \
+                   docker volume inspect "$id-kafka-data" >/dev/null 2>&1 || docker volume inspect "$id-ch-data" >/dev/null 2>&1; then cleanup_rc=1; fi
+              else cleanup_rc=1; fi
+            fi
+            pid_file="c1-artifacts/compatibility/$mode/sampler.pid"
+            if [ -f "$pid_file" ]; then
+              pid=$(cat "$pid_file")
+              stop_file="c1-artifacts/compatibility/$mode/stop-sampler"
+              task_file="c1-artifacts/compatibility/$mode/fixture/task-id.txt"
+              python3 - "$pid" "$task_file" <<'PY'
+          from pathlib import Path
+          import sys
+          pid,task_file=sys.argv[1:]
+          cmd=Path('/proc',pid,'cmdline')
+          if cmd.exists():
+              state=Path('/proc',pid,'stat').read_text().split(') ',1)[1].split()[0]
+              if state=='Z': raise SystemExit(0)
+              args=cmd.read_bytes().decode(errors='replace').split('\0')
+              if 'scripts/m2_resource_sample.py' not in args or task_file not in args:
+                  raise SystemExit('sampler PID is not bound to the registered task file')
+          PY
+              verify_rc=$?
+              if [ "$verify_rc" -eq 0 ] && [ -d "/proc/$pid" ] && [ -n "$(tr -d '\0' < "/proc/$pid/cmdline")" ]; then
+                touch "$stop_file"
+                for _ in $(seq 1 150); do [ ! -d "/proc/$pid" ] && break; sleep .1; done
+                if [ -d "/proc/$pid" ]; then
+                  python3 - "$pid" "$task_file" <<'PY'
+          from pathlib import Path
+          import sys
+          pid,task_file=sys.argv[1:]
+          args=Path('/proc',pid,'cmdline').read_bytes().decode(errors='replace').split('\0')
+          if 'scripts/m2_resource_sample.py' not in args or task_file not in args:
+              raise SystemExit('refusing to signal an unverified sampler process')
+          PY
+                  if [ "$?" -eq 0 ]; then
+                    kill -TERM "$pid" || cleanup_rc=1
+                    for _ in $(seq 1 100); do [ ! -d "/proc/$pid" ] && break; sleep .1; done
+                    if [ -d "/proc/$pid" ] && [ -n "$(tr -d '\0' < "/proc/$pid/cmdline")" ]; then cleanup_rc=1; fi
+                  else cleanup_rc=1; fi
+                fi
+              else cleanup_rc=1; fi
+            fi
+          done
+          c5_id_file=c1-artifacts/compatibility/c5/task-id.txt
+          if [ -f "$c5_id_file" ]; then
+            c5_id=$(cat "$c5_id_file")
+            if [[ "$c5_id" =~ ^m1c-c5-ci\.[A-Za-z0-9]{6}$ ]]; then
+              bash scripts/m1b_ci_cleanup.sh "$c5_id" c1-artifacts/compatibility/c5/fallback-cleanup || cleanup_rc=1
+              if [ -n "$(docker ps -aq --filter "label=m1c.task=$c5_id")" ] || \
+                 docker network inspect "$c5_id-net" >/dev/null 2>&1 || \
+                 docker volume inspect "$c5_id-kafka-data" >/dev/null 2>&1 || docker volume inspect "$c5_id-ch-data" >/dev/null 2>&1; then cleanup_rc=1; fi
+            else cleanup_rc=1; fi
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          root=Path('c1-artifacts'); total=0
+          for item in root.rglob('*'):
+              if item.is_symlink(): raise SystemExit('artifact tree contains a symlink')
+              if item.is_file(): total+=item.stat().st_size
+          caps={'c1/steady':32,'c1/burst':32,'compatibility/c5':32,
+                'compatibility/s0':20,'compatibility/s1':60}
+          for name,limit_mib in caps.items():
+              base=root/name
+              size=sum(p.stat().st_size for p in base.rglob('*') if p.is_file()) if base.exists() else 0
+              if size>limit_mib*1024*1024: raise SystemExit(f'{name} exceeds its {limit_mib} MiB evidence cap')
+          bounded={'c1/steady','c1/burst','compatibility/c5','compatibility/s0','compatibility/s1'}
+          diagnostics=0
+          for item in root.rglob('*'):
+              if item.is_file() and not any(str(item.relative_to(root)).startswith(prefix+'/') for prefix in bounded):
+                  diagnostics+=item.stat().st_size
+          if diagnostics>16*1024*1024: raise SystemExit('diagnostics exceed the 16 MiB retention budget')
+          # 64 MiB C1 + 32 MiB C5 + 20 MiB S0 + 60 MiB S1 + 16 MiB diagnostics.
+          cap=192*1024*1024
+          accounted=total+4096
+          (root/'metadata'/'total-evidence-size.json').write_text(json.dumps({'observed_bytes':total,'final_receipt_reserve_bytes':4096,'accounted_bytes':accounted,'cap_bytes':cap,'within_cap':accounted<=cap},sort_keys=True)+'\n')
+          if total+4096>cap: raise SystemExit(f'evidence tree plus final receipts exceeds {cap} byte total cap')
+          PY
+          size_rc=$?
+          printf 'cleanup=%s total_cap=%s\n' "$cleanup_rc" "$size_rc" > c1-artifacts/metadata/cleanup-exits.txt
+          test "$cleanup_rc" -eq 0 && test "$size_rc" -eq 0
+      - name: Require all prerequisites, compatibility gates and C1 outcome
+        if: always()
+        env:
+          METADATA: ${{ steps.metadata.outcome }}
+          HOST: ${{ steps.host.outcome }}
+          UNITS: ${{ steps.units.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          C5: ${{ steps.c5.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          CALIBRATION: ${{ steps.calibration.outcome }}
+          BENCHMARKS: ${{ steps.benchmarks.outcome }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          keys=('METADATA','HOST','UNITS','BUILD','C5','SMOKE','CALIBRATION','BENCHMARKS','CLEANUP')
+          statuses={key:os.environ.get(key,'missing') for key in keys}
+          required=keys
+          pair_path=Path('c1-artifacts/c1/calibration-report.json')
+          pair=json.loads(pair_path.read_text()) if pair_path.is_file() else None
+          pair_outcome=pair.get('calibration_outcome') if pair else None
+          started=False; arm_fail=False; blocked=False
+          for arm in ('steady','burst'):
+              path=Path('c1-artifacts/c1',arm,'outcome.json')
+              if not path.is_file(): continue
+              row=json.loads(path.read_text())
+              started |= any(isinstance(s,dict) and s.get('name')=='task' and s.get('status')=='PASS' for s in row.get('stages',[]))
+              arm_fail |= row.get('status')=='FAIL' or row.get('cleanup')=='FAIL'
+              blocked |= row.get('status')=='BLOCKED'
+          reasons=[]
+          if statuses['CLEANUP']!='success' or statuses['BENCHMARKS']!='success':
+              outcome='FAIL'; reasons.append('cleanup or retained-integrity gate failed')
+          elif arm_fail:
+              outcome='FAIL'; reasons.append('a C1 fixture or cleanup failed after execution began')
+          elif pair_outcome in ('FAIL','INCONCLUSIVE','BLOCKED'):
+              outcome=pair_outcome; reasons.extend(pair.get('reasons',[]))
+          elif pair_outcome=='FEASIBLE':
+              failed=[key for key in required if statuses[key]!='success']
+              if failed:
+                  outcome='FAIL'; reasons.append('matched pair is FEASIBLE but required workflow gates failed: '+','.join(failed))
+              else: outcome='FEASIBLE'
+          elif blocked or any(statuses[key]!='success' for key in ('METADATA','HOST','UNITS','BUILD','C5','SMOKE')):
+              outcome='BLOCKED'; reasons.append('a required pre-calibration admission, test, build, or compatibility prerequisite prevented execution')
+          elif started or statuses['CALIBRATION']!='success':
+              outcome='INCONCLUSIVE'; reasons.append('runtime execution did not produce a complete matched-pair report')
+          else:
+              outcome='FAIL'; reasons.append('matched-pair report is missing despite successful fixture gates')
+          summary={'version':1,'evaluator':'m2a2-c1-hosted-workflow-gate-v1',
+                   'calibration_outcome':outcome,'pair_evaluator_outcome':pair_outcome,
+                   'overall_m2a2_acceptance':'NOT_ACCEPTED','step_outcomes':statuses,
+                   'reasons':reasons or (pair.get('reasons',[]) if pair else [])}
+          target=Path('c1-artifacts/metadata/hosted-candidate-outcome.json')
+          target.parent.mkdir(parents=True,exist_ok=True)
+          target.write_text(json.dumps(summary,sort_keys=True,separators=(',',':'))+'\n')
+          print(json.dumps(summary,sort_keys=True))
+          bad=[key for key in required if statuses[key]!='success']
+          if outcome!='FEASIBLE' or bad or not pair or pair.get('overall_m2a2_acceptance')!='NOT_ACCEPTED':
+              raise SystemExit(1)
+          PY
+      - name: Retain bounded evidence on success, failure or cancellation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-c1-calibration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: c1-artifacts/
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 14

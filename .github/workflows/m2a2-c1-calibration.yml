@@ -61,6 +61,8 @@ jobs:
         if: ${{ steps.metadata.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 20
+        env:
+          C1_TEST_DIAGNOSTIC_DIR: c1-artifacts/tests/c1-cleanup-failures
         run: |
           set +e
           export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/c1-pycache"

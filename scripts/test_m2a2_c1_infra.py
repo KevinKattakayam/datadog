@@ -1,39 +1,238 @@
 import os
+import json
+import hashlib
+import re
 import secrets
+import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 HELPER=ROOT/'scripts/m2a2_c1_infra.sh'
+TASK_IDS=re.compile(r'm2a2-c1-(?:steady|burst)-ci\.[A-Za-z0-9]{6}')
+CLEANUP_DIAGNOSTIC_FILES={
+    'process-cleanup-verification-output.txt','host-process-cleanup.json',
+    'host-process-registered.tsv',
+    *(f'{role}-{suffix}.json' for role in ('ingestor','processor','sampler')
+      for suffix in ('launch','identity','runner-status')),
+}
+
+
+def _retain_cleanup_failure_diagnostics(test_root, body, test_name, harness_index):
+    """Keep only bounded, credential-free cleanup evidence when a harness fails."""
+    configured=os.environ.get('C1_TEST_DIAGNOSTIC_DIR')
+    if configured:
+        if configured!='c1-artifacts/tests/c1-cleanup-failures':
+            raise ValueError('C1 test diagnostics destination is outside the registered artifact path')
+        diagnostic_root=Path(configured)
+        diagnostic_root.mkdir(parents=True,exist_ok=True)
+        if diagnostic_root.is_symlink() or not diagnostic_root.is_dir():
+            raise ValueError('C1 test diagnostics destination is unsafe')
+        safe_name=re.sub(r'[^A-Za-z0-9_.-]+','_',test_name).strip('._-')
+        test_dir=diagnostic_root/f'{safe_name}-{hashlib.sha256(test_name.encode()).hexdigest()[:10]}'
+        test_dir.mkdir(mode=0o700,exist_ok=True)
+        if test_dir.is_symlink() or not test_dir.is_dir():
+            raise ValueError('C1 test diagnostics test directory is unsafe')
+        retained=test_dir/f'harness-{harness_index:03d}'
+        retained.mkdir(mode=0o700)  # Existing evidence is never overwritten.
+    else:
+        retained=Path(tempfile.mkdtemp(prefix='m2a2-c1-cleanup-failure-'))
+    entries=[]
+    sources=[]
+    test_root=Path(test_root)
+    evidence=test_root/'evidence'
+    if not test_root.is_symlink() and test_root.is_dir() and not evidence.is_symlink() and evidence.is_dir():
+        for name in sorted(CLEANUP_DIAGNOSTIC_FILES):
+            sources.append((evidence/name,Path('evidence')/name))
+    for task_id in sorted(set(TASK_IDS.findall(body))):
+        task_root=Path('/tmp')/task_id
+        if (task_root.is_symlink() or not task_root.is_dir() or
+                task_root.stat().st_uid!=os.getuid()):
+            continue
+        for name in sorted(CLEANUP_DIAGNOSTIC_FILES):
+            sources.append((task_root/name,Path('tasks')/task_id/name))
+    total=0
+    for source,relative in sources:
+        try:
+            if source.is_symlink() or not source.is_file():
+                continue
+            fd=os.open(source,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
+            with os.fdopen(fd,'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError('diagnostic source is not a regular file')
+                data=stream.read(100_001)
+            size=len(data)
+            if size>100_000 or total+size>500_000:
+                entries.append({'path':str(relative),'retained':False,'reason':'size_cap'})
+                continue
+        except (OSError,ValueError):
+            entries.append({'path':str(relative),'retained':False,'reason':'unavailable'})
+            continue
+        data=re.sub(rb'(?i)(["\']?(?:password|secret|token|api[_-]?key)["\']?\s*:\s*)["\']?[^"\'\s,}]+["\']?',
+                    rb'\1"[REDACTED]"',data)
+        data=re.sub(rb'(?i)((?:password|secret|token|api[_-]?key)\s*=\s*)\S+',
+                    rb'\1[REDACTED]',data)
+        target=retained/relative
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open('xb') as output:
+            output.write(data)
+        target.chmod(0o600)
+        total+=len(data)
+        entries.append({'path':str(relative),'retained':True,'bytes':len(data)})
+    with (retained/'README.json').open('x',encoding='utf-8') as output:
+        output.write(json.dumps({
+        'test_data':True,'test_name':test_name,'harness_index':harness_index,
+        'total_bytes':total,'files':entries,
+        'credentials_included':False},sort_keys=True)+'\n')
+    (retained/'README.json').chmod(0o600)
+    return retained
 
 
 class C1InfrastructureHelperTests(unittest.TestCase):
-    def harness(self, body, *, docker_exit='0', docker_behavior='', extra=''):
+    def setUp(self):
+        self._harnesses=[]
+
+    def tearDown(self):
+        outcome=getattr(self,'_outcome',None)
+        result=getattr(outcome,'result',None)
+        failed_cases=[] if result is None else result.failures+result.errors
+        test_failed=any(case is self or getattr(case,'test_case',None) is self
+                        for case,_traceback in failed_cases)
+        for index,(temporary,root,body,result) in enumerate(self._harnesses,1):
+            try:
+                if test_failed:
+                    _retain_cleanup_failure_diagnostics(root,body,self.id(),index)
+            finally:
+                temporary.cleanup()
+
+    def test_cleanup_failure_diagnostics_are_bounded_allowlisted_and_redacted(self):
+        workflow=(ROOT/'.github/workflows/m2a2-c1-calibration.yml').read_text()
+        self.assertIn('C1_TEST_DIAGNOSTIC_DIR: c1-artifacts/tests/c1-cleanup-failures',workflow)
+        self.assertIn('path: c1-artifacts/',workflow)
         with tempfile.TemporaryDirectory() as td:
-            root=Path(td); bin=root/'bin';bin.mkdir(); log=root/'commands.log'
-            docker=bin/'docker'
-            docker.write_text('#!/bin/bash\nprintf "docker" >> "$COMMAND_LOG"\nprintf " <%s>" "$@" >> "$COMMAND_LOG"\nprintf "\\n" >> "$COMMAND_LOG"\n'
-                              'case "$1 $2" in "ps -aq") exit 0;; "volume inspect"|"network inspect") exit 1;; esac\n'
-                              'if [[ "$1" == inspect ]]; then printf "running\\nrunning\\n"; fi\n'
-                              f'{docker_behavior}\nexit {docker_exit}\n')
-            docker.chmod(0o755)
-            curl=bin/'curl';curl.write_text('#!/bin/bash\nprintf "%s\\n" "$CURL_BODY"\n');curl.chmod(0o755)
-            ch=bin/'ch-client';ch.write_text('#!/bin/bash\nprintf "ch-client" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');ch.chmod(0o755)
-            topicid=bin/'topicid';topicid.write_text('#!/bin/bash\nprintf "kafka-id:0123456789abcdef0123456789abcdef\\n"\nprintf "topicid kafka-id:0123456789abcdef0123456789abcdef" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');topicid.chmod(0o755)
-            env=os.environ.copy();env.update({'PATH':f'{bin}:{env["PATH"]}','COMMAND_LOG':str(log),
-                'C1_CH_CLIENT':str(ch),'C1_TOPICID_BIN':str(topicid),'ROOT':str(ROOT),'TEST_ROOT':str(root),
-                'C1_READY_SECONDS':'1','CURL_BODY':'{"status":"ready"}',
-                'C1_CAPTURE':str(root/'client-env.txt')})
-            script=f'''set -euo pipefail
+            root=Path(td); evidence=root/'evidence';evidence.mkdir()
+            (evidence/'process-cleanup-verification-output.txt').write_text(
+                '{"reason":"failure","password":"synthetic-secret-value"}\n')
+            (evidence/'credentials.json').write_text('synthetic-secret-value')
+            retained=_retain_cleanup_failure_diagnostics(root,'',self.id(),1)
+            try:
+                diagnostic=retained/'evidence/process-cleanup-verification-output.txt'
+                self.assertTrue(diagnostic.is_file())
+                self.assertIn('[REDACTED]',diagnostic.read_text())
+                self.assertNotIn('synthetic-secret-value',diagnostic.read_text())
+                self.assertFalse((retained/'evidence/credentials.json').exists())
+                metadata=json.loads((retained/'README.json').read_text())
+                self.assertIs(metadata['test_data'],True)
+                self.assertFalse(metadata['credentials_included'])
+                self.assertLessEqual(metadata['total_bytes'],500_000)
+            finally:
+                shutil.rmtree(retained)
+
+        artifact_directory=Path('c1-artifacts/tests/c1-cleanup-failures')
+        existing=set(artifact_directory.iterdir()) if artifact_directory.exists() else set()
+        capture=None
+        task_id=None
+        try:
+            with patch.dict(os.environ,{'C1_TEST_DIAGNOSTIC_DIR':str(artifact_directory)}):
+                class AssertionFailingHarness(C1InfrastructureHelperTests):
+                    def test_intentionally_fails_after_verifier_rejection(self):
+                        task=task_id
+                        result,_,root=self.harness(f'''id={task}
+root=$(c1_task_create "$id")
+mkdir -p "$TEST_ROOT/evidence"
+printf '{{"task_id":"%s","role":"ingestor"}}\\n' "$id" > "$root/ingestor-launch.json"
+c1_cleanup "$id" "$TEST_ROOT/evidence"''')
+                        self.root_seen=root
+                        self.assertNotEqual(0,result.returncode,'invalid lifecycle evidence must be rejected')
+                        self.task_id_seen=task
+                        self.fail('intentional assertion failure to exercise teardown retention')
+                task_id='m2a2-c1-steady-ci.'+secrets.token_hex(3)
+                self.assertFalse((Path('/tmp')/task_id).exists())
+                nested=AssertionFailingHarness('test_intentionally_fails_after_verifier_rejection')
+                nested_result=unittest.TestResult()
+                unittest.TestSuite([nested]).run(nested_result)
+                self.assertEqual(1,len(nested_result.failures))
+                self.assertEqual([],nested_result.errors)
+            created=set(artifact_directory.iterdir())-existing
+            self.assertEqual(1,len(created))
+            capture=created.pop()
+            bundle=capture/'harness-001'
+            receipt_path=bundle/'evidence/host-process-cleanup.json'
+            task_receipt=bundle/'tasks'/task_id/'host-process-cleanup.json'
+            self.assertTrue(receipt_path.is_file(),
+                f'capture={capture} files={[str(p.relative_to(capture)) for p in capture.rglob("*")]}')
+            self.assertTrue(task_receipt.is_file())
+            self.assertEqual(receipt_path.read_bytes(),task_receipt.read_bytes())
+            receipt=json.loads(receipt_path.read_text())
+            diagnostic=bundle/'evidence/process-cleanup-verification-output.txt'
+            self.assertIs(receipt['verified'],False)
+            self.assertIn('ingestor',diagnostic.read_text())
+            self.assertTrue(any('ingestor' in reason and 'identity' in reason
+                                for reason in receipt['reasons']),receipt['reasons'])
+            self.assertFalse(nested.root_seen.exists())
+        finally:
+            if capture is not None and capture.exists() and not capture.is_symlink():
+                shutil.rmtree(capture)
+            task_root=Path('/tmp')/task_id if task_id else None
+            if (task_root is not None and TASK_IDS.fullmatch(task_id) and task_root.is_dir()
+                    and not task_root.is_symlink()):
+                if task_root.stat().st_uid==os.getuid(): shutil.rmtree(task_root)
+
+    def test_cleanup_diagnostic_source_cap_and_collision_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            test_root=Path(td);evidence=test_root/'evidence';evidence.mkdir()
+            names=sorted(CLEANUP_DIAGNOSTIC_FILES)[:6]
+            for name in names:
+                (evidence/name).write_bytes(b'x'*90_000)
+            test_name=self.id()+'-'+secrets.token_hex(3)
+            destination=Path('c1-artifacts/tests/c1-cleanup-failures')
+            test_dir=None
+            try:
+                with patch.dict(os.environ,{'C1_TEST_DIAGNOSTIC_DIR':str(destination)}):
+                    retained=_retain_cleanup_failure_diagnostics(test_root,'',test_name,1)
+                    test_dir=retained.parent
+                    first=(retained/'README.json').read_bytes()
+                    report=json.loads(first)
+                    self.assertEqual(450_000,report['total_bytes'])
+                    self.assertTrue(any(item.get('reason')=='size_cap' for item in report['files']))
+                    with self.assertRaises(FileExistsError):
+                        _retain_cleanup_failure_diagnostics(test_root,'',test_name,1)
+                    self.assertEqual(first,(retained/'README.json').read_bytes())
+            finally:
+                if test_dir is not None and test_dir.exists() and not test_dir.is_symlink():
+                    shutil.rmtree(test_dir)
+
+    def harness(self, body, *, docker_exit='0', docker_behavior='', extra=''):
+        temporary=tempfile.TemporaryDirectory()
+        root=Path(temporary.name)
+        self._harnesses.append((temporary,root,body,None))
+        bin=root/'bin';bin.mkdir(); log=root/'commands.log'
+        docker=bin/'docker'
+        docker.write_text('#!/bin/bash\nprintf "docker" >> "$COMMAND_LOG"\nprintf " <%s>" "$@" >> "$COMMAND_LOG"\nprintf "\\n" >> "$COMMAND_LOG"\n'
+                          'case "$1 $2" in "ps -aq") exit 0;; "volume inspect"|"network inspect") exit 1;; esac\n'
+                          'if [[ "$1" == inspect ]]; then printf "running\\nrunning\\n"; fi\n'
+                          f'{docker_behavior}\nexit {docker_exit}\n')
+        docker.chmod(0o755)
+        curl=bin/'curl';curl.write_text('#!/bin/bash\nprintf "%s\\n" "$CURL_BODY"\n');curl.chmod(0o755)
+        ch=bin/'ch-client';ch.write_text('#!/bin/bash\nprintf "ch-client" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');ch.chmod(0o755)
+        topicid=bin/'topicid';topicid.write_text('#!/bin/bash\nprintf "kafka-id:0123456789abcdef0123456789abcdef\\n"\nprintf "topicid kafka-id:0123456789abcdef0123456789abcdef" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');topicid.chmod(0o755)
+        env=os.environ.copy();env.update({'PATH':f'{bin}:{env["PATH"]}','COMMAND_LOG':str(log),
+            'C1_CH_CLIENT':str(ch),'C1_TOPICID_BIN':str(topicid),'ROOT':str(ROOT),'TEST_ROOT':str(root),
+            'C1_READY_SECONDS':'1','CURL_BODY':'{"status":"ready"}',
+            'C1_CAPTURE':str(root/'client-env.txt')})
+        script=f'''set -euo pipefail
 source "{HELPER}"
 m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
 {extra}
 {body}
 '''
-            result=subprocess.run(['bash','-c',script],env=env,text=True,capture_output=True)
-            return result,log.read_text() if log.exists() else '',root
+        result=subprocess.run(['bash','-c',script],env=env,text=True,capture_output=True)
+        self._harnesses[-1]=(temporary,root,body,result)
+        return result,log.read_text() if log.exists() else '',root
 
     def test_namespaces_and_task_path_validation(self):
         r,log,_=self.harness('c1_task_validate m2a2-c1-steady-ci.Abc123; c1_task_validate m2a2-c1-burst-ci.XyZ789; if c1_task_validate m2a2-c1-other-ci.Abc123; then exit 7; fi; test "$(c1_task_create m2a2-c1-steady-ci.Abc123)" = /tmp/m2a2-c1-steady-ci.Abc123; rm -rf /tmp/m2a2-c1-steady-ci.Abc123')

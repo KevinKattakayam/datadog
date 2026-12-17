@@ -241,6 +241,76 @@ def _runner_receipt(root: Path, task: str, role: str, limit_mib: int) -> dict | 
             "exit_code": found["exit_code"], "stop_reason": found["stop_reason"]}
 
 
+def _validate_host_process_cleanup(root: Path, task: str, receipt: dict) -> dict:
+    required = {"version", "task_id", "verified", "registered_count", "processes", "reasons"}
+    if (not isinstance(receipt, dict) or set(receipt) != required or receipt.get("version") != 1 or
+            receipt.get("task_id") != task or receipt.get("verified") is not True or
+            type(receipt.get("registered_count")) is not int or receipt["registered_count"] != 3 or
+            receipt.get("reasons") != [] or not isinstance(receipt.get("processes"), list) or
+            len(receipt["processes"]) != 3):
+        raise InvalidEvidence("task-owned host process cleanup receipt is missing, malformed, or failed")
+
+    registrations_path = root / "host-process-registered.tsv"
+    if registrations_path.is_symlink() or not registrations_path.is_file():
+        raise InvalidEvidence("task-owned host process registration evidence is missing or unsafe")
+    data = registrations_path.read_bytes()
+    if len(data) > 100_000 or not data.endswith(b"\n"):
+        raise InvalidEvidence("task-owned host process registration evidence is malformed")
+    registered = []
+    for line in data.decode("utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) != 2 or not fields[0].isdigit():
+            raise InvalidEvidence("task-owned host process registration row is malformed")
+        registered.append((int(fields[0]), fields[1]))
+    if len(registered) != 3 or len(set(registered)) != 3:
+        raise InvalidEvidence("task-owned host process registration membership is inconsistent")
+
+    receipt_roles = {}
+    expected_fields = {"role", "disposition", "monitor_pid", "monitor_start_ticks",
+                       "group_id", "group_stopped", "monitor_observation", "active_group_members"}
+    for row in receipt["processes"]:
+        if (not isinstance(row, dict) or set(row) != expected_fields or
+                row.get("role") not in {"ingestor", "processor", "sampler"} or
+                row["role"] in receipt_roles):
+            raise InvalidEvidence("task-owned host process cleanup role record is malformed")
+        if (row.get("disposition") != "already_stopped_verified" or
+                type(row.get("monitor_pid")) is not int or
+                not isinstance(row.get("monitor_start_ticks"), str) or
+                not row["monitor_start_ticks"].isdigit() or
+                type(row.get("group_id")) is not int or type(row.get("group_stopped")) is not bool or
+                row["group_stopped"] is not True or row.get("monitor_observation") not in ("absent", "zombie") or
+                row.get("active_group_members") != []):
+            raise InvalidEvidence("task-owned host process termination is not independently supported")
+        receipt_roles[row["role"]] = row
+
+    if set(receipt_roles) != {"ingestor", "processor", "sampler"}:
+        raise InvalidEvidence("task-owned host process cleanup is missing a registered role")
+    for role, row in receipt_roles.items():
+        identity_path = root / f"{role}-identity.json"
+        status_path = root / f"{role}-runner-status.json"
+        # A verified cleanup receipt claims these durable records were the
+        # basis of its conclusion. Their later absence is contradictory
+        # lifecycle evidence, not merely a low-coverage observation.
+        if (identity_path.is_symlink() or not identity_path.is_file() or
+                status_path.is_symlink() or not status_path.is_file()):
+            raise InvalidEvidence(f"{role} cleanup receipt is missing its durable identity or termination evidence")
+        identity = _json(identity_path)
+        status = _json(status_path)
+        expected_status = f"/tmp/{task}/{role}-runner-status.json"
+        if (set(identity) != {"task_id", "role", "monitor_pid", "monitor_start_ticks", "status_file"} or
+                identity.get("task_id") != task or identity.get("role") != role or
+                identity.get("status_file") != expected_status or
+                identity.get("monitor_pid") != row["monitor_pid"] or
+                identity.get("monitor_start_ticks") != row["monitor_start_ticks"] or
+                (row["monitor_pid"], expected_status) not in registered):
+            raise InvalidEvidence(f"{role} cleanup record does not match its durable process identity")
+        if (set(status) != {"monitor_pid", "group_id", "group_stopped"} or
+                status.get("monitor_pid") != row["monitor_pid"] or
+                status.get("group_id") != row["group_id"] or status.get("group_stopped") is not True):
+            raise InvalidEvidence(f"{role} cleanup record does not match its runner termination status")
+    return {"registered_count": len(registered), "roles": sorted(receipt_roles)}
+
+
 def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                  report_path: Path | None = None) -> dict:
     """Validate one retained C1 measurement package without trusting its reducer."""
@@ -338,6 +408,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                             "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                             "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                             "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
+                            "scripts/m2a2_c1_process_cleanup.py",
                             "scripts/m2a2_c1_manifest_config.json"}
         if set(harness) != required_harness:
             raise InvalidEvidence("fixture harness provenance inventory differs from the registered adapter")
@@ -381,9 +452,15 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
             report["invariants"].append(_result("admission_and_execution_order", report["measurement_outcome"]))
             return report
 
-        cleanup = _json(root / "host-process-cleanup.json")
-        if cleanup.get("verified") is not True or type(cleanup.get("registered_count")) is not int or cleanup["registered_count"] < 1:
-            hard_fail.append("task-owned host process cleanup receipt is invalid")
+        cleanup_summary = None
+        cleanup_path = root / "host-process-cleanup.json"
+        if cleanup_path.is_symlink() or not cleanup_path.is_file():
+            hard_fail.append("task-owned host process cleanup receipt is missing or unsafe")
+        else:
+            cleanup = _json(cleanup_path)
+            cleanup_summary = _validate_host_process_cleanup(root, task, cleanup)
+            report["measurements"]["host_process_cleanup"] = cleanup_summary
+            report["invariants"].append(_result("host_process_cleanup", "PASS", cleanup_summary))
         container_receipts = {}
         for suffix in ("kafka", "ch"):
             item = _container_receipt(root, task, suffix)
@@ -852,6 +929,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                                "memory_pressure_full_avg10_max": max((r["memory_pressure"]["full"]["avg10"] for _, r in host_window), default=None),
                                "memory_pressure_scope": "host-wide"},
             "durable_membership_count": durable_count,
+            "host_process_cleanup": cleanup_summary,
             "durable_throughput_per_second": ((drain_rows[-1]["distinct_sources"] - drain_rows[0]["distinct_sources"])
                                                / (drain_rows[-1]["monotonic"] - drain_rows[0]["monotonic"])
                                                if len(drain_rows) > 1 and drain_rows[-1]["monotonic"] > drain_rows[0]["monotonic"]

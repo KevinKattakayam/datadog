@@ -147,9 +147,18 @@ def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False,
     c2=verify(snapshot)
     (root/"snapshot-capture.json").write_bytes(compact({"snapshot_id":c2["snapshot_id"],"snapshot_dir":str(snapshot)})+b"\n")
     (root/"snapshot-verified.json").write_bytes(compact({"snapshot_id":c2["snapshot_id"],"verified":True})+b"\n")
+    (root/"ingestor-runner-status.json").write_bytes(compact({"monitor_pid":122,"group_id":455,"group_stopped":True})+b"\n")
+    (root/"ingestor-identity.json").write_bytes(compact({"task_id":task,"role":"ingestor","monitor_pid":122,
+      "monitor_start_ticks":"1","status_file":"/tmp/"+task+"/ingestor-runner-status.json"})+b"\n")
     (root/"processor-runner-status.json").write_bytes(compact({"monitor_pid":123,"group_id":456,"group_stopped":True})+b"\n")
     (root/"processor-identity.json").write_bytes(compact({"task_id":task,"role":"processor","monitor_pid":123,
       "monitor_start_ticks":"1","status_file":"/tmp/"+task+"/processor-runner-status.json"})+b"\n")
+    (root/"sampler-runner-status.json").write_bytes(compact({"monitor_pid":321,"group_id":654,"group_stopped":True})+b"\n")
+    (root/"sampler-identity.json").write_bytes(compact({"task_id":task,"role":"sampler","monitor_pid":321,
+      "monitor_start_ticks":"1","status_file":"/tmp/"+task+"/sampler-runner-status.json"})+b"\n")
+    (root/"host-process-registered.tsv").write_text("".join(
+      f"{pid}{chr(9)}/tmp/{task}/{role}-runner-status.json{chr(10)}"
+      for role,pid in (("ingestor",122),("processor",123),("sampler",321))))
     make_reducer(snapshot,root/"rebuilds-c1")
     return root
 

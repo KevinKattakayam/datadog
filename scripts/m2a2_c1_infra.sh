@@ -947,15 +947,26 @@ PY
 }
 
 c1_cleanup() {
-  local id=${1:?task id required} evidence=${2:?evidence dir required}
-  local root="/tmp/$id" role failed=0
+  local id="$1" evidence="$2"
+  local root="/tmp/$id" role failed=0 verify_rc=0
+  [[ -n "$id" && -n "$evidence" ]] || return 2
   c1_task_validate "$id" || return
   c1_prepare_evidence_dir "$evidence" || return 2
+  [[ -d "$root" && ! -L "$root" && $(stat -c %u "$root") == "$(id -u)" ]] || {
+    echo 'C1 primary cleanup cannot verify a missing or unowned task directory' >&2
+    return 1
+  }
+  c1_stop_clients "$id" "$root" || failed=1
+  if [[ -f "$root/sampler-identity.json" ]]; then
+    c1_stop_sampler "$id" "$root" "$evidence" || failed=1
+  fi
+  python3 scripts/m2a2_c1_process_cleanup.py "$root" "$evidence" "$id" \
+    > "$evidence/process-cleanup-verification-output.txt" 2>&1 || verify_rc=$?
+  if ((failed != 0 || verify_rc != 0)); then
+    echo 'C1 durable host-process cleanup verification failed; preserving task resources and evidence' >&2
+    return 1
+  fi
   if [[ -d "$root" && ! -L "$root" ]]; then
-    c1_stop_clients "$id" "$root" || failed=1
-    if [[ -f "$root/sampler-identity.json" ]]; then c1_stop_sampler "$id" "$root" "$evidence" || failed=1; fi
-    ((failed == 0)) || { echo 'C1 process cleanup failed; preserving task resources and credentials' >&2; return 1; }
-    m1b_cleanup_processes || { echo 'C1 process cleanup receipt failed; preserving task resources' >&2; return 1; }
     python3 - "$root" "$evidence" "$id" <<'PY'
 from pathlib import Path
 import json, re, shutil, sys
@@ -1019,4 +1030,16 @@ PY
     ) || { echo 'C1 evidence retention verification failed; preserving task resources' >&2; return 1; }
   fi
   bash scripts/m1b_ci_cleanup.sh "$id" "$evidence"
+}
+
+c1_fallback_cleanup() {
+  local id="$1" evidence="$2" root
+  [[ -n "$id" && -n "$evidence" ]] || return 2
+  c1_task_validate "$id" || return
+  root="/tmp/$id"
+  if [[ -e "$root" || -L "$root" ]]; then
+    c1_cleanup "$id" "$evidence"
+  else
+    bash scripts/m1b_ci_cleanup.sh "$id" "$evidence"
+  fi
 }

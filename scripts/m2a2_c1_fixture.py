@@ -170,7 +170,8 @@ class ProductionAdapter:
                    "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                    "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                    "scripts/resource_preflight.py",
-                   "scripts/m2a2_c1_workflow_gate.py")
+                   "scripts/m2a2_c1_workflow_gate.py",
+                   "scripts/m2a2_c1_process_cleanup.py")
         saved = dict(outcome)
         hashes = {
             str(name): hashlib.sha256((ROOT / name).read_bytes()).hexdigest()

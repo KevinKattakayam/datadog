@@ -194,15 +194,27 @@ BIN
 chmod 0700 "$TEST_ROOT/fake-production-binary"
 c1_start_ingestor "$id" "$root" "$TEST_ROOT/fake-production-binary" "$TEST_ROOT/evidence" >/dev/null
 c1_wait_http_ready "$id" "$root" ingestor http://127.0.0.1:18080/ready 10
-c1_stop_process "$id" "$root" ingestor
 c1_start_processor "$id" "$root" "$TEST_ROOT/fake-production-binary" "$TEST_ROOT/evidence" >/dev/null
 c1_wait_http_ready "$id" "$root" processor http://127.0.0.1:19194/ready 10
-c1_stop_process "$id" "$root" processor
+c1_start_sampler "$id" "$root" "$TEST_ROOT/evidence" 30 >/dev/null
+# Match production: drain stops clients, sampler shutdown is a separate helper,
+# and final cleanup starts another shell with no in-memory runner arrays.
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_stop_clients "$1" "$2"' _ "$id" "$root"
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_stop_sampler "$1" "$2" "$3"' _ "$id" "$root" "$TEST_ROOT/evidence"
 grep -q ':tenant-a$' "$root/api-keys"
 test "$(stat -c %a "$root/api.header")" = 600
-c1_cleanup "$id" "$TEST_ROOT/evidence"
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$id" "$TEST_ROOT/evidence"
+python3 - "$TEST_ROOT/evidence/host-process-cleanup.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+assert r['verified'] is True and r['registered_count']==3
+assert {{p['role'] for p in r['processes']}}=={{'ingestor','processor','sampler'}}
+assert all(p['disposition']=='already_stopped_verified' for p in r['processes'])
+PY
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_fallback_cleanup "$1" "$2"' _ "$id" "$TEST_ROOT/fallback-evidence"
 cat "$C1_CAPTURE"
 cat "$TEST_ROOT/evidence/ingestor-runner-status.json" "$TEST_ROOT/evidence/processor-runner-status.json"
+cat "$TEST_ROOT/evidence/sampler-runner-status.json" "$TEST_ROOT/evidence/host-process-registered.tsv"
 cat "$TEST_ROOT/evidence/ingestor.log" "$TEST_ROOT/evidence/processor.log"
 cat "$TEST_ROOT/evidence/ingestor-launch.json" "$TEST_ROOT/evidence/processor-launch.json"
 '''
@@ -219,6 +231,7 @@ cat "$TEST_ROOT/evidence/ingestor-launch.json" "$TEST_ROOT/evidence/processor-la
         self.assertIn('"process_group_rss_ceiling_mib": 128',r.stdout)
         self.assertIn('"process_group_rss_ceiling_mib": 384',r.stdout)
         self.assertGreaterEqual(r.stdout.count('"reserve_gib": 2'),2)
+        self.assertGreaterEqual(r.stdout.count('"group_stopped": true'),3)
         self.assertNotIn('CLICKHOUSE_PASSWORD=',r.stdout)
         self.assertFalse(Path('/tmp/'+task).exists())
 
@@ -250,8 +263,10 @@ id={task}
 root=$(c1_task_create "$id")
 c1_start_sampler "$id" "$root" "$TEST_ROOT/evidence" 30 >/dev/null
 c1_assert_runner_alive "$id" "$root" sampler
-c1_cleanup "$id" "$TEST_ROOT/evidence"
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_stop_sampler "$1" "$2" "$3"' _ "$id" "$root" "$TEST_ROOT/evidence"
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$id" "$TEST_ROOT/evidence"
 printf 'SAMPLER_STATUS='; cat "$TEST_ROOT/evidence/sampler-status.json"
+printf 'CLEANUP='; cat "$TEST_ROOT/evidence/host-process-cleanup.json"
 printf 'SAMPLE='; head -n 1 "$TEST_ROOT/evidence/resource-samples.jsonl"
 printf 'RUNNER_STATUS='; cat "$TEST_ROOT/evidence/sampler-runner-status.json"
 printf 'LAUNCH='; cat "$TEST_ROOT/evidence/sampler-launch.json"

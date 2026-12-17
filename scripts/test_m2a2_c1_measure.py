@@ -19,6 +19,7 @@ from m2a2_c1_measure import (_outcome, _offer_window_counts,
                              _validate_host_sample, InvalidEvidence)
 from m2a2_c1_schedule import generate, schedule
 from m2a2_c1_oracle import reconcile
+from m2a2_c1_process_cleanup import verify_task_process_cleanup
 from test_m2a2_c1_oracle import build_fixture, compact, REV
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,7 @@ def build_measurement_arm(root, arm):
                      "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                      "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                      "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
+                     "scripts/m2a2_c1_process_cleanup.py",
                      "scripts/m2a2_c1_manifest_config.json")
     harness = {name: digest((ROOT / name).read_bytes()) for name in harness_names}
     anchor_unix = START_UNIX * 1_000_000_000
@@ -100,7 +102,6 @@ def build_measurement_arm(root, arm):
         row.update(scheduled_monotonic=scheduled, offered_monotonic=scheduled,
                    completed_monotonic=scheduled + .001)
     write_json(root / "offer-receipts.json", offers)
-    write_json(root / "host-process-cleanup.json", {"verified": True, "registered_count": 3})
     binary_path = str(Path(sys.executable).resolve())
     binary_sha = digest(Path(binary_path).read_bytes())
     for role, cap in (("ingestor", 128), ("processor", 384), ("sampler", 64)):
@@ -136,6 +137,11 @@ def build_measurement_arm(root, arm):
     write_json(root / "sampler-identity.json", {"task_id": task, "role": "sampler",
         "monitor_pid": 321, "monitor_start_ticks": "10", "status_file": "/tmp/"+task+"/sampler-runner-status.json"})
     write_json(root / "sampler-runner-status.json", sampler_status_lifecycle)
+    synthetic_proc = root / "synthetic-proc-table"
+    synthetic_proc.mkdir()
+    cleanup_receipt = verify_task_process_cleanup(root, root, task, proc_root=synthetic_proc)
+    if cleanup_receipt["verified"] is not True:
+        raise AssertionError(f"synthetic cleanup evidence failed verification: {cleanup_receipt['reasons']}")
     samples = []
     for second in range(81):
         observed = anchor_unix + second * 1_000_000_000
@@ -304,6 +310,43 @@ class C1MeasurementNegativeMatrix(unittest.TestCase):
     @staticmethod
     def save_rows(path, rows):
         path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
+
+    def test_cleanup_receipt_is_bound_to_registered_process_and_status_records(self):
+        from m2a2_c1_measure import evaluate_arm
+        cases = []
+        p = self.package()
+        receipt = json.loads((p / "host-process-cleanup.json").read_text())
+        receipt["verified"] = False
+        write_json(p / "host-process-cleanup.json", receipt)
+        cases.append(("verification false", p))
+
+        p = self.package()
+        receipt = json.loads((p / "host-process-cleanup.json").read_text())
+        receipt["processes"] = receipt["processes"][:-1]
+        write_json(p / "host-process-cleanup.json", receipt)
+        cases.append(("missing role result", p))
+
+        p = self.package()
+        registrations = (p / "host-process-registered.tsv")
+        registrations.write_text("".join(registrations.read_text().splitlines(keepends=True)[1:]))
+        cases.append(("missing registration line", p))
+
+        p = self.package()
+        (p / "sampler-runner-status.json").unlink()
+        cases.append(("missing sampler status", p))
+
+        p = self.package()
+        (p / "host-process-cleanup.json").unlink()
+        cases.append(("missing cleanup receipt", p))
+
+        p = self.package()
+        (p / "host-process-cleanup.json").write_text("{not-json\n")
+        cases.append(("malformed cleanup receipt", p))
+
+        for label, package in cases:
+            with self.subTest(case=label):
+                result = evaluate_arm(package)
+                self.assertEqual("FAIL", result["measurement_outcome"], result["reasons"])
 
     def test_measurement_and_stimulus_mutation_matrix(self):
         from m2a2_c1_measure import evaluate_arm

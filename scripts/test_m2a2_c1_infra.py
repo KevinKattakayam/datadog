@@ -80,6 +80,29 @@ m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
         self.assertIn('User:processor',log);self.assertIn('task.alerts',log)
         self.assertIn('task.dlq',log);self.assertIn('task.group',log)
 
+    def test_c1_generation_identity_gets_only_task_scoped_alert_dlq_describe(self):
+        task='m2a2-c1-steady-ci.Abc123'
+        r,log,_=self.harness(
+            f'm1b_auth_acls task-kafka {task}.raw {task}.alerts {task}.dlq {task}.group; '
+            f'c1_grant_generation_describe task-kafka {task}.alerts {task}.dlq')
+        self.assertEqual(r.returncode,0,r.stderr)
+        rows=[line for line in log.splitlines() if 'kafka-acls' in line and
+              'User:ingestor' in line and '--operation> <Describe>' in line and
+              (task+'.alerts' in line or task+'.dlq' in line)]
+        self.assertEqual(len(rows),2,log)
+        raw=next(line for line in log.splitlines() if 'kafka-acls' in line and task+'.raw' in line)
+        self.assertIn('User:ingestor',raw)
+        self.assertIn('--operation> <Write>',raw)
+        self.assertIn('--operation> <Describe>',raw)
+        for topic in (task+'.alerts',task+'.dlq'):
+            row=next(line for line in rows if topic in line)
+            self.assertIn('User:ingestor',row)
+            self.assertIn('--operation> <Describe>',row)
+            self.assertNotIn('--operation> <Read>',row)
+            self.assertNotIn('--operation> <Write>',row)
+        denied,_,_=self.harness('c1_grant_generation_describe task-kafka unrelated.alerts')
+        self.assertNotEqual(denied.returncode,0)
+
     def test_initialization_binds_topics_schema_acls_and_generation(self):
         r,log,root=self.harness('''id=m2a2-c1-burst-ci.Abc123; mkdir -p "/tmp/$id/creds" "$TEST_ROOT/evidence"; touch "/tmp/$id/creds/ingestor.password"; c1_prepare_clickhouse "$id" "/tmp/$id"; c1_initialize_services "$id" "/tmp/$id" "$TEST_ROOT/evidence"; rm -rf "/tmp/$id"''',
             extra='m1b_auth_prepare() { :; }',

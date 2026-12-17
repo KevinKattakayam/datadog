@@ -9,6 +9,7 @@ import os
 import tempfile
 import signal
 import hashlib
+import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -48,7 +49,9 @@ class ProductionAdapter:
                 os.killpg(proc.pid,signal.SIGKILL);proc.communicate()
             raise FixtureFailure(f"{function} exceeded its bounded deadline")
         if proc.returncode:
-            raise FixtureFailure(f"{function} failed ({proc.returncode}): {stderr[-400:]}")
+            diagnostic = _redact_diagnostic(stderr)[-400:]
+            raise FixtureFailure(f"{function} failed ({proc.returncode})" +
+                                 (f": {diagnostic}" if diagnostic else ""))
         output = stdout.strip()
         if json_output:
             try: return json.loads(output)
@@ -166,12 +169,19 @@ class ProductionAdapter:
         harness = ("scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
                    "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                    "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
-                   "scripts/resource_preflight.py", self.args.manifest_config)
-        outcome["harness_sha256"] = {
-            name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+                   "scripts/resource_preflight.py",
+                   "scripts/m2a2_c1_workflow_gate.py")
+        saved = dict(outcome)
+        hashes = {
+            str(name): hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
             for name in harness
         }
-        path=root/"outcome.json"; path.write_text(json.dumps(outcome,sort_keys=True)+"\n");path.chmod(0o600)
+        hashes["scripts/m2a2_c1_manifest_config.json"] = hashlib.sha256(
+            Path(self.args.manifest_config).read_bytes()).hexdigest()
+        saved["harness_sha256"] = hashes
+        encoded = json.dumps(saved, sort_keys=True, separators=(",", ":")) + "\n"
+        path=root/"outcome.json"
+        path.write_text(encoded);path.chmod(0o600)
 
     def enforce_evidence_cap(self, root, limit):
         total=0
@@ -185,6 +195,17 @@ class ProductionAdapter:
 
 class FixtureFailure(RuntimeError):
     pass
+
+
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(password|passwd|api[_-]?key|token|secret|sasl\.jaas\.config)"
+    r"(\s*[=:]\s*)([^\s,;]+)"
+)
+
+
+def _redact_diagnostic(value):
+    """Bound helper diagnostics while removing common inline credential forms."""
+    return _SECRET_ASSIGNMENT.sub(r"\1\2[REDACTED]", value or "")[-4096:]
 
 
 def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=READINESS_SECONDS,
@@ -203,13 +224,16 @@ def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=
     root = Path(evidence_dir)
     root.mkdir(parents=True, exist_ok=True)
     outcome = {"version": 1, "task_id": task_id, "arm": arm,
-               "status": "FAIL", "stages": [], "cleanup": "not_started"}
+               "status": "FAIL", "stages": [], "cleanup": "not_started",
+               "fixture_exit_code": 1}
     task = None
     started = clock()
 
     def stage(name, fn, *args):
+        outcome["active_stage"] = name
         value = fn(*args)
         outcome["stages"].append({"name": name, "status": "PASS"})
+        outcome.pop("active_stage", None)
         return value
 
     try:
@@ -269,8 +293,9 @@ def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=
         outcome["status"] = "FIXTURE_COMPLETE_UNRECONCILED"
         outcome["limitation"] = "C1-2 execution only; C1-3 independent reconciliation required"
     except Exception as exc:
+        outcome["failed_stage"] = outcome.pop("active_stage", "fixture")
         outcome["error"] = type(exc).__name__
-        outcome["message"] = str(exc)[:512]
+        outcome["message"] = _redact_diagnostic(str(exc))[:512]
         if outcome["status"] != "BLOCKED":
             outcome["status"] = "FAIL"
     finally:
@@ -280,18 +305,32 @@ def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=
                 outcome["cleanup"] = "PASS"
             except Exception as exc:
                 outcome["cleanup"] = "FAIL"
-                outcome["cleanup_error"] = type(exc).__name__
+                outcome["cleanup_error"] = {"type": type(exc).__name__,
+                                             "message": _redact_diagnostic(str(exc))[:512]}
+                outcome.setdefault("failed_stage", "cleanup")
                 outcome["status"] = "FAIL"
         outcome["elapsed_seconds"] = max(0, clock() - started)
+        outcome["fixture_exit_code"] = 0 if outcome["status"] == "FIXTURE_COMPLETE_UNRECONCILED" else 1
         try:
             ops.write_outcome(root, outcome)
             ops.enforce_evidence_cap(root, MAX_EVIDENCE_BYTES)
         except Exception as exc:
             outcome["status"] = "FAIL"
-            outcome["evidence_error"] = type(exc).__name__
+            outcome["fixture_exit_code"] = 1
+            outcome["evidence_error"] = {"type": type(exc).__name__,
+                                          "stage": "evidence_retention",
+                                          "message": _redact_diagnostic(str(exc))[:512]}
             try:
-                (root / "outcome-failure.json").write_text(json.dumps(outcome, sort_keys=True) + "\n")
-            except OSError:
+                # Keep this fallback intentionally small and composed only of
+                # known JSON primitives, so a failure in a richer outcome can
+                # never be replaced by another serialization exception.
+                minimal = {key: outcome.get(key) for key in
+                           ("version", "task_id", "arm", "status", "fixture_exit_code",
+                            "failed_stage", "error", "message", "cleanup", "cleanup_error")}
+                minimal["evidence_error"] = outcome["evidence_error"]
+                (root / "outcome-failure.json").write_text(
+                    json.dumps(minimal, sort_keys=True, separators=(",", ":")) + "\n")
+            except (OSError, TypeError, ValueError):
                 pass
     if outcome["status"] in ("FAIL", "BLOCKED"):
         raise FixtureFailure(outcome.get("message", outcome["status"]))
@@ -348,6 +387,17 @@ def main():
                             readiness_seconds=args.readiness_seconds,drain_seconds=args.drain_seconds,
                             cleanup_seconds=args.cleanup_seconds,sampler_seconds=args.sampler_seconds)
     except FixtureFailure as exc:
+        outcome_path=args.evidence_dir/"outcome.json"
+        if not outcome_path.exists():
+            failure={"version":1,"task_id":args.task_namespace,"arm":args.arm,
+                     "status":"FAIL","fixture_exit_code":1,"failed_stage":"evidence_prepare",
+                     "error":type(exc).__name__,"message":_redact_diagnostic(str(exc))[:512],
+                     "cleanup":"not_started","stages":[]}
+            try:
+                adapter.write_outcome(args.evidence_dir,failure)
+                adapter.enforce_evidence_cap(args.evidence_dir,MAX_EVIDENCE_BYTES)
+            except Exception:
+                pass
         parser.exit(1,f"C1 fixture failed: {exc}\n")
     print(json.dumps(outcome,sort_keys=True))
 

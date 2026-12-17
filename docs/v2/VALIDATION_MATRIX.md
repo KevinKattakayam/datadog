@@ -2,7 +2,7 @@
 
 **Current milestone status:** M1B isolated development correctness and security and M1C C1–C6 bounded development acceptance are closed for their separately validated revisions. C6 passed at `58cd4f1e236555b2617644aa2cf905d083f15adf`; exact run/artifact evidence and limitations are in `evidence/m1c-closure-2026-12-14/README.md`. The Milestone 0 and M1A tables below are historical snapshots, not current results. The broader M1 detector/deployment gate, production activation and M2 work are not marked complete.
 
-For M2A-2 C1, the local source and synthetic correctness/measurement gates are recorded in `evidence/m2a2-c1-4-2026-12-17/README.md`. The isolated C1-5 hosted workflow candidate is prepared but not published or executed. No C1 distributed runtime result is claimed; M2A-2 remains **NOT ACCEPTED**.
+For M2A-2 C1, local source and synthetic correctness/measurement gates are recorded in `evidence/m2a2-c1-4-2026-12-17/README.md`. Hosted run `50076755517` passed prerequisite builds and C5/S0/S1 compatibility but failed during the first C1 arm startup; the verified ACL, outcome serialization, and fail-propagation corrections are pending targeted local validation and publication. No completed C1 distributed runtime result is claimed; M2A-2 remains **NOT ACCEPTED**. See `M2A2_C1_HOSTED_VALIDATION.md`.
 
 Source: `955b703757c959284e31420b17e734df37bf9753`. “Implemented” means code exists; “tested” below refers only to this Milestone 0 execution. Historical reports do not change current status.
 

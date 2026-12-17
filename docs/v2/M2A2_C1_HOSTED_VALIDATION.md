@@ -1,9 +1,10 @@
 # M2A-2 C1 hosted validation candidate
 
-Status: **candidate was published; hosted attempts 50048118436, 50051047259,
-50057438650, and 50061003985 were blocked by sequential workflow defects. The
-production-build path correction is prepared locally and has not yet been
-published or rerun**.
+Status: **candidate has hosted attempt 50076755517. Host, Go/Rust unit,
+reducer, production-build, C5, and S0/S1 gates passed. The first C1 steady arm
+failed during authenticated topic-generation startup; verified local
+corrections are pending targeted validation and publication. C1 distributed
+calibration remains unaccepted, and M2A-2 remains NOT ACCEPTED.**
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
@@ -208,3 +209,62 @@ runner admission, and verified cleanup remain outstanding until that run.
 This workflow is not the final measurement/repetition workflow and cannot
 establish baseline acceptance, capacity, production budgets, adaptive
 thresholds, V2 activation, or overall M2A-2 acceptance.
+
+## First C1 distributed startup failure and correction candidate
+
+Hosted run `50076755517` ([run](https://github.com/KevinKattakayam/datadog/actions/runs/50076755517), commit
+`83e122c806a098ce5fa658d28bf65074cd882709`) passed host regressions, Go/Rust
+units, reducer integration, production builds, C5 compatibility, and S0/S1
+compatibility. C1 steady startup failed and the burst arm was not run. The
+retained `c1/steady/topic-generation-errors.txt` reports
+`TOPIC_AUTHORIZATION_FAILED`; `fixture-output.txt` shows a `TypeError` while
+serializing `outcome.json`, followed by the same failure in the fallback
+writer. The absent outcome then caused the workflow to abort while reading it
+and the final evaluator misleadingly attempted a pair with an empty burst
+package. The final run classification was `FAIL`, not acceptance.
+
+Source tracing confirms the authorization path: C1 invokes
+`m1b_generation_as ... ingestor ... topicid ...` for raw, alerts, and DLQ.
+`topicid` requests Kafka topic metadata to retrieve each topic UUID; the
+authenticated client identity is `User:ingestor`. The existing task ACL gives
+that principal `Write` and `Describe` on raw, while alerts/DLQ `Describe` is
+granted only to `User:processor`. This missing alerts/DLQ `Describe` grant is
+the cause of the retained authorization error. The local correction adds only
+task-named C1 alerts/DLQ `Describe` ACLs for ingestor during C1 initialization;
+it grants no alerts/DLQ read or write permission and does not change shared
+M1B, C5, or S0/S1 ACL behavior. A controlled-command regression checks both
+topic ACLs and rejects any non-C1 target.
+
+`ProductionAdapter.write_outcome` included the manifest configuration `Path`
+as a key in `harness_sha256`; sorting mixed `Path` and string keys raised the
+reported `TypeError`. The fallback serialized the same dictionary and failed
+identically. The correction uses stable repository-relative string keys,
+retains real SHA-256 values, adds the workflow-gate digest, and writes a small
+explicit JSON-safe failure receipt if full outcome retention fails. Real
+`ProductionAdapter` regressions use an actual `Path` manifest configuration
+for both completion and failure paths.
+
+The workflow correction records the actual fixture process exit code, failed
+stage, bounded error text, internal cleanup result, and fallback cleanup
+status in `arm-execution.json`. Missing or malformed outcomes become explicit
+failures. Failed startup or cleanup stops the arm loop, so burst is not
+started; pair evaluation requires both arms to have matching manifests,
+completed fixtures, correctness and measurement reports, zero command exit
+statuses, and verified cleanup. The original fixture error remains available
+even when pair evaluation is suppressed. Helper diagnostics are bounded and
+common inline secret assignments are redacted. Existing per-arm 32 MiB and
+total 192 MiB evidence checks remain unchanged.
+
+Local validation completed for the correction candidate: static admission
+passed with the 2 GiB reserve intact; all 140 relevant C1/M1B/M1C/S0/S1 host
+regressions passed with one pre-existing sandbox-blocked socket test skipped.
+The added real-adapter and outcome-gate focused set passed 14/14 after the
+full suite. Python compilation passed for the five changed/new Python files,
+workflow YAML parsed, all 11 embedded shell blocks and the affected C1 helper
+passed `bash -n`, updated relative documentation links passed, `git diff
+--check` passed, and historical benchmark integrity remained 25/25. One
+initial run of the 138-test set found a fixture-directory naming error in a
+new negative test; that test setup was corrected and the complete set then
+passed. No Docker, Kafka, or ClickHouse workload was run locally. Hosted run
+`50076755517` did not produce a completed C1 arm or matched-pair result; fresh
+hosted execution and retained-artifact review remain required.

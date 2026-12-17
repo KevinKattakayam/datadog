@@ -2,7 +2,7 @@
 
 Milestone 0 remains the historical assessment baseline. M1B isolated development correctness and security are closed for their separately validated revisions; production activation remains disabled. M1C C1–C6 are **CLOSED / PASS for the bounded controlled-development contract** at the exact accepted executable revisions, with C6 at `58cd4f1e236555b2617644aa2cf905d083f15adf`. `evidence/m1c-closure-2026-12-14/README.md` records the reviewed hosted evidence and limits. M2A-1 is **CLOSED / PASS** within the bounded fixed-policy measurement scope. M2A-2 S0/S1 are **CLOSED / PASS only for the registered smoke contract** at `effe483a40aa18a94f7dec0427571e2c6a05ee7b`; the M2A-2 core fixed-policy budget evidence is not accepted and no production resource default is selected. The broader historical M1 gate still includes detector and deployment obligations.
 
-Current C1 status: C1-4 measurement/correctness evaluator behavior has synthetic validation evidence; C1-5 has a locally reviewed, unpublished and unexecuted isolated hosted-workflow candidate. See [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). Broker-backed C1 calibration and artifact review remain outstanding; M2A-2 remains **NOT ACCEPTED**.
+Current C1 status: hosted run `50076755517` passed prerequisite tests/builds and C5/S0/S1 compatibility, then failed during C1 steady startup on a missing task-scoped Kafka `Describe` ACL and outcome JSON serialization defects. Narrow local corrections and failure-gate regressions are pending validation/publication. Broker-backed C1 calibration remains incomplete; see [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). M2A-2 remains **NOT ACCEPTED**.
 
 | Order | Work and dependencies | Acceptance evidence |
 | --- | --- | --- |

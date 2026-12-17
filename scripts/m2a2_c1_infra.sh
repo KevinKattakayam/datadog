@@ -185,6 +185,10 @@ c1_initialize_services() {
       --partitions 1 --replication-factor 1 >/dev/null || return 1
   done
   m1b_auth_acls "$kafka" "$topic" "$alerts" "$dlq" "$group" || return 1
+  # topicid uses Kafka metadata to retrieve the UUID for every registered
+  # topic. The ingestor needs Describe for alerts/DLQ during this C1 registry
+  # check, but no read or write access to either topic.
+  c1_grant_generation_describe "$kafka" "$alerts" "$dlq" || return 1
   local generation name
   local generations=()
   for name in "$topic" "$alerts" "$dlq"; do
@@ -216,6 +220,19 @@ PY
   printf '%s\n' "$generation" > "$root/topic-generation.txt"
   printf '%s\n' "$topic" > "$root/topic.txt"
   printf '%s\n' "$group" > "$root/group.txt"
+}
+
+c1_grant_generation_describe() {
+  local broker=$1 topic
+  shift
+  for topic in "$@"; do
+    [[ "$topic" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}\.(alerts|dlq)$ ]] || {
+      echo 'invalid C1 topic-generation authorization target' >&2
+      return 2
+    }
+    m1b_auth_admin "$broker" kafka-acls --add --allow-principal User:ingestor \
+      --operation Describe --topic "$topic" >/dev/null || return 1
+  done
 }
 
 c1_record_runner() {

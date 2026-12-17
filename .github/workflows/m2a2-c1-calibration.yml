@@ -246,7 +246,10 @@ jobs:
             if [ -f "$evidence/manifest.json" ]; then
               python3 scripts/m2a2_c1_oracle.py "$evidence" --output "$evidence/reconciliation.json" > "$evidence/oracle-output.txt" 2>&1
               oracle_rc=$?
-            else oracle_rc=2; fi
+            else
+              oracle_rc=2
+              printf 'oracle not run: fixture did not retain manifest.json\n' > "$evidence/oracle-output.txt"
+            fi
             if [ -f "$evidence/reconciliation.json" ]; then
               python3 scripts/m2a2_c1_measure.py arm "$evidence" --correctness-report "$evidence/reconciliation.json" --output "$evidence/measurement-report.json" > "$evidence/measurement-output.txt" 2>&1
               measure_rc=$?
@@ -255,41 +258,30 @@ jobs:
               measure_rc=$?
             fi
             printf 'fixture=%s oracle=%s measurement=%s\n' "$fixture_rc" "$oracle_rc" "$measure_rc" > "$evidence/exits.txt"
-            fixture_status=$(python3 - "$evidence/outcome.json" <<'PY'
-          import json,sys
-          from pathlib import Path
-          p=Path(sys.argv[1])
-          d=json.loads(p.read_text())
-          print(d.get('status','MISSING'))
-          PY
-            )
-            if [ "$fixture_status" = BLOCKED ]; then
-              result=1
-              break
-            fi
             bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$ns" "$evidence/fallback-cleanup" > "$evidence/fallback-cleanup-output.txt" 2>&1
             cleanup_rc=$?
             if [ "$cleanup_rc" -ne 0 ] || [ -e "/tmp/$ns" ] || [ -L "/tmp/$ns" ] || \
                [ -n "$(docker ps -aq --filter "label=m1c.task=$ns")" ] || \
                docker network inspect "$ns-net" >/dev/null 2>&1 || \
                docker volume inspect "$ns-ch-data" >/dev/null 2>&1 || docker volume inspect "$ns-kafka-data" >/dev/null 2>&1; then
-              result=1; break
+              cleanup_rc=1
             fi
-            if [ "$fixture_status" != FIXTURE_COMPLETE_UNRECONCILED ] || \
-               ! python3 - "$evidence/outcome.json" <<'PY'
-          import json,sys
-          from pathlib import Path
-          d=json.loads(Path(sys.argv[1]).read_text())
-          raise SystemExit(0 if d.get('cleanup')=='PASS' else 1)
-          PY
-            then result=1; break; fi
-            if [ "$fixture_rc" -ne 0 ] || [ "$oracle_rc" -ne 0 ] || [ "$measure_rc" -ne 0 ]; then result=1; break; fi
+            python3 scripts/m2a2_c1_workflow_gate.py arm "$evidence" \
+              --fixture-exit "$fixture_rc" --oracle-exit "$oracle_rc" \
+              --measurement-exit "$measure_rc" --cleanup-exit "$cleanup_rc" \
+              > "$evidence/arm-gate-output.txt" 2>&1
+            arm_gate_rc=$?
+            cat "$evidence/arm-gate-output.txt"
+            if [ "$arm_gate_rc" -ne 0 ]; then result=1; break; fi
           done
-          if [ -d c1-artifacts/c1/steady ] && [ -d c1-artifacts/c1/burst ]; then
+          if [ "$result" -eq 0 ] && python3 scripts/m2a2_c1_workflow_gate.py pair-eligible c1-artifacts/c1/steady c1-artifacts/c1/burst; then
             python3 scripts/m2a2_c1_measure.py pair c1-artifacts/c1/steady c1-artifacts/c1/burst --output c1-artifacts/c1/calibration-report.json > c1-artifacts/c1/pair-output.txt 2>&1
             pair_rc=$?
             cat c1-artifacts/c1/pair-output.txt
             test "$pair_rc" -eq 0 || result=1
+          else
+            printf 'matched-pair evaluation suppressed: both arm execution gates did not pass\n' > c1-artifacts/c1/pair-suppressed.txt
+            result=1
           fi
           exit "$result"
       - name: Verify historical benchmark integrity
@@ -450,11 +442,16 @@ jobs:
           started=False; arm_fail=False; blocked=False
           for arm in ('steady','burst'):
               path=Path('c1-artifacts/c1',arm,'outcome.json')
-              if not path.is_file(): continue
-              row=json.loads(path.read_text())
-              started |= any(isinstance(s,dict) and s.get('name')=='task' and s.get('status')=='PASS' for s in row.get('stages',[]))
-              arm_fail |= row.get('status')=='FAIL' or row.get('cleanup')=='FAIL'
-              blocked |= row.get('status')=='BLOCKED'
+              if path.is_file():
+                  row=json.loads(path.read_text())
+                  started |= any(isinstance(s,dict) and s.get('name')=='task' and s.get('status')=='PASS' for s in row.get('stages',[]))
+                  arm_fail |= row.get('status')=='FAIL' or row.get('cleanup')=='FAIL'
+                  blocked |= row.get('status')=='BLOCKED'
+              execution=Path('c1-artifacts/c1',arm,'arm-execution.json')
+              if execution.is_file():
+                  execution_row=json.loads(execution.read_text())
+                  arm_fail |= execution_row.get('execution_outcome')=='FAIL'
+                  blocked |= execution_row.get('execution_outcome')=='BLOCKED'
           reasons=[]
           if statuses['CLEANUP']!='success' or statuses['BENCHMARKS']!='success':
               outcome='FAIL'; reasons.append('cleanup or retained-integrity gate failed')

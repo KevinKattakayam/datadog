@@ -80,7 +80,7 @@ jobs:
             scripts.test_m1b_security_reliability scripts.test_m2a2_smoke
             scripts.test_docker_admission_probe
           )
-          python3 -m unittest -v "${host_test_modules[@]}" > c1-artifacts/tests/host-tests.txt 2>&1
+          python3 -m unittest -v "${host_test_modules[@]}" > c1-artifacts/tests/host-test-diagnostics.txt 2> c1-artifacts/tests/host-tests.txt
           tests_rc=$?
           bash -n scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh scripts/m1c_ci_broker_rollup.sh scripts/m2a2_ci_smoke.sh scripts/m2a2_c1_infra.sh > c1-artifacts/tests/shell-syntax.txt 2>&1
           shell_rc=$?
@@ -89,7 +89,7 @@ jobs:
           python3 scripts/m2a2_c1_test_gate.py --log c1-artifacts/tests/host-tests.txt --exit-code "$tests_rc" --minimum-tests 216 "${gate_args[@]}" > c1-artifacts/tests/host-test-gate.txt 2>&1
           gate_rc=$?
           set -e
-          cat c1-artifacts/tests/python-compile.txt c1-artifacts/tests/host-tests.txt c1-artifacts/tests/shell-syntax.txt c1-artifacts/tests/host-test-gate.txt
+          cat c1-artifacts/tests/python-compile.txt c1-artifacts/tests/host-tests.txt c1-artifacts/tests/host-test-diagnostics.txt c1-artifacts/tests/shell-syntax.txt c1-artifacts/tests/host-test-gate.txt
           printf 'compile=%s host_tests=%s shell=%s test_gate=%s\n' "$compile_rc" "$tests_rc" "$shell_rc" "$gate_rc" > c1-artifacts/tests/host-exits.txt
           test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0 && test "$shell_rc" -eq 0 && test "$gate_rc" -eq 0
       - name: Full reducer, Go and Rust unit suites
@@ -121,7 +121,7 @@ jobs:
                 go_build_rc=$?
               else go_build_rc=2; fi
               if [ "$go_build_rc" -eq 0 ]; then
-                M1C_REDUCER_BIN="$GITHUB_WORKSPACE/c1-build/reducer" python3 -m unittest -v scripts/test_m1c_reducer.py > c1-artifacts/tests/reducer-integration.txt 2>&1
+                M1C_REDUCER_BIN="$GITHUB_WORKSPACE/c1-build/reducer" python3 -m unittest -v scripts/test_m1c_reducer.py > c1-artifacts/tests/reducer-integration-diagnostics.txt 2> c1-artifacts/tests/reducer-integration.txt
                 reducer_diff_rc=$?
                 if [ "$reducer_diff_rc" -eq 0 ]; then
                   python3 scripts/m2a2_c1_test_gate.py --log c1-artifacts/tests/reducer-integration.txt --exit-code "$reducer_diff_rc" --minimum-tests 8 --required-module scripts.test_m1c_reducer > c1-artifacts/tests/reducer-integration-gate.txt 2>&1 || reducer_diff_rc=1
@@ -140,7 +140,7 @@ jobs:
             rust_rc=$?
           fi
           set -e
-          for f in ingestor-go-tests.txt sdk-go-tests.txt reducer-go-tests.txt reducer-go-build.txt reducer-integration.txt reducer-integration-gate.txt rust-tests.txt; do test ! -f "c1-artifacts/tests/$f" || cat "c1-artifacts/tests/$f"; done
+          for f in ingestor-go-tests.txt sdk-go-tests.txt reducer-go-tests.txt reducer-go-build.txt reducer-integration.txt reducer-integration-diagnostics.txt reducer-integration-gate.txt rust-tests.txt; do test ! -f "c1-artifacts/tests/$f" || cat "c1-artifacts/tests/$f"; done
           cat c1-artifacts/tests/go-admission.json c1-artifacts/tests/rust-admission.json
           printf 'rust_admission=%s rust_units=%s\n' "$rust_admission" "$rust_rc" > c1-artifacts/tests/rust-exits.txt
           test "$go_admission" -eq 0 && test "$go_rc" -eq 0 && test "$go_build_rc" -eq 0 && test "$reducer_diff_rc" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_rc" -eq 0

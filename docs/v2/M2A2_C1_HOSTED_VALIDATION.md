@@ -1,8 +1,8 @@
 # M2A-2 C1 hosted validation candidate
 
-Status: **candidate was published; hosted attempts 50048118436 and 50051047259
-were blocked by sequential workflow defects. A targeted correction is prepared
-locally and has not yet been published or rerun**.
+Status: **candidate was published; hosted attempts 50048118436, 50051047259,
+and 50057438650 were blocked by sequential workflow defects. The parser
+correction is prepared locally and has not yet been published or rerun**.
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
@@ -32,25 +32,34 @@ Go/Rust unit suites, builds, compatibility fixtures, and C1 arms were skipped.
 Its retained artifact confirms `host_tests=0`, the 216-test `OK` summary,
 benchmark and cleanup success, and the workflow-level `BLOCKED` outcome.
 
-The local correction replaces the exact count checks for the host suite and
-eight-case reducer integration with `scripts/m2a2_c1_test_gate.py`. It requires
-a zero test-process exit, exactly one valid unittest completion summary, an
-unskipped `OK`, matching summary and verbose result counts, every explicitly
-listed test module to have executed, and a minimum count of 216 host tests or 8
-reducer integration tests. Larger passing suites are accepted. The targeted
-review also aligned the reducer test step's declared binary path with the
-workspace path used by its build and invocation. No registered workload,
-resource limit, correctness or measurement gate, evidence cap, or acceptance
-criterion changed.
+The following hosted attempt, run `50057438650` (commit
+`3ffb6594bc9ad78587e5a5de0e523dda89a48cca`), passed compilation, shell syntax,
+and all 224 host tests, but the test gate failed. Several tests print diagnostics
+to stdout before unittest writes the standalone `ok` result to stderr. Because
+the workflow merged both streams, the parser interpreted sampler JSON,
+`M1C_READ_DISABLED`, and TLS-oracle output as test result text. The run was
+classified `BLOCKED`; Go/Rust suites, builds, compatibility fixtures, and C1
+arms were skipped. Its retained 20,672-byte artifact recorded `host_tests=0`,
+`test_gate=1`, and the `BLOCKED` outcome.
 
-Local targeted validation for this correction passed: static resource
-admission (exit 0); the new gate regressions and Go module-path regression
-(9/9); workflow YAML parsing; Bash syntax for all 11 embedded shell blocks;
-Python compilation of the gate and path regressions; required Go module/build
-target and adapter path checks; documentation links; `git diff --check`; and
-historical benchmark integrity (25/25). The complete 216-test suite and
-resource-intensive builds were not rerun locally. A hosted rerun and
-independent review of its retained artifact remain required.
+The corrected `scripts/m2a2_c1_test_gate.py` now parses each test identity as a
+stateful record and accepts only a complete standalone unittest result marker
+for that active test. It rejects missing, duplicated, malformed, failing,
+errored, skipped, or unexpected-success results; enforces one valid summary,
+exact result/summary count equality, required module coverage, a successful
+test-process exit, the minimum of 216 host tests or 8 reducer integration tests,
+and a final unskipped `OK`. The workflow now captures unittest's stderr result
+stream separately from stdout diagnostics for both suites, while retaining both
+files. The same parser handles the previously merged verbose log format.
+
+Targeted local verification passed: 16 parser regressions plus the Go
+module-path regression (17/17); actual retained run `50057438650` host log
+accepted at 224 tests; fresh static resource admission (exit 0); workflow YAML
+validation; all 11 embedded shell blocks via `bash -n`; Python compilation;
+documentation links; `git diff --check`; and historical benchmark integrity
+(25/25). The complete hosted regression suite, resource-intensive builds,
+distributed compatibility fixtures, and C1 arms were not rerun locally. A new
+hosted run and independent review of its retained artifact remain required.
 
 ## Hosted execution order
 

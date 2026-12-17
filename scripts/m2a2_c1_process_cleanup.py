@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -60,11 +61,12 @@ def _proc_observation(proc_root: Path, pid: int, expected_start: str):
     if actual_start != expected_start:
         return "pid_reused_or_identity_changed", "monitor PID start-time differs from durable identity"
     if state == "Z":
-        return "zombie", None
+        return "zombie", "registered monitor remains an unreaped zombie"
     return "running", "registered monitor is still running"
 
 
-def _active_group_members(proc_root: Path, group_id: int):
+def _visible_group_members(proc_root: Path, group_id: int):
+    """Best-effort attribution used only after the kernel says a PGID exists."""
     members = []
     try:
         entries = list(proc_root.iterdir())
@@ -78,11 +80,39 @@ def _active_group_members(proc_root: Path, group_id: int):
         except FileNotFoundError:
             continue
         except (PermissionError, OSError, ValueError):
-            # A changing or unreadable proc row cannot prove group absence.
+            # When the group exists, an unreadable row prevents attribution.
             return None, "process table contains an unreadable identity"
         if pgid == group_id and state != "Z":
             members.append(int(entry.name))
     return sorted(members), None
+
+
+def _terminated_group_observation(proc_root: Path, group_id: int):
+    """Require durable monitor confirmation and kernel-observed PGID absence.
+
+    killpg(..., 0) is not used as a positive liveness proof: success can mean
+    either a surviving member or numeric PGID reuse, and EPERM is ambiguous.
+    Only ESRCH proves that no process currently belongs to that group. If the
+    group still exists, a /proc scan can identify live members for diagnostics,
+    but the result always fails closed, including reuse and inaccessible state.
+    """
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        return [], None
+    except PermissionError:
+        return None, "permission denied while probing registered process group"
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return [], None
+        return None, f"cannot probe registered process group: {type(exc).__name__}"
+
+    members, scan_error = _visible_group_members(proc_root, group_id)
+    if members:
+        return members, "runner process group still has live members"
+    if scan_error:
+        return None, "registered process group exists and membership is ambiguous: " + scan_error
+    return [], "process group ID still exists; active membership or PGID reuse is ambiguous"
 
 
 def _atomic_json(path: Path, value):
@@ -185,7 +215,7 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
             identity = _read_json(identity_path)
             if (set(identity) != {"task_id", "role", "monitor_pid", "monitor_start_ticks", "status_file"} or
                     identity.get("task_id") != task_id or identity.get("role") != role or
-                    type(identity.get("monitor_pid")) is not int or identity["monitor_pid"] <= 1 or
+                    type(identity.get("monitor_pid")) is not int or not 1 < identity["monitor_pid"] <= 2_147_483_647 or
                     not isinstance(identity.get("monitor_start_ticks"), str) or
                     not identity["monitor_start_ticks"].isdigit() or
                     Path(identity.get("status_file", "")).name != f"{role}-runner-status.json" or
@@ -198,7 +228,7 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
             status = _read_json(status_path)
             if (set(status) != {"monitor_pid", "group_id", "group_stopped"} or
                     status.get("monitor_pid") != pid or type(status.get("group_id")) is not int or
-                    status["group_id"] <= 1 or status["group_id"] == pid or
+                    not 1 < status["group_id"] <= 2_147_483_647 or status["group_id"] == pid or
                     type(status.get("group_stopped")) is not bool):
                 raise ValueError("runner-status identity or fields are contradictory")
             row.update(group_id=status["group_id"], group_stopped=status["group_stopped"])
@@ -208,7 +238,7 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
             row["monitor_observation"] = monitor_state
             if monitor_error:
                 raise ValueError(monitor_error)
-            members, group_error = _active_group_members(proc_root, status["group_id"])
+            members, group_error = _terminated_group_observation(proc_root, status["group_id"])
             row["active_group_members"] = members
             if group_error:
                 raise ValueError(group_error)

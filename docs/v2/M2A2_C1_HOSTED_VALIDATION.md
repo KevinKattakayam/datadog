@@ -337,6 +337,47 @@ Hosted run `50107494877` ([run](https://github.com/KevinKattakayam/datadog/actio
 
 The artifact does not contain the underlying verifier reports. The test harness's `harness()` used `TemporaryDirectory`; it returned from the context (deleting the evidence directory) before unittest printed the assertion failure. The assertions retained only the wrapper error, not `process-cleanup-verification-output.txt` or `host-process-cleanup.json`. This confirms why the exact per-process rejection reason cannot be recovered from that run. It does not establish that `/proc` scanning, PID reuse, reaping, or any particular lifecycle condition caused the failures.
 
-The test-only diagnostic plumbing in `scripts/test_m2a2_c1_infra.py` keeps each harness temporary directory alive through unittest teardown. If any assertion in that test fails, teardown copies an allowlisted set of cleanup reports, registration, launch, identity, and runner-status records before removing the temporary directory. In hosted runs the destination is `c1-artifacts/tests/c1-cleanup-failures/<test-name>-<digest>/harness-NNN/`, inside the workflow's `c1-artifacts/` upload path. Test and harness names are isolated, and an existing bundle is never overwritten. The capture redacts credential-like fields, excludes credential files and process logs, rejects symlinks, and caps source data at 500 KiB per failed harness. A focused regression triggers a real verifier rejection and confirms the failure report reaches the artifact destination before temporary-directory cleanup. The three original integration cases pass locally with the actual lifecycle helpers and verifier, so the hosted discrepancy remains unreproduced. No production verification criterion has been changed in response to this failure; the next hosted artifact is needed to establish the precise process-level reason.
+## Hosted cleanup-verifier rejection: run 50122943231
+
+Hosted run [50122943231](https://github.com/KevinKattakayam/datadog/actions/runs/50122943231)
+ran 261 host tests and failed the same three real C1 process-cleanup
+integrations. The retained failure bundles identify the exact verifier reason:
+`process table contains an unreadable identity`. For each rejected role, its
+durable runner status said `group_stopped=true` and the registered monitor PID
+was absent. The verifier could not reach its group-member result because its
+old `_active_group_members` implementation required every numeric `/proc` row
+to be readable. A transient disappearance or an unrelated inaccessible row
+therefore blocked verification, even though the row might have had no relation
+to the registered task group. A missing `/proc/PID/stat` is treated as a normal
+transient disappearance; other unreadable or malformed rows were not.
+
+The verifier now combines all existing task-owned evidence—complete role
+registration, launch and identity receipts, exact monitor PID/start-time check,
+trusted runner-status binding, and `group_stopped=true`—with a kernel probe of
+the recorded PGID. Only `killpg(group_id, 0)` returning `ESRCH` establishes
+current group absence. Success is never treated as proof: a visible live member
+is reported as such, while an existing but un-attributable group is rejected
+as possible PGID reuse. `EPERM`, other probe errors, a monitor that is present
+or unreaped, missing/contradictory receipts, and evidence-retention errors all
+remain failures. When the PGID is absent, unrelated `/proc` churn is not part
+of the acceptance decision. The `run_bounded.py` monitor's `WNOWAIT` behavior
+keeps the child session-leader PID reserved while it terminates group members;
+the durable `group_stopped` receipt records that cleanup observation. The
+independent post-stop probe occurs after the registered monitor has been
+reaped, and confirms that the PGID no longer exists.
+
+This proof is intentionally conservative around numeric PGID reuse: if a group
+with that number exists at verification time, the report fails even when its
+members cannot be attributed. It does not use `killpg` to signal any process.
+The check is about the registered process group and does not claim to find a
+process that deliberately escaped its session. New regressions cover unrelated
+malformed/transient proc rows, confirmed absence, a visible live member,
+permission denial, PGID reuse ambiguity, changed monitor identity, zombie
+monitor state, registration/status contradictions, and evidence-retention
+failure. The three end-to-end lifecycle integrations continue to launch and
+stop real task-owned processes. Hosted rerun is required to confirm behavior
+on the GitHub runner; no distributed C1 execution occurred in run 50122943231.
+
+At the diagnostic-only revision, `scripts/test_m2a2_c1_infra.py` kept each harness temporary directory alive through unittest teardown. If an assertion failed, teardown copied an allowlisted set of cleanup reports, registration, launch, identity, and runner-status records before removing the temporary directory. In hosted runs the destination was `c1-artifacts/tests/c1-cleanup-failures/<test-name>-<digest>/harness-NNN/`, inside the workflow's `c1-artifacts/` upload path. Test and harness names were isolated, and an existing bundle was never overwritten. The capture redacted credential-like fields, excluded credential files and process logs, rejected symlinks, and capped source data at 500 KiB per failed harness. This retained artifact evidence enabled the verifier correction documented above; the diagnostic-only change itself did not alter production verification criteria.
 
 After run `50107494877`, local follow-up validation passed: the focused C1 cleanup/infrastructure/fixture/measurement set (49/49), the three formerly failing integration cases rerun individually (3/3), sampler and evidence-infrastructure tests plus selected M1B lifecycle compatibility tests (38/38), and static admission (0.25 GiB estimate, 2 GiB reserve). The artifact-plumbing revision then passed all C1 infrastructure tests (22/22), including the three original integration cases and failure-report upload-path, redaction, cap, and collision checks. Python compilation, Bash syntax, YAML parsing, the workflow artifact-upload contract, all 11 embedded shell checks, documentation links, `git diff --check`, and historical benchmark integrity (25/25) passed. The hosted failure remains unclassified below the shared cleanup-verification error because its detailed reports were deleted by the previous harness; the local runs did not reproduce it. This diagnostic plumbing preserves those reports in the next hosted artifact without changing production cleanup behavior.

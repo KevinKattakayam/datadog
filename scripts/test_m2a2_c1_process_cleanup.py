@@ -108,6 +108,72 @@ class C1ProcessCleanupVerifierTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertTrue(any("start-time differs" in reason for reason in result["reasons"]))
 
+    def test_unrelated_proc_churn_and_malformed_rows_do_not_block_absent_group_proof(self):
+        # The kernel's ESRCH result is scoped to the registered PGID. An
+        # unrelated malformed proc row is outside that proof.
+        (self.proc / "920001").mkdir()
+        (self.proc / "920001" / "stat").write_text("malformed transient row\n")
+        result = self.verify()
+        self.assertTrue(result["verified"], result["reasons"])
+        self.assertTrue(all(row["active_group_members"] == [] for row in result["processes"]))
+
+    def test_unrelated_process_disappearing_during_probe_does_not_block_cleanup(self):
+        unrelated = self.proc / "920001"
+        unrelated.mkdir()
+        (unrelated / "stat").write_text(_proc_stat(920001, pgid=920001, start="100"))
+
+        def process_exits(_group_id, _signal):
+            if unrelated.exists():
+                (unrelated / "stat").unlink()
+                unrelated.rmdir()
+            raise ProcessLookupError
+
+        with patch("m2a2_c1_process_cleanup.os.killpg", side_effect=process_exits):
+            result = self.verify()
+        self.assertTrue(result["verified"], result["reasons"])
+
+    def test_live_registered_group_member_fails(self):
+        group = 910002
+        (self.proc / "920001").mkdir()
+        (self.proc / "920001" / "stat").write_text(
+            _proc_stat(920001, pgid=group, start="100"))
+        with patch("m2a2_c1_process_cleanup.os.killpg", return_value=None):
+            result = self.verify()
+        self.assertFalse(result["verified"])
+        self.assertTrue(any("still has live members" in reason for reason in result["reasons"]))
+        self.assertIn(920001, next(row for row in result["processes"]
+                                  if row["role"] == "processor")["active_group_members"])
+
+    def test_group_id_reuse_or_unattributable_presence_fails_closed(self):
+        # killpg success proves only that this numeric group exists. It cannot
+        # distinguish a task descendant from a newly reused PGID.
+        with patch("m2a2_c1_process_cleanup.os.killpg", return_value=None):
+            result = self.verify()
+        self.assertFalse(result["verified"])
+        self.assertTrue(any("PGID reuse is ambiguous" in reason for reason in result["reasons"]))
+
+    def test_existing_group_with_unreadable_proc_membership_fails_ambiguous(self):
+        (self.proc / "920001").mkdir()
+        (self.proc / "920001" / "stat").write_text("unreadable or malformed\n")
+        with patch("m2a2_c1_process_cleanup.os.killpg", return_value=None):
+            result = self.verify()
+        self.assertFalse(result["verified"])
+        self.assertTrue(any("membership is ambiguous" in reason for reason in result["reasons"]))
+
+    def test_permission_failure_while_probing_group_is_ambiguous(self):
+        with patch("m2a2_c1_process_cleanup.os.killpg", side_effect=PermissionError()):
+            result = self.verify()
+        self.assertFalse(result["verified"])
+        self.assertTrue(any("permission denied" in reason for reason in result["reasons"]))
+
+    def test_unreaped_monitor_zombie_is_not_complete_cleanup(self):
+        pid = 900001
+        (self.proc / str(pid)).mkdir()
+        (self.proc / str(pid) / "stat").write_text(_proc_stat(pid, state="Z", start="50"))
+        result = self.verify()
+        self.assertFalse(result["verified"])
+        self.assertTrue(any("unreaped zombie" in reason for reason in result["reasons"]))
+
     def test_unstopped_or_contradictory_group_evidence_fails(self):
         status_path = self.task_root / "processor-runner-status.json"
         status = json.loads(status_path.read_text())
@@ -121,7 +187,8 @@ class C1ProcessCleanupVerifierTests(unittest.TestCase):
         group = 910002
         (self.proc / "920001").mkdir()
         (self.proc / "920001" / "stat").write_text(_proc_stat(920001, pgid=group, start="100"))
-        result = self.verify()
+        with patch("m2a2_c1_process_cleanup.os.killpg", return_value=None):
+            result = self.verify()
         self.assertFalse(result["verified"])
         self.assertTrue(any("live members" in reason for reason in result["reasons"]))
 

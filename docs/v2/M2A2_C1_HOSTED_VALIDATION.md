@@ -1,12 +1,27 @@
 # M2A-2 C1 hosted validation candidate
 
-Status: **prepared and locally reviewed; not published, dispatched, or run**.
+Status: **candidate was published and its first hosted attempt was blocked by a
+workflow SDK module-directory defect; correction is prepared locally and has
+not yet been published or rerun**.
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
 master, or development-branch trigger. The fixed concurrency group prevents
 overlapping runs, and cancellation does not replace a run already in progress.
-The candidate branch publication command is intentionally held for review.
+
+## First hosted attempt and correction
+
+Hosted run `50048118436` (job `154287282652`) verified static admission and
+passed the 215 host regressions, ingestor Go tests, reducer Go tests, Rust tests
+(74 passed, 2 ignored), benchmark integrity, and fallback cleanup. The SDK Go
+suite failed before production builds because the workflow ran
+`(cd sdk && go test -p 1 -count=1 ./...)`, while the module is at `sdk/go/go.mod`.
+Consequently production builds and both distributed calibration arms were
+skipped and the final calibration outcome was `BLOCKED`. The correction changes
+that command to `(cd sdk/go && go test -p 1 -count=1 ./...)` and adds a small
+workflow-path regression asserting every Go test/build command starts in a
+directory containing its module. This correction has not been pushed or run on
+GitHub; local checks do not validate a hosted rerun.
 
 ## Hosted execution order
 

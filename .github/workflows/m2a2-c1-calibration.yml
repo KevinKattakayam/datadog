@@ -64,13 +64,13 @@ jobs:
         run: |
           set +e
           export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/c1-pycache"
-          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
+          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
           compile_rc=$?
           python3 -m unittest -v \
             scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py \
             scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py \
             scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py \
-            scripts/test_m2a2_c1_measure.py scripts/test_m2_resource_sample.py \
+            scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m2_resource_sample.py \
             scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py \
             scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py \
             scripts/test_m1c_read_service.py scripts/test_m1b_ci_lifecycle.py \
@@ -103,7 +103,7 @@ jobs:
           if [ "$go_admission" -eq 0 ]; then
             (cd ingestor && go test -p 1 -count=1 ./...) > c1-artifacts/tests/ingestor-go-tests.txt 2>&1
             ingestor_rc=$?
-            (cd sdk && go test -p 1 -count=1 ./...) > c1-artifacts/tests/sdk-go-tests.txt 2>&1
+            (cd sdk/go && go test -p 1 -count=1 ./...) > c1-artifacts/tests/sdk-go-tests.txt 2>&1
             sdk_rc=$?
             (cd tools/m1c-reducer && go test -p 1 -count=1 ./...) > c1-artifacts/tests/reducer-go-tests.txt 2>&1
             reducer_rc=$?

@@ -65,7 +65,8 @@ def make_reducer(snapshot, directory, revision=REV):
     (directory.parent/"reducer-result-path.txt").write_text("/tmp/task/rebuilds-c1/"+rebuild.name+"\n")
     return rebuild
 
-def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False):
+def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False,
+                  alter_ledger_payload=False):
     root.mkdir(parents=True)
     task=TASK if arm=="steady" else "m2a2-c1-burst-ci.Ab12Cd"
     run=task.rsplit(".",1)[1];timestamp=1_700_000_000;topic=task+".raw"
@@ -76,11 +77,16 @@ def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False):
     config=Path(__file__).with_name("m2a2_c1_manifest_config.json").read_bytes()
     (root/"registered-manifest-config.json").write_bytes(config)
     start=1000.0;offers=[];broker=[];ledger=[];coord_by_id={}
+    clock_anchor={"unix_ns":timestamp*1_000_000_000,
+                  "monotonic_ns":int(start*1_000_000_000),"uncertainty_ns":1000}
     for i,item in enumerate(manifest["records"]):
         event=json.loads(item["body"]);digest=semantic_hash(event,"tenant-a")
         response=b'{"accepted":1}'
         offset=(1599-i if permute_offsets else i)
-        full={**event,"tenant_id":"tenant-a","payload_hash":digest}
+        offset_seconds=schedule(arm)[i];sent=start+offset_seconds;completed=sent+0.010
+        ingested_at_ms=timestamp*1000+int(offset_seconds*1000)+5
+        full={**event,"tenant_id":"tenant-a","payload_hash":digest,
+              "identity_kind":"client","ingested_at_ms":ingested_at_ms}
         payload=compact(full)+b"\n"
         headers={k:base64.b64encode(v.encode()).decode() for k,v in {
           "tenant_id":"tenant-a","schema_version":"2","source_topic_generation":GEN}.items()}
@@ -90,11 +96,14 @@ def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False):
         event_row=attempt(i+1,item["event_id"],float(event["value"]),tenant="tenant-a",offset=offset,
           generation=GEN,timestamp=timestamp*1000,name=event["name"],unit=event["unit"],host=event["host"],
           tags=event["tags"],topic=topic)
-        event_row["payload_json"]=payload.decode()
+        event_row["ingestion_ts_ms"]=ingested_at_ms
+        ledger_payload=payload.decode()
+        if alter_ledger_payload and i==0:
+            ledger_payload=ledger_payload.replace(",", ", ", 1)
+        event_row["payload_json"]=ledger_payload
         ledger.append(event_row)
-        offset_seconds=schedule(arm)[i];sent=start+offset_seconds
         offers.append({"event_id":item["event_id"],"scheduled_offset_seconds":offset_seconds,
-          "scheduled_monotonic":sent,"offered_monotonic":sent,"completed_monotonic":sent+0.001,
+          "scheduled_monotonic":sent,"offered_monotonic":sent,"completed_monotonic":completed,
           "acknowledgement":"acknowledged","http_status":202,"response_bytes_observed":len(response),
           "response_sha256":sha(response),"response_complete":True,
           "response_body_base64":base64.b64encode(response).decode(),"sender_error":None})
@@ -113,15 +122,20 @@ def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False):
     frontiers=[{"topic":topic,"generation":GEN,"partition":0,"log_end_next_offset":1600,"committed_next_offset":1600},
       {"topic":task+".alerts","generation":alertgen,"partition":0,"log_end_next_offset":0},
       {"topic":task+".dlq","generation":dlqgen,"partition":0,"log_end_next_offset":0}]
-    (root/"frontier-current.json").write_bytes(compact({"version":1,"task_id":task,"observed_unix_ns":2,"frontiers":frontiers})+b"\n")
+    (root/"frontier-current.json").write_bytes(compact({"version":1,"task_id":task,
+      "observed_unix_ns":2_100_000_000,"frontiers":frontiers})+b"\n")
+    ledger_observed=1_500_000_000
     (root/"drain-result.json").write_bytes(compact({"version":1,"task_id":task,"drained":True,
-      "drain_started_unix_ns":1,"completed_unix_ns":2,"final_frontiers":frontiers,
-      "ledger":{"version":1,"task_id":task,"physical_attempts":len(ledger),"distinct_sources":1600}})+b"\n")
-    (root/"ledger-count-final.json").write_bytes(compact({"version":1,"task_id":task,"physical_attempts":len(ledger),"distinct_sources":1600})+b"\n")
+      "drain_started_unix_ns":1_000_000_000,"completed_unix_ns":2_000_000_000,"final_frontiers":frontiers,
+      "ledger":{"version":1,"task_id":task,"observed_unix_ns":ledger_observed,
+                "physical_attempts":len(ledger),"distinct_sources":1600}})+b"\n")
+    (root/"ledger-count-final.json").write_bytes(compact({"version":1,"task_id":task,
+      "observed_unix_ns":ledger_observed,"physical_attempts":len(ledger),"distinct_sources":1600})+b"\n")
     stages=[{"name":name,"status":"PASS"} for name in ("admission","manifest","task","services","readiness",
       "clients","sampler","offer","drain","capture","sampler_shutdown")]
     outcome={"version":1,"task_id":task,"arm":arm,"status":"FIXTURE_COMPLETE_UNRECONCILED","cleanup":"PASS",
       "manifest":"manifest.json","stages":stages,
+      "schedule_clock_anchor":clock_anchor,
       "schedule_elapsed_seconds":80.0,
       "receipts":"offer-receipts.json","capture":{"topic_generation":GEN,"partition_count":1,
       "coordinates":[{"partition":0,"offset":i} for i in range(1600)]}}
@@ -140,6 +154,35 @@ def build_fixture(root, *, arm="steady", retry=False, permute_offsets=False):
     return root
 
 
+def mutate_first_broker_event(root, update):
+    path=root/"broker-records.jsonl"
+    rows=[json.loads(line) for line in path.read_text().splitlines()]
+    event=json.loads(base64.b64decode(rows[0]["payload_base64"]))
+    update(event)
+    rows[0]["payload_base64"]=base64.b64encode(compact(event)+b"\n").decode()
+    path.write_bytes(b"".join(compact(row)+b"\n" for row in rows))
+
+
+def mutate_first_broker_raw(root, update):
+    path=root/"broker-records.jsonl"
+    rows=[json.loads(line) for line in path.read_text().splitlines()]
+    raw=base64.b64decode(rows[0]["payload_base64"])
+    rows[0]["payload_base64"]=base64.b64encode(update(raw)).decode()
+    path.write_bytes(b"".join(compact(row)+b"\n" for row in rows))
+
+
+def snapshot_payloads(root):
+    snapshot=next((root/"snapshots").glob("snapshot-*"))
+    manifest=json.loads((snapshot/"manifest.json").read_text())
+    result={}
+    for item in manifest["semantic"]["chunks"]:
+        for line in (snapshot/item["path"]).read_text().splitlines():
+            row=json.loads(line)
+            coord=(row["source_partition"],row["source_offset"])
+            result[coord]=row["payload_json"].encode("utf-8")
+    return result
+
+
 class C1IndependentOracleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -153,8 +196,13 @@ class C1IndependentOracleTests(unittest.TestCase):
         out=Path(td.name)/"evidence";shutil.copytree(self.base,out);return out
     def eval(self,root): return reconcile(root)
     def test_valid_complete_full_size_1600_identity_fixture_passes(self):
-        report=self.eval(self.copy())
+        root=self.copy(); report=self.eval(root)
         self.assertEqual(report["correctness_outcome"],"PASS",report["reasons"])
+        rows=[json.loads(line) for line in (root/"broker-records.jsonl").read_text().splitlines()]
+        event=json.loads(base64.b64decode(rows[0]["payload_base64"]))
+        self.assertEqual(event["identity_kind"],"client")
+        self.assertIs(type(event["ingested_at_ms"]),int)
+        self.assertEqual(len(rows),1600)
         self.assertEqual(report["membership"]["broker_count"],1600)
         self.assertEqual(report["membership"]["canonical_count"],1600)
         self.assertEqual(report["aggregates"]["windows"],["day","hour"])
@@ -184,6 +232,72 @@ class C1IndependentOracleTests(unittest.TestCase):
         report=self.eval(root)
         self.assertEqual(report["correctness_outcome"],"PASS",report["reasons"])
         self.assertEqual(report["fixture"]["arm"],"burst")
+
+    def test_synthetic_broker_events_match_actual_production_wire_and_ledger_bytes(self):
+        root=self.copy()
+        report=self.eval(root)
+        self.assertEqual(report["correctness_outcome"],"PASS",report["reasons"])
+        snapshot=snapshot_payloads(root)
+        broker={}
+        for line in (root/"broker-records.jsonl").read_text().splitlines():
+            row=json.loads(line)
+            broker[(row["partition"],row["offset"])]=base64.b64decode(row["payload_base64"])
+        self.assertEqual(snapshot,broker)
+
+    def test_missing_and_invalid_production_identity_kind_fail(self):
+        mutations=(lambda event:event.pop("identity_kind"),
+                   lambda event:event.update(identity_kind="legacy"),
+                   lambda event:event.update(identity_kind=2))
+        for mutate in mutations:
+            root=self.copy();mutate_first_broker_event(root,mutate)
+            report=self.eval(root)
+            self.assertEqual(report["correctness_outcome"],"FAIL")
+
+    def test_missing_and_invalid_ingested_at_ms_fail_closed(self):
+        mutations=(lambda event:event.pop("ingested_at_ms"),
+                   lambda event:event.update(ingested_at_ms="1797520568542"),
+                   lambda event:event.update(ingested_at_ms=True),
+                   lambda event:event.update(ingested_at_ms=1.5),
+                   lambda event:event.update(ingested_at_ms=None),
+                   lambda event:event.update(ingested_at_ms=0),
+                   lambda event:event.update(ingested_at_ms=-1),
+                   lambda event:event.update(ingested_at_ms=253402300800000),
+                   lambda event:event.update(ingested_at_ms=10**100))
+        for mutate in mutations:
+            root=self.copy();mutate_first_broker_event(root,mutate)
+            self.assertEqual(self.eval(root)["correctness_outcome"],"FAIL")
+
+    def test_ingested_at_ms_must_fall_inside_offer_ack_clock_bridge(self):
+        root=self.copy()
+        mutate_first_broker_event(root,lambda event:event.update(ingested_at_ms=1700000010000))
+        report=self.eval(root)
+        self.assertEqual(report["correctness_outcome"],"FAIL")
+        self.assertIn("outside its authenticated offer/ack interval",report["reasons"][0])
+
+    def test_unexpected_missing_semantic_fields_and_changed_trust_values_fail(self):
+        mutations=(lambda event:event.update(unregistered="field"),
+                   lambda event:event.pop("name"),
+                   lambda event:event.update(tenant_id="tenant-b"),
+                   lambda event:event.update(payload_hash="sha256:scalar-v2:"+"0"*64),
+                   lambda event:event.update(timestamp=True),
+                   lambda event:event.update(tags={"shape":1}))
+        for mutate in mutations:
+            root=self.copy();mutate_first_broker_event(root,mutate)
+            self.assertEqual(self.eval(root)["correctness_outcome"],"FAIL")
+
+    def test_duplicate_json_keys_in_broker_payload_fail(self):
+        root=self.copy()
+        mutate_first_broker_raw(root,lambda raw:raw.replace(
+            b'"identity_kind":"client"',
+            b'"identity_kind":"client","identity_kind":"client"',1))
+        self.assertEqual(self.eval(root)["correctness_outcome"],"FAIL")
+
+    def test_changed_physical_ledger_payload_bytes_fail_against_original_broker_bytes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=build_fixture(Path(td)/"altered-ledger",alter_ledger_payload=True)
+            report=self.eval(root)
+            self.assertEqual(report["correctness_outcome"],"FAIL")
+            self.assertIn("physical ledger attempt differs from original broker source",report["reasons"][0])
     def test_physical_retry_attempt_does_not_create_duplicate_logical_effect(self):
         td=tempfile.TemporaryDirectory();self.addCleanup(td.cleanup);root=build_fixture(Path(td.name)/"retry",retry=True)
         report=self.eval(root)
@@ -252,6 +366,14 @@ class C1IndependentOracleTests(unittest.TestCase):
         root=self.copy();p=root/"frontier-current.json";d=json.loads(p.read_text());d["frontiers"][0]["committed_next_offset"]=1599
         p.write_text(json.dumps(d));p=root/"drain-result.json";r=json.loads(p.read_text());r["final_frontiers"][0]["committed_next_offset"]=1599;p.write_text(json.dumps(r))
         self.assertEqual(self.eval(root)["correctness_outcome"],"INCOMPLETE")
+
+    def test_durable_count_observation_timestamps_are_required_and_reconciled(self):
+        root=self.copy();p=root/"drain-result.json";d=json.loads(p.read_text())
+        d["ledger"].pop("observed_unix_ns");p.write_text(json.dumps(d))
+        self.assertEqual(self.eval(root)["correctness_outcome"],"FAIL")
+        root=self.copy();p=root/"ledger-count-final.json";d=json.loads(p.read_text())
+        d["observed_unix_ns"]+=1;p.write_text(json.dumps(d))
+        self.assertEqual(self.eval(root)["correctness_outcome"],"FAIL")
     def test_incorrect_count_sum_min_max_average_reducer_outputs_fail(self):
         for field,value in (("count",1599),("sum_bits","0000000000000000"),("min_bits","0000000000000000"),
                             ("max_bits","0000000000000000"),("average_bits","0000000000000000")):

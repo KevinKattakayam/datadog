@@ -337,7 +337,8 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
         required_harness = {"scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
                             "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                             "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
-                            "scripts/resource_preflight.py", "scripts/m2a2_c1_manifest_config.json"}
+                            "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
+                            "scripts/m2a2_c1_manifest_config.json"}
         if set(harness) != required_harness:
             raise InvalidEvidence("fixture harness provenance inventory differs from the registered adapter")
         for name, digest in harness.items():

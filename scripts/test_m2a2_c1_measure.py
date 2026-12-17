@@ -75,7 +75,8 @@ def build_measurement_arm(root, arm):
     harness_names = ("scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
                      "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
                      "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
-                     "scripts/resource_preflight.py", "scripts/m2a2_c1_manifest_config.json")
+                     "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
+                     "scripts/m2a2_c1_manifest_config.json")
     harness = {name: digest((ROOT / name).read_bytes()) for name in harness_names}
     anchor_unix = START_UNIX * 1_000_000_000
     anchor_mono = int(START_MONO * 1_000_000_000)
@@ -231,6 +232,17 @@ class C1FullMeasurementEvidenceTests(unittest.TestCase):
             self.assertEqual(1600, result["measurements"]["durable_membership_count"])
             self.assertEqual(81, result["coverage"]["qualifying_process_samples"])
             self.assertEqual([True], result["measurements"]["cgroup"]["scope_shared_with_sampler"])
+
+    def test_registered_workflow_gate_digest_is_required_by_measurement_provenance(self):
+        from m2a2_c1_measure import evaluate_arm
+        package = build_measurement_arm(self.root / "steady", "steady")
+        outcome_path = package / "outcome.json"
+        outcome = json.loads(outcome_path.read_text())
+        outcome["harness_sha256"].pop("scripts/m2a2_c1_workflow_gate.py")
+        write_json(outcome_path, outcome)
+        result = evaluate_arm(package)
+        self.assertEqual("FAIL", result["measurement_outcome"])
+        self.assertIn("harness provenance inventory", result["reasons"][0])
 
     def test_full_size_matched_pair_cli_and_repeated_reports_are_deterministic(self):
         steady = build_measurement_arm(self.root / "steady", "steady")

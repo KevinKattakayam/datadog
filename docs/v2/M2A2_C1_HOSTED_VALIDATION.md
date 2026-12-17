@@ -1,15 +1,63 @@
 # M2A-2 C1 hosted validation candidate
 
-Status: **candidate has hosted attempt 50076755517. Host, Go/Rust unit,
-reducer, production-build, C5, and S0/S1 gates passed. The first C1 steady arm
-failed during authenticated topic-generation startup; verified local
-corrections are pending targeted validation and publication. C1 distributed
-calibration remains unaccepted, and M2A-2 remains NOT ACCEPTED.**
+Status: **hosted attempt 50083963339 completed the steady workload with 1,600
+acknowledged identities and a 1,600/1,600 committed/log-end frontier, then the
+independent correctness oracle rejected the production broker envelope. The
+original hosted correctness result was FAIL and burst was not started. A
+corrected local replay of the retained, unchanged steady evidence now passes
+correctness, while measurement evaluation is INCONCLUSIVE because the retained
+artifact lacks `host-process-cleanup.json`. This is a retrospective source
+correction and evidence check, not a new hosted success. Calibration feasibility
+is not established; M2A-2 remains NOT ACCEPTED.**
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
 master, or development-branch trigger. The fixed concurrency group prevents
 overlapping runs, and cancellation does not replace a run already in progress.
+
+## Production broker-envelope mismatch: run 50083963339
+
+Hosted run [50083963339](https://github.com/KevinKattakayam/datadog/actions/runs/50083963339)
+passed admission, 240 host tests, Go/Rust/reducer tests, production builds, C5,
+and S0/S1. Its steady arm completed all 1,600 offers and acknowledgements, and
+the observed committed-next/log-end frontier was 1,600/1,600. The independent
+oracle then returned correctness `FAIL` because its exact Kafka field set did
+not include the two fields emitted by production `PrepareEnvelope`:
+`identity_kind` and `ingested_at_ms`. The adapter records `identity_kind` as
+`client` for ID-bearing scalar-v2 events and records the boundary attempt time
+as integer Unix milliseconds. That field is excluded from semantic hashing,
+but it remains part of the exact broker envelope.
+
+The oracle now requires the exact production scalar-v2 field set and JSON types,
+requires `identity_kind="client"`, and checks each integer `ingested_at_ms`
+against that identity's offered/acknowledged monotonic interval bridged to Unix
+time by the fixture's bracketed clock anchor and its measured uncertainty. It
+continues to independently recompute semantic hashes, verify the trusted
+tenant and source-generation header, reject duplicate JSON keys and unknown or
+missing fields, and compare original broker bytes with physical ledger payload
+bytes. Synthetic steady and burst fixtures now emit this production-shaped
+envelope and matching ledger bytes.
+
+Replaying the retained original steady evidence exposed one additional exact
+receipt mismatch: both the drain's ledger receipt and `ledger-count-final.json`
+contain `observed_unix_ns`. The oracle now requires and cross-checks that
+timestamp between drain start/completion, the final count receipt, and the
+observed frontier. This is a separate evidence-contract correction; it does
+not change membership or correctness expectations.
+
+The corrected oracle was run against the retained artifact without modifying
+it and returned correctness `PASS` across all ten invariants, including exact
+1,600 broker membership, durable/canonical membership, snapshot integrity,
+hour/day aggregates, and reducer provenance/results. The measurement evaluator
+initially exposed a separate provenance inventory mismatch: the actual
+registered fixture digest inventory includes
+`scripts/m2a2_c1_workflow_gate.py`, but the measurement evaluator's required
+inventory omitted it. That exact required digest was added without weakening
+digest verification. Re-evaluation then reached the retained lifecycle checks
+and returned `INCONCLUSIVE` because the original artifact lacks required
+`host-process-cleanup.json`; no measurement `PASS` is claimed. The original
+hosted oracle failure and stopped pair remain the run's outcome; this replay
+does not start burst or retroactively make the hosted calibration feasible.
 
 ## First hosted attempt and correction
 

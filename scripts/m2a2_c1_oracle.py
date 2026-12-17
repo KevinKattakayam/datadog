@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -82,6 +83,43 @@ def _jsonl(path: Path):
         except (UnicodeError, json.JSONDecodeError) as exc:
             raise ContradictoryEvidence(f"malformed JSONL row in {path.name}:{number}") from exc
     return rows
+
+
+def _clock_anchor(outcome: dict) -> tuple[int, int, int]:
+    anchor = outcome.get("schedule_clock_anchor")
+    if not isinstance(anchor, dict) or set(anchor) != {"unix_ns", "monotonic_ns", "uncertainty_ns"}:
+        raise IncompleteEvidence("offer-to-ingestion clock bridge is missing")
+    unix_ns, monotonic_ns, uncertainty_ns = (anchor.get("unix_ns"), anchor.get("monotonic_ns"),
+                                              anchor.get("uncertainty_ns"))
+    if (type(unix_ns) is not int or unix_ns <= 0 or type(monotonic_ns) is not int or
+            monotonic_ns <= 0 or type(uncertainty_ns) is not int or
+            not 0 <= uncertainty_ns <= 10_000_000):
+        raise ContradictoryEvidence("offer-to-ingestion clock bridge is invalid or too uncertain")
+    return unix_ns, monotonic_ns, uncertainty_ns
+
+
+def _validate_ingestion_time(value, offer, anchor):
+    if type(value) is not int or not 0 < value <= 253_402_300_799_999:
+        raise ContradictoryEvidence("broker ingested_at_ms is not a supported integer timestamp")
+    unix_ns, monotonic_ns, uncertainty_ns = anchor
+    offered, completed = offer.get("offered_monotonic"), offer.get("completed_monotonic")
+    if (type(offered) not in (int, float) or type(completed) not in (int, float) or
+            not math.isfinite(offered) or not math.isfinite(completed) or completed < offered):
+        raise ContradictoryEvidence("ingestion timestamp has no valid bounded offer timing")
+
+    def wall_ns(monotonic_seconds):
+        return unix_ns + round(monotonic_seconds * 1_000_000_000 - monotonic_ns)
+
+    # PrepareEnvelope runs after the authenticated HTTP request reaches the
+    # ingestor and before Kafka acknowledgement returns. UnixMilli truncates
+    # sub-millisecond precision; allow that quantization plus the measured
+    # clock-pairing uncertainty on both boundaries.
+    margin = uncertainty_ns + 2_000_000
+    lower = wall_ns(offered) - margin
+    upper = wall_ns(completed) + margin
+    observed = value * 1_000_000
+    if not lower <= observed <= upper:
+        raise ContradictoryEvidence("broker ingested_at_ms falls outside its authenticated offer/ack interval")
 
 
 def _tree_size(root: Path, exclude: Path | None = None) -> int:
@@ -218,6 +256,7 @@ def reconcile(evidence_dir: Path, *, report_path: Path | None = None) -> dict:
             raise IncompleteEvidence("fixture outcome is missing required lifecycle stage receipts")
         if outcome.get("receipts") != "offer-receipts.json":
             raise ContradictoryEvidence("fixture outcome does not bind retained offer receipts")
+        clock_anchor = _clock_anchor(outcome)
         report["invariants"].append(_row_result("fixture_completion_and_cleanup", "PASS"))
 
         receipts_doc = _json(_required(root, "offer-receipts.json"))
@@ -332,15 +371,32 @@ def reconcile(evidence_dir: Path, *, report_path: Path | None = None) -> dict:
             ident=event.get("event_id") if isinstance(event,dict) else None
             if ident not in expected_ids:
                 unexpected_ids.append(ident);continue
-            expected_wire_fields={"schema_version","event_id","name","host","unit","value","timestamp",
-                                  "tags","tenant_id","payload_hash"}
+            expected_wire_fields={"schema_version","event_id","identity_kind","ingested_at_ms",
+                                  "name","host","unit","value","timestamp","tags",
+                                  "tenant_id","payload_hash"}
             if set(event)!=expected_wire_fields:
                 raise ContradictoryEvidence("broker event schema has missing or unexpected fields")
+            if (type(event.get("schema_version")) is not int or event["schema_version"] != 2 or
+                    not isinstance(event.get("event_id"), str) or
+                    event.get("identity_kind") != "client" or
+                    not isinstance(event.get("name"), str) or not isinstance(event.get("host"), str) or
+                    not isinstance(event.get("unit"), str) or
+                    type(event.get("value")) not in (int, float) or
+                    not math.isfinite(event["value"]) or type(event.get("timestamp")) is not int or
+                    not isinstance(event.get("tags"), dict) or
+                    any(not isinstance(k, str) or not isinstance(v, str)
+                        for k, v in event["tags"].items()) or
+                    not isinstance(event.get("tenant_id"), str) or
+                    not isinstance(event.get("payload_hash"), str)):
+                raise ContradictoryEvidence("broker scalar-v2 envelope has invalid field types or identity metadata")
             if ident in broker_by_id: raise ContradictoryEvidence("duplicate broker logical identity")
             expected=json.loads(event_by_id[ident]["body"])
-            for field in ("schema_version","event_id","name","host","unit","value","timestamp","tags"):
+            for field in ("schema_version","event_id","name","host","unit","timestamp","tags"):
                 if event.get(field)!=expected[field]:
                     raise ContradictoryEvidence(f"broker semantic payload differs from manifest: {field}")
+            if float(event["value"]) != float(expected["value"]):
+                raise ContradictoryEvidence("broker semantic payload differs from manifest: value")
+            _validate_ingestion_time(event["ingested_at_ms"], receipts_by_id[ident], clock_anchor)
             digest=semantic_hash(expected,TENANT)
             if event.get("tenant_id")!=TENANT or event.get("payload_hash")!=digest or event_by_id[ident]["semantic_hash"]!=digest:
                 raise ContradictoryEvidence("trusted tenant or semantic identity hash mismatch")
@@ -389,8 +445,10 @@ def reconcile(evidence_dir: Path, *, report_path: Path | None = None) -> dict:
                 type(drain.get("drain_started_unix_ns")) is not int or
                 type(drain.get("completed_unix_ns")) is not int or
                 not drain["drain_started_unix_ns"]<drain["completed_unix_ns"]<=frontier_doc["observed_unix_ns"] or
-                not isinstance(ledger_drain,dict) or set(ledger_drain)!={"version","task_id","physical_attempts","distinct_sources"} or
+                not isinstance(ledger_drain,dict) or set(ledger_drain)!={"version","task_id","observed_unix_ns","physical_attempts","distinct_sources"} or
                 ledger_drain.get("version")!=1 or ledger_drain.get("task_id")!=task or
+                type(ledger_drain.get("observed_unix_ns")) is not int or
+                not drain["drain_started_unix_ns"]<ledger_drain["observed_unix_ns"]<=drain["completed_unix_ns"] or
                 type(ledger_drain.get("physical_attempts")) is not int or ledger_drain["physical_attempts"]<POPULATION or
                 ledger_drain.get("distinct_sources")!=POPULATION):
             raise ContradictoryEvidence("drain completion or ledger receipt is malformed or stale")
@@ -495,7 +553,11 @@ def reconcile(evidence_dir: Path, *, report_path: Path | None = None) -> dict:
             raise ContradictoryEvidence("stopped processor identity does not match sealed snapshot quiet point")
         physical,sources,canonical,conflicts=_snapshot_rows(snapshot,verified)
         ledger_count=_json(_required(root,"ledger-count-final.json"))
-        if (ledger_count.get("task_id")!=task or ledger_count.get("distinct_sources")!=POPULATION or
+        if (set(ledger_count)!={"version","task_id","observed_unix_ns","physical_attempts","distinct_sources"} or
+                ledger_count.get("version")!=1 or ledger_count.get("task_id")!=task or
+                type(ledger_count.get("observed_unix_ns")) is not int or
+                ledger_count.get("observed_unix_ns")!=ledger_drain["observed_unix_ns"] or
+                ledger_count.get("distinct_sources")!=POPULATION or
                 ledger_count.get("physical_attempts")!=len(physical) or len(physical)<POPULATION):
             raise ContradictoryEvidence("durable ledger count receipt disagrees with sealed physical rows")
         expected_source_coords={(TENANT,topic,generation,1,0,row["coordinate"][2])

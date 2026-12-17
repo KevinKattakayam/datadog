@@ -1,8 +1,8 @@
 # M2A-2 C1 hosted validation candidate
 
-Status: **candidate was published and its first hosted attempt was blocked by a
-workflow SDK module-directory defect; correction is prepared locally and has
-not yet been published or rerun**.
+Status: **candidate was published; hosted attempts 50048118436 and 50051047259
+were blocked by sequential workflow defects. A targeted correction is prepared
+locally and has not yet been published or rerun**.
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
@@ -22,6 +22,35 @@ that command to `(cd sdk/go && go test -p 1 -count=1 ./...)` and adds a small
 workflow-path regression asserting every Go test/build command starts in a
 directory containing its module. This correction has not been pushed or run on
 GitHub; local checks do not validate a hosted rerun.
+
+The next hosted attempt, run `50051047259` (commit
+`be6941f683804aae5499fd2aefaef4c6b25490cd`), passed static admission and all
+216 host tests, including the SDK module-path regression. The host gate then
+failed because it still required the exact summary `Ran 215 tests`; the added
+regression made the real count 216. The run correctly ended `BLOCKED`, and the
+Go/Rust unit suites, builds, compatibility fixtures, and C1 arms were skipped.
+Its retained artifact confirms `host_tests=0`, the 216-test `OK` summary,
+benchmark and cleanup success, and the workflow-level `BLOCKED` outcome.
+
+The local correction replaces the exact count checks for the host suite and
+eight-case reducer integration with `scripts/m2a2_c1_test_gate.py`. It requires
+a zero test-process exit, exactly one valid unittest completion summary, an
+unskipped `OK`, matching summary and verbose result counts, every explicitly
+listed test module to have executed, and a minimum count of 216 host tests or 8
+reducer integration tests. Larger passing suites are accepted. The targeted
+review also aligned the reducer test step's declared binary path with the
+workspace path used by its build and invocation. No registered workload,
+resource limit, correctness or measurement gate, evidence cap, or acceptance
+criterion changed.
+
+Local targeted validation for this correction passed: static resource
+admission (exit 0); the new gate regressions and Go module-path regression
+(9/9); workflow YAML parsing; Bash syntax for all 11 embedded shell blocks;
+Python compilation of the gate and path regressions; required Go module/build
+target and adapter path checks; documentation links; `git diff --check`; and
+historical benchmark integrity (25/25). The complete 216-test suite and
+resource-intensive builds were not rerun locally. A hosted rerun and
+independent review of its retained artifact remain required.
 
 ## Hosted execution order
 

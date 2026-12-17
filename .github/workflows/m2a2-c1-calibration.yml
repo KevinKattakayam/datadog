@@ -48,7 +48,7 @@ jobs:
           go version > c1-artifacts/metadata/go-version.txt 2>&1
           rustc --version > c1-artifacts/metadata/rust-version.txt 2>&1
           cp .github/workflows/m2a2-c1-calibration.yml c1-artifacts/metadata/workflow.yml
-          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
+          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_test_gate.py scripts/test_m2a2_c1_workflow_paths.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
           python3 scripts/resource_preflight.py static > c1-artifacts/metadata/static-preflight.json 2>&1
           cat c1-artifacts/metadata/static-preflight.json
           set +e
@@ -64,39 +64,44 @@ jobs:
         run: |
           set +e
           export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/c1-pycache"
-          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
+          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m2a2_c1_test_gate.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
           compile_rc=$?
-          python3 -m unittest -v \
-            scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py \
-            scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py \
-            scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py \
-            scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m2_resource_sample.py \
-            scripts/test_m1c_reference.py scripts/test_m1c_snapshot_export.py \
-            scripts/test_m1c_publication.py scripts/test_m1c_broker_capture.py \
-            scripts/test_m1c_read_service.py scripts/test_m1b_ci_lifecycle.py \
-            scripts/test_m1b_ci_oracles.py scripts/test_m1b_kafka_protocol.py \
-            scripts/test_m1b_process_lifecycle.py scripts/test_m1b_security.py \
-            scripts/test_m1b_security_reliability.py scripts/test_m2a2_smoke.py \
-            scripts/test_docker_admission_probe.py > c1-artifacts/tests/host-tests.txt 2>&1
+          host_test_modules=(
+            scripts.test_m2a2_c1_fixture scripts.test_m2a2_c1_schedule
+            scripts.test_m2a2_c1_infra scripts.test_m2a2_c1_evidence_infra
+            scripts.test_m2a2_c1_production_adapter scripts.test_m2a2_c1_oracle
+            scripts.test_m2a2_c1_measure scripts.test_m2a2_c1_workflow_paths
+            scripts.test_m2a2_c1_test_gate scripts.test_m2_resource_sample
+            scripts.test_m1c_reference scripts.test_m1c_snapshot_export
+            scripts.test_m1c_publication scripts.test_m1c_broker_capture
+            scripts.test_m1c_read_service scripts.test_m1b_ci_lifecycle
+            scripts.test_m1b_ci_oracles scripts.test_m1b_kafka_protocol
+            scripts.test_m1b_process_lifecycle scripts.test_m1b_security
+            scripts.test_m1b_security_reliability scripts.test_m2a2_smoke
+            scripts.test_docker_admission_probe
+          )
+          python3 -m unittest -v "${host_test_modules[@]}" > c1-artifacts/tests/host-tests.txt 2>&1
           tests_rc=$?
           bash -n scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh scripts/m1c_ci_broker_rollup.sh scripts/m2a2_ci_smoke.sh scripts/m2a2_c1_infra.sh > c1-artifacts/tests/shell-syntax.txt 2>&1
           shell_rc=$?
+          gate_args=()
+          for module in "${host_test_modules[@]}"; do gate_args+=(--required-module "$module"); done
+          python3 scripts/m2a2_c1_test_gate.py --log c1-artifacts/tests/host-tests.txt --exit-code "$tests_rc" --minimum-tests 216 "${gate_args[@]}" > c1-artifacts/tests/host-test-gate.txt 2>&1
+          gate_rc=$?
           set -e
-          cat c1-artifacts/tests/python-compile.txt c1-artifacts/tests/host-tests.txt c1-artifacts/tests/shell-syntax.txt
-          printf 'compile=%s host_tests=%s shell=%s\n' "$compile_rc" "$tests_rc" "$shell_rc" > c1-artifacts/tests/host-exits.txt
-          test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0 && test "$shell_rc" -eq 0
-          grep -Eq '^Ran 215 tests in ' c1-artifacts/tests/host-tests.txt
-          grep -Fxq OK c1-artifacts/tests/host-tests.txt
+          cat c1-artifacts/tests/python-compile.txt c1-artifacts/tests/host-tests.txt c1-artifacts/tests/shell-syntax.txt c1-artifacts/tests/host-test-gate.txt
+          printf 'compile=%s host_tests=%s shell=%s test_gate=%s\n' "$compile_rc" "$tests_rc" "$shell_rc" "$gate_rc" > c1-artifacts/tests/host-exits.txt
+          test "$compile_rc" -eq 0 && test "$tests_rc" -eq 0 && test "$shell_rc" -eq 0 && test "$gate_rc" -eq 0
       - name: Full reducer, Go and Rust unit suites
         id: units
         if: ${{ steps.host.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 55
         env:
-          M1C_REDUCER_BIN: ${{ runner.temp }}/c1-build/reducer
+          M1C_REDUCER_BIN: ${{ github.workspace }}/c1-build/reducer
         run: |
           set +e
-          mkdir -p "$RUNNER_TEMP/c1-build"
+          mkdir -p "$GITHUB_WORKSPACE/c1-build"
           python3 scripts/resource_preflight.py go > c1-artifacts/tests/go-admission.json 2>&1
           go_admission=$?
           go_rc=2 reducer_diff_rc=2 go_build_rc=2
@@ -119,8 +124,7 @@ jobs:
                 M1C_REDUCER_BIN="$GITHUB_WORKSPACE/c1-build/reducer" python3 -m unittest -v scripts/test_m1c_reducer.py > c1-artifacts/tests/reducer-integration.txt 2>&1
                 reducer_diff_rc=$?
                 if [ "$reducer_diff_rc" -eq 0 ]; then
-                  grep -Eq '^Ran 8 tests in ' c1-artifacts/tests/reducer-integration.txt || reducer_diff_rc=1
-                  grep -Fxq OK c1-artifacts/tests/reducer-integration.txt || reducer_diff_rc=1
+                  python3 scripts/m2a2_c1_test_gate.py --log c1-artifacts/tests/reducer-integration.txt --exit-code "$reducer_diff_rc" --minimum-tests 8 --required-module scripts.test_m1c_reducer > c1-artifacts/tests/reducer-integration-gate.txt 2>&1 || reducer_diff_rc=1
                 fi
               fi
             fi
@@ -136,7 +140,7 @@ jobs:
             rust_rc=$?
           fi
           set -e
-          for f in ingestor-go-tests.txt sdk-go-tests.txt reducer-go-tests.txt reducer-go-build.txt reducer-integration.txt rust-tests.txt; do test ! -f "c1-artifacts/tests/$f" || cat "c1-artifacts/tests/$f"; done
+          for f in ingestor-go-tests.txt sdk-go-tests.txt reducer-go-tests.txt reducer-go-build.txt reducer-integration.txt reducer-integration-gate.txt rust-tests.txt; do test ! -f "c1-artifacts/tests/$f" || cat "c1-artifacts/tests/$f"; done
           cat c1-artifacts/tests/go-admission.json c1-artifacts/tests/rust-admission.json
           printf 'rust_admission=%s rust_units=%s\n' "$rust_admission" "$rust_rc" > c1-artifacts/tests/rust-exits.txt
           test "$go_admission" -eq 0 && test "$go_rc" -eq 0 && test "$go_build_rc" -eq 0 && test "$reducer_diff_rc" -eq 0 && test "$rust_admission" -eq 0 && test "$rust_rc" -eq 0

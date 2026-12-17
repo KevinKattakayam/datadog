@@ -154,10 +154,12 @@ jobs:
           mkdir -p c1-build
           python3 scripts/resource_preflight.py go > c1-artifacts/build/go-admission.json 2>&1
           (cd ingestor && go build -p 1 -o ../c1-build/ingestor ./cmd/server && go build -p 1 -o ../c1-build/topicid ./cmd/topicid && go build -p 1 -o ../c1-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../c1-build/rawobserver ./cmd/rawobserver) > c1-artifacts/build/go-build.txt 2>&1
-          cp "$GITHUB_WORKSPACE/c1-build/reducer" c1-build/reducer
+          test -x "$GITHUB_WORKSPACE/c1-build/reducer"
           python3 scripts/resource_preflight.py rust-full > c1-artifacts/build/rust-admission.json 2>&1
           (cd processor && cargo build --locked -j 1) > c1-artifacts/build/rust-build.txt 2>&1
+          test -x processor/target/debug/processor
           cp processor/target/debug/processor c1-build/processor
+          for binary in ingestor processor topicid groupoffset rawobserver reducer; do test -x "c1-build/$binary"; done
           sha256sum c1-build/* > c1-artifacts/build/binary-sha256.txt
           sha256sum scripts/m2a2_c1_manifest_config.json > c1-artifacts/build/manifest-config-sha256.txt
           cat c1-artifacts/build/binary-sha256.txt c1-artifacts/build/manifest-config-sha256.txt

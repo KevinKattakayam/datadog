@@ -1,8 +1,9 @@
 # M2A-2 C1 hosted validation candidate
 
 Status: **candidate was published; hosted attempts 50048118436, 50051047259,
-and 50057438650 were blocked by sequential workflow defects. The parser
-correction is prepared locally and has not yet been published or rerun**.
+50057438650, and 50061003985 were blocked by sequential workflow defects. The
+production-build path correction is prepared locally and has not yet been
+published or rerun**.
 The candidate workflow is `.github/workflows/m2a2-c1-calibration.yml` and is
 restricted to `validation/m2a2-c1-calibration`. A workflow dispatch from any
 other ref is skipped by the job-level ref guard. It has no pull request, main,
@@ -52,14 +53,32 @@ and a final unskipped `OK`. The workflow now captures unittest's stderr result
 stream separately from stdout diagnostics for both suites, while retaining both
 files. The same parser handles the previously merged verbose log format.
 
-Targeted local verification passed: 16 parser regressions plus the Go
-module-path regression (17/17); actual retained run `50057438650` host log
-accepted at 224 tests; fresh static resource admission (exit 0); workflow YAML
-validation; all 11 embedded shell blocks via `bash -n`; Python compilation;
-documentation links; `git diff --check`; and historical benchmark integrity
-(25/25). The complete hosted regression suite, resource-intensive builds,
-distributed compatibility fixtures, and C1 arms were not rerun locally. A new
-hosted run and independent review of its retained artifact remain required.
+Run `50061003985` (commit `00f751049bf8b0c123e9ad4d1578e09295321314`) passed
+232 host tests, Go unit suites, the eight-case reducer integration suite,
+74 Rust tests (2 ignored), and all Go production builds. The production build
+gate then failed at a redundant reducer copy: the source
+`$GITHUB_WORKSPACE/c1-build/reducer` and destination `c1-build/reducer` were the
+same file, so `cp` exited 1 under `set -e`. This occurred before the Rust
+production build. C5, S0/S1, and both C1 arms were skipped, and the final
+outcome was `BLOCKED`.
+
+The correction reuses the reducer binary produced by the prior unit step and
+checks it with `test -x "$GITHUB_WORKSPACE/c1-build/reducer"`, without copying
+or rebuilding it. It also checks the Cargo output and all six final production
+binaries are executable before SHA-256 recording. Targeted workflow regressions
+bind the reducer build path to its reuse check and downstream fixture paths,
+assert there is no same-path copy, and exercise failure when the reducer binary
+is missing. Go output paths, Rust output path, checksum recording, and C5,
+S0/S1, and C1 consumer paths were reviewed against the workflow commands and
+checked-in targets. No other concrete path or sequencing defect was found.
+
+Local targeted verification after this correction passed: fresh static
+admission (exit 0); workflow path and binary reuse regressions (4/4); Python
+compilation; workflow YAML validation; all 11 embedded shell blocks via
+`bash -n`; documentation links; `git diff --check`; and historical benchmark
+integrity (25/25). No local production build or Docker, Kafka, or ClickHouse
+execution was attempted. A hosted rerun and independent review of retained
+evidence remain required.
 
 ## Hosted execution order
 

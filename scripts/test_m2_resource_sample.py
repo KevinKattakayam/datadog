@@ -84,6 +84,161 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_startup_observation_uses_docker_name_label_and_host_cgroup(self):
+        task='m2a2-c1-steady-ci.Abc123'; name=task+'-kafka'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); proc=root/'proc/123'; cg=root/'cgroup/docker'/('a'*64)
+            proc.mkdir(parents=True);cg.mkdir(parents=True)
+            (proc/'cgroup').write_text('0::/docker/'+('a'*64)+'\n')
+            (cg/'cgroup.procs').write_text('123\n')
+            for key,value in {'memory.current':'42','memory.max':'805306368',
+                'memory.peak':'100','memory.events':'oom 1\noom_kill 1\n',
+                'pids.current':'9','pids.max':'256','pids.events':'max 2\n',
+                'memory.stat':'anon 30\nfile 12\n'}.items():
+                (cg/key).write_text(value.rstrip('\n')+'\n')
+            row={'Id':'a'*64,'Name':'/'+name,'Config':{'Labels':{'m1c.task':task}},
+                 'State':{'Status':'running','Pid':123,'ExitCode':0,'OOMKilled':False},
+                 'HostConfig':{'Memory':805306368,'PidsLimit':256}}
+            def inspect(*_args,**_kwargs):
+                return subprocess.CompletedProcess([],0,json.dumps([row]),'')
+            actual=sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')
+            self.assertEqual(actual['status'],'observed')
+            self.assertEqual(actual['cgroup']['memory_events']['oom_kill'],1)
+            self.assertEqual(actual['cgroup']['pids_events']['max'],2)
+            row['State']={'Status':'created','Pid':0}
+            self.assertEqual(sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')['status'],'unavailable')
+            row['Name']='/unrelated'
+            self.assertEqual(sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')['status'],'identity_error')
+
+    def test_startup_observation_rejects_reused_pid_and_missing_counters(self):
+        task='m2a2-c1-steady-ci.Abc123'; name=task+'-kafka'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); proc=root/'proc/123'; cg=root/'cgroup/docker'/('a'*64)
+            proc.mkdir(parents=True);cg.mkdir(parents=True)
+            row={'Id':'a'*64,'Name':'/'+name,'Config':{'Labels':{'m1c.task':task}},
+                 'State':{'Status':'running','Pid':123},'HostConfig':{}}
+            def inspect(*_a,**_k): return subprocess.CompletedProcess([],0,json.dumps([row]),'')
+            (proc/'cgroup').write_text('0::/unrelated\n')
+            self.assertEqual(sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')['reason'],
+                'cgroup_container_identity_mismatch')
+            (proc/'cgroup').write_text('0::/docker/'+('a'*64)+'\n')
+            (cg/'cgroup.procs').write_text('456\n')
+            self.assertEqual(sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')['reason'],
+                'container_pid_not_in_cgroup')
+            (cg/'cgroup.procs').write_text('123\n')
+            missing=sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')
+            self.assertEqual(missing['status'],'unavailable')
+            self.assertEqual(len(missing['counter_errors']),8)
+
+    def test_startup_observation_keeps_zero_and_rejects_malformed_counter(self):
+        task='m2a2-c1-burst-ci.Abc123'; name=task+'-kafka'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); proc=root/'proc/7';cg=root/'cgroup'/('docker-'+('b'*64)+'.scope')
+            proc.mkdir(parents=True);cg.mkdir(parents=True)
+            (proc/'cgroup').write_text('0::/'+cg.name+'\n')
+            (cg/'cgroup.procs').write_text('7\n')
+            (cg/'memory.current').write_text('0\n')
+            (cg/'pids.current').write_text('bad\n')
+            row={'Id':'b'*64,'Name':'/'+name,'Config':{'Labels':{'m1c.task':task}},
+                 'State':{'Status':'running','Pid':7},'HostConfig':{}}
+            def inspect(*_a,**_k): return subprocess.CompletedProcess([],0,json.dumps([row]),'')
+            result=sampler.startup_container_observation(task,name,run=inspect,
+                proc_root=root/'proc',cgroup_root=root/'cgroup')
+            self.assertEqual(result['status'],'partial')
+            self.assertEqual(result['cgroup']['memory_current'],0)
+            self.assertEqual(result['counter_errors']['pids.current'],'ValueError')
+
+    def test_startup_exit_before_valid_sample_and_bounded_output(self):
+        task='m2a2-c1-steady-ci.Abc123'; name=task+'-kafka'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            status=sampler.run_startup_sampler(task,name,root/'exit.jsonl',root/'stop',
+                root/'exit-status.json',observe=lambda *_: {'status':'container_exited',
+                'container_id':'a'*64,'container_exit_code':137,'container_oom_killed':True},
+                sleeper=lambda _:None)
+            self.assertEqual(status['coverage_state'],'none')
+            self.assertIsNone(status['last_valid_observation'])
+            self.assertEqual(status['samples'],1)
+            status=sampler.run_startup_sampler(task,name,root/'cap.jsonl',root/'stop',
+                root/'cap-status.json',observe=lambda *_: {'status':'unavailable','detail':'x'*1_000_001},
+                sleeper=lambda _:None)
+            self.assertEqual(status['reason'],'evidence_cap')
+            self.assertEqual((root/'cap.jsonl').stat().st_size,0)
+            ticks=iter((0,0,2,2))
+            status=sampler.run_startup_sampler(task,name,root/'deadline.jsonl',root/'stop',
+                root/'deadline-status.json',clock=lambda:next(ticks),max_seconds=1)
+            self.assertEqual(status['reason'],'deadline')
+            self.assertEqual(status['coverage_state'],'none')
+
+    def test_startup_retains_last_valid_counters_after_container_exit(self):
+        task='m2a2-c1-steady-ci.Abc123'; name=task+'-kafka'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            rows=iter(({'status':'observed','container_id':'a'*64,
+                        'cgroup':{'memory_events':{'oom_kill':0},'pids_events':{'max':0}}},
+                       {'status':'partial','container_id':'a'*64,
+                        'cgroup':{'memory_events':{'oom_kill':1},'pids_events':{'max':2}}},
+                       {'status':'container_exited','container_id':'a'*64,
+                        'container_exit_code':137,'container_oom_killed':True}))
+            status=sampler.run_startup_sampler(task,name,root/'out',root/'stop',root/'status',
+                observe=lambda *_:next(rows),sleeper=lambda _:None)
+            self.assertEqual(status['reason'],'container_exited')
+            self.assertEqual(status['coverage_state'],'partial')
+            self.assertEqual(status['first_valid_observation']['cgroup']['memory_events']['oom_kill'],0)
+            self.assertEqual(status['last_valid_observation']['cgroup']['memory_events']['oom_kill'],1)
+            self.assertEqual(status['last_valid_observation']['cgroup']['pids_events']['max'],2)
+
+    def test_startup_sampler_rejects_container_replacement(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);ids=iter(('a'*64,'b'*64))
+            def observe(*_): return {'status':'observed','container_id':next(ids),'cgroup':{}}
+            status=sampler.run_startup_sampler('m2a2-c1-steady-ci.Abc123',
+                'm2a2-c1-steady-ci.Abc123-kafka',root/'out',root/'stop',root/'status',
+                observe=observe,sleeper=lambda _:None)
+            self.assertEqual(status['reason'],'identity_changed')
+            self.assertEqual(status['samples'],1)
+
+    def test_startup_sampler_runs_without_processor_records_and_preserves_counter_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); stop=root/'stop'
+            rows=[{'status':'unavailable','reason':'container_not_yet_created'},
+                  {'status':'observed','cgroup':{'memory_current':10,'memory_max':100,
+                   'memory_peak':40,'memory_events':{'oom_kill':0},'pids_current':2,
+                   'pids_max':20,'pids_events':{'max':0}}},
+                  {'status':'observed','cgroup':{'memory_current':90,'memory_max':100,
+                   'memory_peak':100,'memory_events':{'oom_kill':1},'pids_current':20,
+                   'pids_max':20,'pids_events':{'max':1}}}]
+            def observe(*_):
+                row=rows.pop(0)
+                if not rows: stop.touch()
+                return row
+            status=sampler.run_startup_sampler('m2a2-c1-steady-ci.Abc123',
+                'm2a2-c1-steady-ci.Abc123-kafka',root/'startup.jsonl',stop,
+                root/'status.json',observe=observe,sleeper=lambda _:None)
+            self.assertEqual(status['reason'],'stop_file')
+            self.assertEqual(status['valid_samples'],2)
+            self.assertEqual(status['last_valid_observation']['cgroup']['memory_events']['oom_kill'],1)
+            retained=[json.loads(x) for x in (root/'startup.jsonl').read_text().splitlines()]
+            self.assertTrue(all(x['startup_diagnostic'] for x in retained))
+            self.assertNotIn('metrics',retained[0])
+
+    def test_startup_sampler_rejects_wrong_container_or_unbounded_interval(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            with self.assertRaises(ValueError):
+                sampler.run_startup_sampler('m2a2-c1-steady-ci.Abc123','other',
+                    root/'out',root/'stop',root/'status')
+            with self.assertRaises(ValueError):
+                sampler.run_startup_sampler('m2a2-c1-steady-ci.Abc123',
+                    'm2a2-c1-steady-ci.Abc123-kafka',root/'out',root/'stop',root/'status',
+                    interval_seconds=0)
+
     def test_c1_task_namespace_is_registered(self):
         self.assertTrue(sampler.TASK_ID.fullmatch('m2a2-c1-steady-ci.Abc123'))
         self.assertTrue(sampler.TASK_ID.fullmatch('m2a2-c1-burst-ci.Zyx987'))

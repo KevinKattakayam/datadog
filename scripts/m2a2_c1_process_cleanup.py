@@ -136,7 +136,10 @@ def _atomic_json(path: Path, value):
 
 
 def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: str,
-                                *, proc_root: Path = Path("/proc")) -> dict:
+                                *, proc_root: Path = Path("/proc"),
+                                roles=ROLES, registration_name="host-process-registered.tsv",
+                                receipt_name="host-process-cleanup.json",
+                                require_all=False) -> dict:
     task_root, evidence_dir, proc_root = Path(task_root), Path(evidence_dir), Path(proc_root)
     reasons = []
     records = []
@@ -149,12 +152,12 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
 
     registrations = []
     registration_missing = False
-    registration_path = task_root / "host-process-registered.tsv"
+    registration_path = task_root / registration_name
     if task_root.is_dir() and not task_root.is_symlink():
         try:
             if registration_path.is_symlink() or not registration_path.is_file():
                 if registration_path.is_symlink():
-                    raise ValueError("unsafe host-process-registered.tsv")
+                    raise ValueError(f"unsafe {registration_name}")
                 registration_missing = True
                 data = b""
             else:
@@ -174,7 +177,7 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
     launch_roles = set()
     identity_roles = set()
     status_roles = set()
-    for role in ROLES:
+    for role in roles:
         launch = task_root / f"{role}-launch.json"
         identity_path = task_root / f"{role}-identity.json"
         status_path = task_root / f"{role}-runner-status.json"
@@ -188,7 +191,7 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
     registered_roles = set()
     for _pid, registered_path in registrations:
         registered = Path(registered_path)
-        role = next((candidate for candidate in ROLES
+        role = next((candidate for candidate in roles
                      if registered.name == f"{candidate}-runner-status.json" and
                      registered.parent.name == task_id), None)
         if role is None:
@@ -199,9 +202,11 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
             registered_roles.add(role)
 
     expected_roles = launch_roles | identity_roles | status_roles | registered_roles
-    if registration_missing and expected_roles:
-        reasons.append("missing host-process-registered.tsv for launched task processes")
-    for role in ROLES:
+    if registration_missing and (expected_roles or require_all):
+        reasons.append(f"missing {registration_name} for launched task processes")
+    if require_all and expected_roles != set(roles):
+        reasons.append("required task process registration is incomplete")
+    for role in roles:
         if role not in expected_roles:
             continue
         launch_path = task_root / f"{role}-launch.json"
@@ -260,8 +265,8 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
 
     # Copy durable evidence before the task directory can be removed.
     retention_errors = []
-    for name in ("host-process-registered.tsv", *(f"{role}-identity.json" for role in ROLES),
-                 *(f"{role}-runner-status.json" for role in ROLES)):
+    for name in (registration_name, *(f"{role}-identity.json" for role in roles),
+                 *(f"{role}-runner-status.json" for role in roles)):
         source, target = task_root / name, evidence_dir / name
         if not source.exists() and not source.is_symlink():
             continue
@@ -281,14 +286,14 @@ def verify_task_process_cleanup(task_root: Path, evidence_dir: Path, task_id: st
 
     try:
         if task_root.is_dir() and not task_root.is_symlink():
-            _atomic_json(task_root / "host-process-cleanup.json", report)
-        _atomic_json(evidence_dir / "host-process-cleanup.json", report)
+            _atomic_json(task_root / receipt_name, report)
+        _atomic_json(evidence_dir / receipt_name, report)
     except OSError as exc:
         report["verified"] = False
         report["reasons"] = sorted(set(report["reasons"] + [
             f"cleanup receipt retention failed: {type(exc).__name__}"]))
         try:
-            _atomic_json(evidence_dir / "host-process-cleanup.json", report)
+            _atomic_json(evidence_dir / receipt_name, report)
         except OSError:
             pass
     return report
@@ -299,8 +304,15 @@ def main():
     parser.add_argument("task_root", type=Path)
     parser.add_argument("evidence_dir", type=Path)
     parser.add_argument("task_id")
+    parser.add_argument("--startup", action="store_true",
+                        help="verify separately registered Kafka startup diagnostic")
     args = parser.parse_args()
-    report = verify_task_process_cleanup(args.task_root, args.evidence_dir, args.task_id)
+    options = ({"roles": ("startup",),
+                "registration_name": "startup-process-registered.tsv",
+                "receipt_name": "startup-process-cleanup.json", "require_all": True}
+               if args.startup else {})
+    report = verify_task_process_cleanup(args.task_root, args.evidence_dir, args.task_id,
+                                         **options)
     print(json.dumps(report, sort_keys=True))
     raise SystemExit(0 if report["verified"] else 1)
 

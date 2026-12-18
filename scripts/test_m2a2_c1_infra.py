@@ -241,7 +241,7 @@ m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
         self.assertNotEqual(bad.returncode,0)
 
     def test_service_commands_pin_resources_versions_and_task_isolation(self):
-        r,log,root=self.harness('id=m2a2-c1-steady-ci.Abc123; mkdir -p "/tmp/$id/creds"; printf x > "/tmp/$id/ch.env"; c1_start_services "$id" "/tmp/$id"; rm -rf "/tmp/$id"',
+        r,log,root=self.harness('id=m2a2-c1-steady-ci.Abc123; mkdir -p "/tmp/$id/creds"; printf "%s\\n" "$id" > "/tmp/$id/task-id.txt"; printf x > "/tmp/$id/ch.env"; c1_start_services "$id" "/tmp/$id"; c1_stop_startup_diagnostic "$id" "/tmp/$id"; rm -rf "/tmp/$id"',
              extra='m1b_auth_prepare() { :; }')
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertIn('--memory=768m',log);self.assertIn('--cpus=1',log);self.assertIn('--pids-limit=256',log)
@@ -251,6 +251,115 @@ m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
         self.assertIn('m2a2-c1-steady-ci.Abc123-kafka',log)
         self.assertIn('KAFKA_SASL_ENABLED_MECHANISMS=PLAIN',log)
         self.assertIn('m2a2-c1-steady-ci.Abc123-ch-data',log)
+
+    def test_startup_diagnostic_precedes_kafka_and_stops_before_workload(self):
+        r,log,root=self.harness('''
+id=m2a2-c1-steady-ci.Start1
+c1_task_create "$id" >/dev/null
+mkdir -p "$TEST_ROOT/evidence"
+c1_start_services "$id" "/tmp/$id"
+test -s "/tmp/$id/startup-process-registered.tsv"
+test ! -e "/tmp/$id/processor-identity.json"
+c1_wait_services "$id" 2
+python3 scripts/m2a2_c1_process_cleanup.py "/tmp/$id" "$TEST_ROOT/evidence" "$id" --startup >/dev/null
+c1_cleanup "$id" "$TEST_ROOT/evidence"
+test ! -e "/tmp/$id"
+''',extra='m1b_auth_prepare() { :; }',
+            docker_behavior='''if [[ "$*" == *confluentinc/cp-kafka:7.6.0* ]]; then
+  test -s /tmp/m2a2-c1-steady-ci.Start1/startup-process-registered.tsv || exit 42
+  test -s /tmp/m2a2-c1-steady-ci.Start1/startup-identity.json || exit 43
+fi''')
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertLess(log.index('clickhouse/clickhouse-server:24.3-alpine'),
+                        log.index('m2a2-c1-steady-ci.Start1-kafka'))
+        self.assertTrue((root/'evidence/kafka-startup-samples.jsonl').is_file())
+        status=json.loads((root/'evidence/kafka-startup-status.json').read_text())
+        self.assertEqual(status['reason'],'stop_file')
+        receipt=json.loads((root/'evidence/startup-process-cleanup.json').read_text())
+        self.assertTrue(receipt['verified']);self.assertEqual(receipt['registered_count'],1)
+
+    def test_startup_evidence_is_in_hosted_upload_tree(self):
+        workflow=(ROOT/'.github/workflows/m2a2-c1-calibration.yml').read_text()
+        cleanup=(ROOT/'scripts/m1b_ci_cleanup.sh').read_text()
+        infra=HELPER.read_text()
+        self.assertIn('evidence="c1-artifacts/c1/$arm"',workflow)
+        self.assertIn('path: c1-artifacts/',workflow)
+        self.assertIn('if: always()',workflow[workflow.index('name: Retain bounded evidence'):])
+        self.assertIn('c1_retain_startup_diagnostic "$id" "$root" "$evidence"',infra)
+        self.assertIn('"$evidence_dir/$name-final-state.txt"',cleanup)
+        self.assertIn('bash scripts/m1b_ci_cleanup.sh "$id" "$evidence"',infra)
+        self.assertIn('"startup-process-cleanup.json"',
+                      (ROOT/'scripts/m2a2_c1_process_cleanup.py').read_text())
+        for name in ('kafka-startup-samples.jsonl','kafka-startup-status.json',
+                     'startup-process-registered.tsv','startup-identity.json',
+                     'startup-runner-status.json'):
+            self.assertIn(name,infra)
+
+    def test_failed_kafka_startup_retains_verified_diagnostic(self):
+        r,_,root=self.harness('''
+id=m2a2-c1-steady-ci.Fail01
+c1_task_create "$id" >/dev/null
+mkdir -p "$TEST_ROOT/evidence"
+if c1_start_services "$id" "/tmp/$id"; then exit 9; fi
+c1_cleanup "$id" "$TEST_ROOT/evidence"
+''',extra='m1b_auth_prepare() { :; }; m1b_auth_start_broker() { return 31; }')
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertTrue((root/'evidence/kafka-startup-samples.jsonl').is_file())
+        self.assertTrue(json.loads((root/'evidence/startup-process-cleanup.json').read_text())['verified'])
+
+    def test_interrupted_startup_is_cleaned_from_fresh_shell(self):
+        r,_,root=self.harness('''
+id=m2a2-c1-burst-ci.Int001
+c1_task_create "$id" >/dev/null
+mkdir -p "$TEST_ROOT/evidence"
+c1_start_startup_diagnostic "$id" "/tmp/$id"
+bash -c 'source scripts/m2a2_c1_infra.sh; c1_cleanup "$1" "$2"' _ "$id" "$TEST_ROOT/evidence"
+test ! -e "/tmp/$id"
+''')
+        self.assertEqual(r.returncode,0,r.stderr)
+        receipt=json.loads((root/'evidence/startup-process-cleanup.json').read_text())
+        self.assertTrue(receipt['verified'])
+
+    def test_startup_identity_tamper_fails_cleanup(self):
+        r,_,root=self.harness('''
+id=m2a2-c1-steady-ci.Tamper
+c1_task_create "$id" >/dev/null
+mkdir -p "$TEST_ROOT/evidence"
+c1_start_startup_diagnostic "$id" "/tmp/$id"
+cp "/tmp/$id/startup-identity.json" "$TEST_ROOT/original-identity.json"
+python3 - "/tmp/$id/startup-identity.json" <<'PY'
+import json,sys
+p=sys.argv[1]; row=json.load(open(p)); row['monitor_start_ticks']='1'
+open(p,'w').write(json.dumps(row)+'\\n')
+PY
+if c1_cleanup "$id" "$TEST_ROOT/evidence"; then exit 10; fi
+test -d "/tmp/$id"
+cp "$TEST_ROOT/original-identity.json" "/tmp/$id/startup-identity.json"
+c1_cleanup "$id" "$TEST_ROOT/evidence"
+''')
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertTrue(json.loads((root/'evidence/startup-process-cleanup.json').read_text())['verified'])
+
+    def test_unverified_startup_termination_prevents_cleanup(self):
+        r,_,root=self.harness('''
+id=m2a2-c1-steady-ci.BadEnd
+c1_task_create "$id" >/dev/null
+mkdir -p "$TEST_ROOT/evidence"
+c1_start_startup_diagnostic "$id" "/tmp/$id"
+c1_stop_startup_diagnostic "$id" "/tmp/$id"
+cp "/tmp/$id/startup-runner-status.json" "$TEST_ROOT/original-status.json"
+python3 - "/tmp/$id/startup-runner-status.json" <<'PY'
+import json,sys
+p=sys.argv[1]; row=json.load(open(p));row['group_stopped']=False
+open(p,'w').write(json.dumps(row)+'\\n')
+PY
+if c1_cleanup "$id" "$TEST_ROOT/evidence"; then exit 10; fi
+test -d "/tmp/$id"
+cp "$TEST_ROOT/original-status.json" "/tmp/$id/startup-runner-status.json"
+c1_cleanup "$id" "$TEST_ROOT/evidence"
+''')
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertTrue(json.loads((root/'evidence/startup-process-cleanup.json').read_text())['verified'])
 
     def test_service_start_failure_propagates_before_container_start(self):
         r,log,_=self.harness('id=m2a2-c1-steady-ci.Abc123; c1_start_services "$id" "/tmp/$id"',

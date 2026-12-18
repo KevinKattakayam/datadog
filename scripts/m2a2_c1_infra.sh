@@ -35,7 +35,7 @@ c1_write_launch_receipt() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local binary=${4:?binary path required} timeout=${5:?timeout required} address=${6:?address cap required} rss=${7:?RSS cap required}
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" ]] || return 2
   python3 - "$root/$role-launch.json" "$id" "$role" "$binary" "$timeout" "$address" "$rss" <<'PY'
 import hashlib, json, os, pathlib, sys, tempfile
@@ -123,6 +123,102 @@ c1_ch_client() {
   ' sh "$password_path" "$@"
 }
 
+c1_start_startup_diagnostic() {
+  local id=${1:?task id required} root=${2:?task root required} pid status start
+  c1_task_validate "$id" || return
+  [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" &&
+     $(stat -c %u "$root") == "$(id -u)" &&
+     -f "$root/task-id.txt" && $(<"$root/task-id.txt") == "$id" &&
+     ! -e "$root/startup-intent" && ! -L "$root/startup-intent" ]] || return 2
+  local name
+  for name in startup-process-registered.tsv startup-launch.json startup-identity.json \
+      startup-runner-status.json kafka-startup-samples.jsonl kafka-startup-status.json \
+      startup-stop startup.log; do
+    [[ ! -e "$root/$name" && ! -L "$root/$name" ]] || return 2
+  done
+  # This durable intent makes an interrupted or partially registered launch fail closed.
+  install -m 0600 /dev/null "$root/startup-intent"
+  status="$root/startup-runner-status.json"
+  c1_write_launch_receipt "$id" "$root" startup "$(realpath "$(command -v python3)")" 130 1 64
+  python3 scripts/run_bounded.py --timeout 130 --address-gib 1 --reserve-gib 2 --rss-mib 64 \
+    --status-file "$status" -- python3 scripts/m2_resource_sample.py \
+      --container-startup --task-id "$id" --container-name "$id-kafka" \
+      --output "$root/kafka-startup-samples.jsonl" --stop-file "$root/startup-stop" \
+      --status-file "$root/kafka-startup-status.json" --interval-seconds .2 --max-seconds 120 \
+    > "$root/startup.log" 2>&1 &
+  pid=$!
+  # Separate registration preserves the three workload process roles required by C1 measurement.
+  start=$(m1b_runner_starttime "$pid") || start=exited
+  M1B_RUNNER_START[$pid]=$start
+  M1B_RUNNER_STATUS[$pid]=$status
+  M1B_RUNNERS+=("$pid")
+  M1B_PROCESS_EVIDENCE_DIR=$root
+  printf '%s\t%s\n' "$pid" "$status" > "$root/startup-process-registered.tsv"
+  chmod 0600 "$root/startup-process-registered.tsv"
+  if ! c1_record_runner "$id" "$root" startup "$pid"; then
+    m1b_stop_runner "$pid" || true
+    return 1
+  fi
+  # Require the first observation (including an explicit unavailable state)
+  # before the broker container can be created.
+  m1b_wait_runner_file "$pid" "$root/kafka-startup-samples.jsonl" \
+    'C1 Kafka startup diagnostic' "$root/startup.log" || return 1
+}
+
+c1_stop_startup_diagnostic() {
+  local id=${1:?task id required} root=${2:?task root required} rc=0 pid
+  c1_task_validate "$id" || return
+  [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" &&
+     -f "$root/startup-intent" && ! -L "$root/startup-intent" ]] || return 2
+  touch "$root/startup-stop"
+  c1_load_runner "$id" "$root" startup || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    pid=$C1_LOADED_PID
+    for _ in {1..30}; do
+      m1b_runner_alive "$pid" || break
+      sleep .1
+    done
+    m1b_stop_runner "$pid" || return 1
+  elif [[ "$rc" -ne 2 ]]; then
+    return 1
+  fi
+  python3 - "$root/kafka-startup-status.json" "$id" <<'PY'
+import json, pathlib, sys
+try:
+    row=json.loads(pathlib.Path(sys.argv[1]).read_text())
+    assert row['task_id']==sys.argv[2] and row['container_name']==sys.argv[2]+'-kafka'
+    assert row['reason'] in ('stop_file','container_exited')
+    assert type(row['samples']) is int and row['samples'] > 0
+except (OSError, ValueError, KeyError, AssertionError, TypeError):
+    raise SystemExit('C1 Kafka startup diagnostic has no verified termination receipt')
+PY
+  python3 scripts/m2a2_c1_process_cleanup.py "$root" "$root" "$id" --startup >/dev/null || {
+    echo 'C1 Kafka startup process termination was not independently verified' >&2
+    return 1
+  }
+}
+
+c1_retain_startup_diagnostic() {
+  local id=${1:?task id required} root=${2:?task root required} evidence=${3:?evidence dir required}
+  c1_task_validate "$id" || return
+  python3 - "$root" "$evidence" <<'PY'
+from pathlib import Path
+import sys
+root,evidence=map(Path,sys.argv[1:])
+for name in ('startup-intent','startup-process-registered.tsv','startup-launch.json',
+             'startup-identity.json','startup-runner-status.json',
+             'kafka-startup-samples.jsonl','kafka-startup-status.json'):
+    source,target=root/name,evidence/name
+    if not source.exists() and not source.is_symlink():
+        continue
+    if (source.is_symlink() or not source.is_file() or source.stat().st_size>1_000_000
+            or target.is_symlink()):
+        raise SystemExit('unsafe or oversized C1 Kafka startup evidence: '+name)
+    target.write_bytes(source.read_bytes())
+    target.chmod(0o600)
+PY
+}
+
 c1_start_services() {
   local id=${1:?task id required} root=${2:?task root required}
   local network="$id-net" ch="$id-ch" kafka="$id-kafka"
@@ -139,6 +235,7 @@ c1_start_services() {
     --mount "type=bind,src=$root,dst=/task/m1c,readonly" \
     --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1c.xml,readonly" \
     --env-file "$root/ch.env" clickhouse/clickhouse-server:24.3-alpine >/dev/null
+  c1_start_startup_diagnostic "$id" "$root" || return 1
   m1b_auth_start_broker "$kafka" "$network" "$root" 29096 29096 m1c.task
 }
 
@@ -155,6 +252,9 @@ c1_wait_services() {
     if C1_CH_CLIENT_TIMEOUT="$probe" c1_ch_client "$ch" /task/m1c/admin.password --query 'SELECT 1' >/dev/null 2>&1 && \
        timeout --foreground --signal=TERM --kill-after=1 "${probe}s" docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 \
        --command-config /task/creds/admin.properties --list >/dev/null 2>&1; then
+      if [[ -f "/tmp/$id/startup-intent" ]]; then
+        c1_stop_startup_diagnostic "$id" "/tmp/$id" || return 1
+      fi
       printf 'kafka=ready clickhouse=ready\n'
       return 0
     fi
@@ -239,7 +339,7 @@ c1_record_runner() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local pid=${4:?runner pid required} status="$root/$role-runner-status.json" start tmp
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
   start=$(m1b_runner_starttime "$pid") || { echo "C1 $role monitor exited during registration" >&2; return 1; }
   tmp="$root/.$role-identity.json.$$"
   printf '{"task_id":"%s","role":"%s","monitor_pid":%s,"monitor_start_ticks":"%s","status_file":"%s"}\n' \
@@ -253,7 +353,7 @@ c1_load_runner() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local identity="$root/$role-identity.json" fields pid start status command lifecycle
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" &&
      -f "$identity" && ! -L "$identity" ]] || { echo "C1 $role identity receipt missing" >&2; return 1; }
   fields=$(python3 - "$identity" "$id" "$role" "$root/$role-runner-status.json" <<'PY'
@@ -948,7 +1048,7 @@ PY
 
 c1_cleanup() {
   local id="$1" evidence="$2"
-  local root="/tmp/$id" role failed=0 verify_rc=0
+  local root="/tmp/$id" role failed=0 verify_rc=0 startup_rc=0
   [[ -n "$id" && -n "$evidence" ]] || return 2
   c1_task_validate "$id" || return
   c1_prepare_evidence_dir "$evidence" || return 2
@@ -960,9 +1060,15 @@ c1_cleanup() {
   if [[ -f "$root/sampler-identity.json" ]]; then
     c1_stop_sampler "$id" "$root" "$evidence" || failed=1
   fi
+  if [[ -e "$root/startup-intent" || -L "$root/startup-intent" ]]; then
+    c1_stop_startup_diagnostic "$id" "$root" || failed=1
+    python3 scripts/m2a2_c1_process_cleanup.py "$root" "$evidence" "$id" --startup \
+      > "$evidence/startup-process-cleanup-verification-output.txt" 2>&1 || startup_rc=$?
+    c1_retain_startup_diagnostic "$id" "$root" "$evidence" || failed=1
+  fi
   python3 scripts/m2a2_c1_process_cleanup.py "$root" "$evidence" "$id" \
     > "$evidence/process-cleanup-verification-output.txt" 2>&1 || verify_rc=$?
-  if ((failed != 0 || verify_rc != 0)); then
+  if ((failed != 0 || verify_rc != 0 || startup_rc != 0)); then
     echo 'C1 durable host-process cleanup verification failed; preserving task resources and evidence' >&2
     return 1
   fi

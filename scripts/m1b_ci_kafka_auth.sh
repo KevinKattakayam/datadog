@@ -41,9 +41,19 @@ m1b_auth_start_broker() {
   local broker=$1 network=$2 root=$3 host_port=$4 advertised_port=$5
   local owner_label=${6:-m1b.task}
   [[ "$owner_label" == m1b.task || ( "$owner_label" == m1c.task && "${root##*/}" =~ ^(m1c-c5|m2a2-(s0|s1)|m2a2-c1-(steady|burst))-ci\.[A-Za-z0-9]{6}$ ) ]] || return 2
+  local -a c1_threads=()
+  case ${7:-} in
+    '') ;;
+    c1-one-cpu)
+      [[ "$owner_label" == m1c.task && "${root##*/}" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ && "$broker" == "${root##*/}-kafka" ]] || return 2
+      # Two client listeners share one capped CPU in this single-partition fixture.
+      c1_threads=(-e KAFKA_NUM_NETWORK_THREADS=1 -e KAFKA_NUM_IO_THREADS=2)
+      ;;
+    *) return 2 ;;
+  esac
   local volume="${broker%-kafka}-kafka-data"
   docker volume create --label "$owner_label=${broker%-kafka}" "$volume" >/dev/null
-  docker run -d --label "$owner_label=${broker%-kafka}" --name "$broker" --hostname "$broker" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${host_port}:29092" --mount "type=volume,src=$volume,dst=/var/lib/kafka/data" --mount "type=bind,src=$root/creds,dst=/task/creds,readonly" -e KAFKA_OPTS=-Djava.security.auth.login.config=/task/creds/kafka_server_jaas.conf -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_LISTENERS=SASL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,SASL_HOST://0.0.0.0:29092 -e KAFKA_ADVERTISED_LISTENERS="SASL://$broker:9092,SASL_HOST://localhost:$advertised_port" -e KAFKA_CONTROLLER_QUORUM_VOTERS="1@$broker:9093" -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT -e KAFKA_INTER_BROKER_LISTENER_NAME=SASL -e KAFKA_SASL_ENABLED_MECHANISMS=PLAIN -e KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN -e KAFKA_AUTHORIZER_CLASS_NAME=org.apache.kafka.metadata.authorizer.StandardAuthorizer -e KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false -e 'KAFKA_SUPER_USERS=User:admin;User:broker;User:ANONYMOUS' -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false -e KAFKA_HEAP_OPTS='-Xms256M -Xmx256M' -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk confluentinc/cp-kafka:7.6.0 >/dev/null
+  docker run -d --label "$owner_label=${broker%-kafka}" --name "$broker" --hostname "$broker" --network "$network" --memory=768m --memory-swap=768m --cpus=1 --pids-limit=256 -p "127.0.0.1:${host_port}:29092" --mount "type=volume,src=$volume,dst=/var/lib/kafka/data" --mount "type=bind,src=$root/creds,dst=/task/creds,readonly" -e KAFKA_OPTS=-Djava.security.auth.login.config=/task/creds/kafka_server_jaas.conf -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_LISTENERS=SASL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,SASL_HOST://0.0.0.0:29092 -e KAFKA_ADVERTISED_LISTENERS="SASL://$broker:9092,SASL_HOST://localhost:$advertised_port" -e KAFKA_CONTROLLER_QUORUM_VOTERS="1@$broker:9093" -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT -e KAFKA_INTER_BROKER_LISTENER_NAME=SASL -e KAFKA_SASL_ENABLED_MECHANISMS=PLAIN -e KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN -e KAFKA_AUTHORIZER_CLASS_NAME=org.apache.kafka.metadata.authorizer.StandardAuthorizer -e KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false -e 'KAFKA_SUPER_USERS=User:admin;User:broker;User:ANONYMOUS' -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false -e KAFKA_HEAP_OPTS='-Xms256M -Xmx256M' "${c1_threads[@]}" -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk confluentinc/cp-kafka:7.6.0 >/dev/null
 }
 
 m1b_auth_admin() {

@@ -251,6 +251,33 @@ m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
         self.assertIn('m2a2-c1-steady-ci.Abc123-kafka',log)
         self.assertIn('KAFKA_SASL_ENABLED_MECHANISMS=PLAIN',log)
         self.assertIn('m2a2-c1-steady-ci.Abc123-ch-data',log)
+        self.assertIn('<KAFKA_NUM_NETWORK_THREADS=1>',log)
+        self.assertIn('<KAFKA_NUM_IO_THREADS=2>',log)
+        self.assertIn('<KAFKA_HEAP_OPTS=-Xms256M -Xmx256M>',log)
+        self.assertIn('<--memory-swap=768m>',log)
+        self.assertIn('<KAFKA_PROCESS_ROLES=broker,controller>',log)
+        self.assertIn('<KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT>',log)
+        self.assertIn('<KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false>',log)
+
+    def test_one_cpu_broker_threads_are_c1_only(self):
+        for task in ('m1c-c5-ci.Abc123','m2a2-s0-ci.Abc123','m2a2-s1-ci.Abc123'):
+            r,log,_=self.harness(
+                f'm1b_auth_start_broker {task}-kafka net /tmp/{task} 29096 29096 m1c.task',
+                extra='m1b_auth_prepare() { :; }')
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertNotIn('KAFKA_NUM_NETWORK_THREADS',log)
+            self.assertNotIn('KAFKA_NUM_IO_THREADS',log)
+        c5='m1c-c5-ci.Abc123'
+        refused,log,_=self.harness(
+            f'if m1b_auth_start_broker {c5}-kafka net /tmp/{c5} 29096 29096 m1c.task c1-one-cpu; then exit 9; fi',
+            extra='m1b_auth_prepare() { :; }')
+        self.assertEqual(refused.returncode,0,refused.stderr)
+        self.assertEqual(log,'')
+        refused,log,_=self.harness(
+            'if m1b_auth_start_broker other-kafka net /tmp/m2a2-c1-steady-ci.Abc123 29096 29096 m1c.task c1-one-cpu; then exit 9; fi',
+            extra='m1b_auth_prepare() { :; }')
+        self.assertEqual(refused.returncode,0,refused.stderr)
+        self.assertEqual(log,'')
 
     def test_startup_diagnostic_precedes_kafka_and_stops_before_workload(self):
         r,log,root=self.harness('''

@@ -236,7 +236,7 @@ c1_start_services() {
     --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/m1c.xml,readonly" \
     --env-file "$root/ch.env" clickhouse/clickhouse-server:24.3-alpine >/dev/null
   c1_start_startup_diagnostic "$id" "$root" || return 1
-  m1b_auth_start_broker "$kafka" "$network" "$root" 29096 29096 m1c.task
+  m1b_auth_start_broker "$kafka" "$network" "$root" 29096 29096 m1c.task c1-one-cpu
 }
 
 c1_wait_services() {

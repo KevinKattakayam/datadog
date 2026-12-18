@@ -93,5 +93,23 @@ class C1FixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(FixtureFailure):
             run_fixture('burst','Ab12Cd',int(__import__("time").time()),Path(d),o,clock=c,sleep=c.sleep)
 
+    def test_sender_lateness_retains_incomplete_receipts_without_success_gate(self):
+        o,c,_=self.ops()
+        def slow(_task,_row):
+            c.value+=.4
+            return {"status":202,"body":"{\"accepted\":1}"}
+        o.send.side_effect=slow
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.assertRaises(FixtureFailure):
+                run_fixture('steady','Ab12Cd',int(__import__('time').time()),root,o,clock=c,sleep=c.sleep)
+            partial=json.loads((root/'partial-offer-receipts.json').read_text())
+            outcome=json.loads((root/'outcome.json').read_text())
+            self.assertEqual((partial['attempted_offers'],partial['completed_requests']),(1,1))
+            self.assertEqual(partial['sender_error_category'],'deadline_late')
+            self.assertEqual(outcome['partial_receipts'],'partial-offer-receipts.json')
+            self.assertEqual(outcome['status'],'FAIL')
+            self.assertFalse((root/'offer-receipts.json').exists())
+
 
 if __name__=='__main__':unittest.main()

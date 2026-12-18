@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m2a2_c1_schedule import (POPULATION, classify_response, generate, run_schedule,
+from m2a2_c1_schedule import (POPULATION, ScheduleFailure, classify_response, generate, run_schedule,
                               schedule, scheduled_offset, validate_manifest,
                               validate_matched)
 
@@ -72,6 +72,40 @@ class C1ScheduleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"250 ms"):
             run_schedule(m,"steady",sender,clock=clock,sleep=sleep)
         self.assertGreater(len(seen),1)
+
+    def test_partial_deadline_receipt_counts_only_real_offers_and_responses(self):
+        m=self.manifests(); now=[10.0]
+        def clock(): return now[0]
+        def sleep(seconds): now[0]+=seconds
+        def sender(_row):
+            now[0]+=.4
+            return {"status":202,"body":"{\"accepted\":1}"}
+        with self.assertRaises(ScheduleFailure) as captured:
+            run_schedule(m,"steady",sender,clock=clock,sleep=sleep)
+        report=captured.exception.partial
+        self.assertEqual(report['attempted_offers'],1)
+        self.assertEqual(report['completed_requests'],1)
+        self.assertEqual(report['last_completed_receipt']['event_id'],m['records'][0]['event_id'])
+        self.assertEqual(report['first_missed_deadline']['event_id'],m['records'][1]['event_id'])
+        self.assertGreater(report['first_missed_deadline']['lateness_seconds'],.250)
+        self.assertEqual(report['unfinished_registered_count'],1599)
+        self.assertEqual(report['sender_error_category'],'deadline_late')
+        self.assertEqual(report['receipts'][0]['acknowledgement'],'acknowledged')
+
+    def test_sender_exception_retains_ambiguous_inflight_identity(self):
+        m=self.manifests(); now=[10.0]; calls=[0]
+        def clock(): return now[0]
+        def sleep(seconds): now[0]+=seconds
+        def sender(_row):
+            calls[0]+=1
+            if calls[0]==2: raise TimeoutError('response missing')
+            return {"status":202,"body":"{\"accepted\":1}"}
+        with self.assertRaises(ScheduleFailure) as captured:
+            run_schedule(m,'steady',sender,clock=clock,sleep=sleep)
+        report=captured.exception.partial
+        self.assertEqual((report['attempted_offers'],report['completed_requests']),(2,1))
+        self.assertEqual(report['in_flight'][0]['event_id'],m['records'][1]['event_id'])
+        self.assertEqual(report['in_flight'][0]['acknowledgement'],'ambiguous')
 
     def test_ack_dispositions_partial_and_ambiguous(self):
         self.assertEqual(classify_response({"status":202,"body":"{\"accepted\":1}"}),"acknowledged")

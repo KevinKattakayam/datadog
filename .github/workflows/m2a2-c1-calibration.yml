@@ -48,7 +48,7 @@ jobs:
           go version > c1-artifacts/metadata/go-version.txt 2>&1
           rustc --version > c1-artifacts/metadata/rust-version.txt 2>&1
           cp .github/workflows/m2a2-c1-calibration.yml c1-artifacts/metadata/workflow.yml
-          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_test_gate.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
+          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_container_cleanup.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_test_gate.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_container_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
           python3 scripts/resource_preflight.py static > c1-artifacts/metadata/static-preflight.json 2>&1
           cat c1-artifacts/metadata/static-preflight.json
           set +e
@@ -66,7 +66,7 @@ jobs:
         run: |
           set +e
           export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/c1-pycache"
-          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m2a2_c1_test_gate.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
+          python3 -m py_compile scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_container_cleanup.py scripts/m2_resource_sample.py scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py scripts/m1c_c5_oracle.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_fixture.py scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py scripts/test_m2a2_c1_evidence_infra.py scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_container_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/test_m2a2_c1_test_gate.py scripts/test_m1c_broker_capture.py scripts/test_m2_resource_sample.py > c1-artifacts/tests/python-compile.txt 2>&1
           compile_rc=$?
           host_test_modules=(
             scripts.test_m2a2_c1_fixture scripts.test_m2a2_c1_schedule
@@ -74,6 +74,7 @@ jobs:
             scripts.test_m2a2_c1_production_adapter scripts.test_m2a2_c1_oracle
             scripts.test_m2a2_c1_measure scripts.test_m2a2_c1_workflow_paths
             scripts.test_m2a2_c1_test_gate scripts.test_m2a2_c1_process_cleanup
+            scripts.test_m2a2_c1_container_cleanup
             scripts.test_m2_resource_sample
             scripts.test_m1c_reference scripts.test_m1c_snapshot_export
             scripts.test_m1c_publication scripts.test_m1c_broker_capture

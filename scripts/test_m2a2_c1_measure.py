@@ -78,6 +78,7 @@ def build_measurement_arm(root, arm):
                      "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                      "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
                      "scripts/m2a2_c1_process_cleanup.py",
+                     "scripts/m2a2_c1_container_cleanup.py",
                      "scripts/m2a2_c1_manifest_config.json")
     harness = {name: digest((ROOT / name).read_bytes()) for name in harness_names}
     anchor_unix = START_UNIX * 1_000_000_000
@@ -174,9 +175,16 @@ def build_measurement_arm(root, arm):
     (root / "drain-observations.jsonl").write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in drain_rows))
     cap = 768 * 1024 * 1024
     for suffix in ("kafka", "ch"):
-        (root / f"{task}-{suffix}-final-state.txt").write_text(
-            f"/{task}-{suffix} exited 0 false memory={cap} pids=256\n")
-        (root / f"{task}-{suffix}-final-memory.txt").write_text(
+        name=f"{task}-{suffix}"
+        before={"id":"a"*64,"name":"/"+name,"task":task,"status":"running",
+                "exit_code":0,"oom_killed":False,"memory":cap,
+                "memory_swap":cap,"pids_limit":256}
+        after={**before,"status":"exited","exit_code":143}
+        write_json(root / f"{name}-cleanup.json",{"version":1,"task_id":task,
+            "container_name":name,"before":before,"after":after,"stop_attempted":True,
+            "stop_exit_code":0,"remove_exit_code":0,"memory_capture":"observed",
+            "removed_verified":True,"error_category":None})
+        (root / f"{name}-last-live-memory.txt").write_text(
             f"{64 << 20}\nmax 0\noom 0\noom_kill 0\n0\n")
     (root / "synthetic-test-data.json").write_text(json.dumps({"synthetic": True, "arm": arm}) + "\n")
     return root

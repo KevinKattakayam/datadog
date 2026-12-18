@@ -26,6 +26,13 @@ _RUN = re.compile(r"[A-Za-z0-9]{6}\Z")
 _EVENT = re.compile(r"m2a2:c1:[A-Za-z0-9]{6}:[0-9]{4}\Z")
 
 
+class ScheduleFailure(RuntimeError):
+    """A failed registered offer schedule with bounded, incomplete evidence."""
+    def __init__(self, message, partial):
+        super().__init__(message)
+        self.partial = partial
+
+
 def scheduled_offset(arm, index):
     if arm not in ("steady", "burst") or type(index) is not int or not 0 <= index < POPULATION:
         raise ValueError("invalid arm or event index")
@@ -167,6 +174,22 @@ def run_schedule(manifest, arm, sender, *, clock=time.monotonic, sleep=time.slee
     offsets = schedule(arm)
     start = clock()
     receipts = []
+    def failed(category, message, *, missed=None, in_flight=None):
+        attempted = len(receipts) + int(in_flight is not None)
+        partial_receipts = [dict(r, lateness_seconds=r["offered_monotonic"] -
+                                 r["scheduled_monotonic"]) for r in receipts]
+        report = {"version": 1, "status": "PARTIAL_FAILURE", "arm": arm,
+                  "start_monotonic": start, "window_seconds": WINDOW_SECONDS,
+                  "registered_count": POPULATION, "attempted_offers": attempted,
+                  "completed_requests": len(receipts), "receipts": partial_receipts,
+                  "last_completed_receipt": partial_receipts[-1] if receipts else None,
+                  "first_missed_deadline": missed, "in_flight": [in_flight] if in_flight else [],
+                  "unfinished_registered_count": POPULATION - len(receipts),
+                  "unfinished_event_ids": [row["event_id"] for row in manifest["records"][len(receipts):]],
+                  "sender_error_category": category,
+                  "acknowledgement_classification_known": sum(
+                      r["acknowledgement"] != "ambiguous" for r in receipts)}
+        raise ScheduleFailure(message, report)
     for row, offset in zip(manifest["records"], offsets):
         deadline = start + offset
         delay = deadline - clock()
@@ -176,9 +199,18 @@ def run_schedule(manifest, arm, sender, *, clock=time.monotonic, sleep=time.slee
         # A sender that falls materially behind cannot silently turn the
         # registered rate/window into an unregistered workload. Preserve the
         # actual timestamp in receipts and fail the fixture on >250 ms drift.
-        if actual - deadline > 0.250:
-            raise RuntimeError("C1 sender exceeded the 250 ms registered-schedule lateness bound")
-        result = sender(row)
+        lateness = actual - deadline
+        if lateness > 0.250:
+            failed("deadline_late", "C1 sender exceeded the 250 ms registered-schedule lateness bound",
+                   missed={"event_id": row["event_id"], "scheduled_monotonic": deadline,
+                           "actual_monotonic": actual, "lateness_seconds": lateness})
+        try:
+            result = sender(row)
+        except Exception as exc:
+            failed("sender_exception_" + type(exc).__name__, "C1 sender raised before response classification",
+                   in_flight={"event_id": row["event_id"], "scheduled_monotonic": deadline,
+                              "offered_monotonic": actual, "lateness_seconds": lateness,
+                              "acknowledgement": "ambiguous"})
         completed = clock()
         response_body = result.get("body") if isinstance(result, dict) else None
         if isinstance(response_body, str):

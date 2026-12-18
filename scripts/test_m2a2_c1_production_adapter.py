@@ -97,7 +97,8 @@ class ProductionAdapterBindingTests(unittest.TestCase):
             'scripts/m2a2_c1_infra.sh','scripts/m2_resource_sample.py',
             'scripts/m2_resource_evidence.py','scripts/run_bounded.py',
             'scripts/resource_preflight.py','scripts/m2a2_c1_manifest_config.json',
-            'scripts/m2a2_c1_workflow_gate.py','scripts/m2a2_c1_process_cleanup.py'})
+            'scripts/m2a2_c1_workflow_gate.py','scripts/m2a2_c1_process_cleanup.py',
+            'scripts/m2a2_c1_container_cleanup.py'})
         import hashlib
         self.assertEqual(saved['harness_sha256']['scripts/m2a2_c1_manifest_config.json'],
                          hashlib.sha256(self.args.manifest_config.read_bytes()).hexdigest())

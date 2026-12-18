@@ -179,21 +179,46 @@ def _offer_window_counts(arm: str, offsets: list[float]) -> list[int]:
 
 
 def _container_receipt(root: Path, task: str, suffix: str) -> dict | None:
-    state_path = root / f"{task}-{suffix}-final-state.txt"
-    memory_path = root / f"{task}-{suffix}-final-memory.txt"
-    if not state_path.is_file() or not memory_path.is_file():
+    name = f"{task}-{suffix}"
+    receipt_path = root / f"{name}-cleanup.json"
+    memory_path = root / f"{name}-last-live-memory.txt"
+    if not receipt_path.is_file():
         return None
-    state = state_path.read_text().strip().split()
-    if len(state) != 6 or state[0] != f"/{task}-{suffix}":
-        raise InvalidEvidence(f"{suffix} final container state is malformed")
-    fields = dict(item.split("=", 1) for item in state[4:] if "=" in item)
-    if (set(fields) != {"memory", "pids"} or state[1] != "exited" or
-            int(state[2]) != 0 or state[3].lower() not in ("false", "0")):
-        raise InvalidEvidence(f"{suffix} final container limit or OOM state is malformed")
-    memory_limit, pids_limit = int(fields["memory"]), int(fields["pids"])
+    receipt = _json(receipt_path)
+    keys = {"version", "task_id", "container_name", "before", "after",
+            "stop_attempted", "stop_exit_code", "remove_exit_code",
+            "memory_capture", "removed_verified", "error_category"}
+    if (not isinstance(receipt, dict) or set(receipt) != keys or
+            type(receipt["version"]) is not int or receipt["version"] != 1 or
+            receipt["task_id"] != task or receipt["container_name"] != name or
+            receipt["removed_verified"] is not True or receipt["error_category"] is not None or
+            type(receipt["remove_exit_code"]) is not int or receipt["remove_exit_code"] != 0 or
+            receipt["memory_capture"] != "observed"):
+        raise InvalidEvidence(f"{suffix} container cleanup receipt is missing or contradictory")
+    before, after = receipt["before"], receipt["after"]
+    required = {"id", "name", "task", "status", "exit_code", "oom_killed",
+                "memory", "memory_swap", "pids_limit"}
+    if (not isinstance(before, dict) or not isinstance(after, dict) or
+            set(before) != required or set(after) != required or
+            any(row["name"] != "/" + name or row["task"] != task or
+                not isinstance(row["id"], str) or not HEX64.fullmatch(row["id"]) or
+                type(row["exit_code"]) is not int or type(row["oom_killed"]) is not bool or
+                any(type(row[key]) is not int for key in ("memory", "memory_swap", "pids_limit"))
+                for row in (before, after)) or
+            before["id"] != after["id"] or
+            any(before[key] != after[key] for key in ("memory", "memory_swap", "pids_limit")) or
+            before["status"] != "running" or after["status"] != "exited" or
+            receipt["stop_attempted"] is not True or
+            type(receipt["stop_exit_code"]) is not int or receipt["stop_exit_code"] != 0 or
+            after["exit_code"] not in (0, 143) or
+            before["oom_killed"] or after["oom_killed"]):
+        raise InvalidEvidence(f"{suffix} container identity, stop transition, or OOM state is invalid")
+    memory_limit, pids_limit = after["memory"], after["pids_limit"]
     cap = 768 * 1024 * 1024
-    if memory_limit != cap or pids_limit != 256:
+    if memory_limit != cap or after["memory_swap"] != cap or pids_limit != 256:
         raise InvalidEvidence(f"{suffix} service resource limits differ from registered C1 caps")
+    if memory_path.is_symlink() or not memory_path.is_file():
+        return None
     lines = memory_path.read_text().splitlines()
     if len(lines) < 2:
         raise InvalidEvidence(f"{suffix} final cgroup memory evidence is incomplete")
@@ -210,7 +235,8 @@ def _container_receipt(root: Path, task: str, suffix: str) -> dict | None:
         raise InvalidEvidence(f"{suffix} cgroup event/swap evidence is malformed")
     if peak > cap or any(events[key] > 0 for key in ("max", "oom", "oom_kill")) or swap_current > 0:
         raise InvalidEvidence(f"{suffix} service hit a memory/swap limit event")
-    return {"status": state[1], "exit_code": int(state[2]), "oom_killed": False,
+    return {"status": after["status"], "exit_code": after["exit_code"], "oom_killed": False,
+            "container_id": after["id"], "removed_verified": True,
             "memory_limit_bytes": memory_limit, "pids_limit": pids_limit,
             "memory_peak_bytes": peak, "memory_events": events,
             "swap_current_bytes": swap_current}
@@ -409,6 +435,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                             "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                             "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
                             "scripts/m2a2_c1_process_cleanup.py",
+                            "scripts/m2a2_c1_container_cleanup.py",
                             "scripts/m2a2_c1_manifest_config.json"}
         if set(harness) != required_harness:
             raise InvalidEvidence("fixture harness provenance inventory differs from the registered adapter")

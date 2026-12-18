@@ -1135,6 +1135,12 @@ print(total)
 PY
     ) || { echo 'C1 evidence retention verification failed; preserving task resources' >&2; return 1; }
   fi
+  # Stop each exact task-labelled container, retain its pre/post state and
+  # verify removal before the shared helper removes volumes and the task root.
+  python3 scripts/m2a2_c1_container_cleanup.py "$id" "$evidence" || {
+    echo 'C1 container lifecycle or removal remains unverified; preserving task resources' >&2
+    return 1
+  }
   bash scripts/m1b_ci_cleanup.sh "$id" "$evidence"
 }
 

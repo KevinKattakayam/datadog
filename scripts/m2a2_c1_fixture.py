@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-from m2a2_c1_schedule import generate, run_schedule, validate_manifest
+from m2a2_c1_schedule import ScheduleFailure, generate, run_schedule, validate_manifest
 
 TASK_RE = re.compile(r"^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$")
 READINESS_SECONDS = 90
@@ -172,6 +172,7 @@ class ProductionAdapter:
                    "scripts/resource_preflight.py",
                    "scripts/m2a2_c1_workflow_gate.py",
                    "scripts/m2a2_c1_process_cleanup.py")
+        harness += ("scripts/m2a2_c1_container_cleanup.py",)
         saved = dict(outcome)
         hashes = {
             str(name): hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
@@ -294,6 +295,19 @@ def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=
         outcome["status"] = "FIXTURE_COMPLETE_UNRECONCILED"
         outcome["limitation"] = "C1-2 execution only; C1-3 independent reconciliation required"
     except Exception as exc:
+        if isinstance(exc, ScheduleFailure):
+            try:
+                encoded = (json.dumps(exc.partial, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                if len(encoded) > 4 << 20:
+                    raise FixtureFailure("partial sender evidence exceeds 4 MiB")
+                partial_path = root / "partial-offer-receipts.json"
+                with partial_path.open("xb") as stream:
+                    stream.write(encoded)
+                partial_path.chmod(0o600)
+                outcome["partial_receipts"] = partial_path.name
+                outcome["sender_error_category"] = exc.partial["sender_error_category"]
+            except (OSError, ValueError, TypeError, FixtureFailure) as retain_exc:
+                outcome["partial_receipts_error"] = type(retain_exc).__name__
         outcome["failed_stage"] = outcome.pop("active_stage", "fixture")
         outcome["error"] = type(exc).__name__
         outcome["message"] = _redact_diagnostic(str(exc))[:512]
@@ -329,6 +343,9 @@ def run_fixture(arm, run_id, timestamp, evidence_dir, ops, *, readiness_seconds=
                            ("version", "task_id", "arm", "status", "fixture_exit_code",
                             "failed_stage", "error", "message", "cleanup", "cleanup_error")}
                 minimal["evidence_error"] = outcome["evidence_error"]
+                for key in ("partial_receipts", "partial_receipts_error", "sender_error_category"):
+                    if key in outcome:
+                        minimal[key] = outcome[key]
                 (root / "outcome-failure.json").write_text(
                     json.dumps(minimal, sort_keys=True, separators=(",", ":")) + "\n")
             except (OSError, TypeError, ValueError):

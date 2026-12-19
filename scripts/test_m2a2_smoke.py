@@ -21,6 +21,27 @@ from test_m2_resource_sample import observation
 
 
 class SmokeTests(unittest.TestCase):
+    def test_fixture_completion_handoff_is_distinct_and_precedes_sampler_stop(self):
+        root = Path(__file__).resolve().parents[1]
+        lifecycle = (root/'scripts/m2a2_ci_smoke.sh').read_text()
+        workflow = (root/'.github/workflows/m2a2-core-rehearsal.yml').read_text()
+        staged = 'date +%s%N > "$evidence_dir/staged-finished-unix-ns.txt"'
+        completed = 'date +%s%N > "$evidence_dir/../fixture-finished-unix-ns.txt"'
+        oracle = 'python3 scripts/m2a2_smoke_oracle.py'
+        self.assertIn(staged, lifecycle)
+        self.assertIn(completed, lifecycle)
+        s1_block = lifecycle.index('if [[ "$mode" == s1 ]]')
+        s1_processor = lifecycle.index('start_processor smoke', s1_block)
+        self.assertLess(lifecycle.index(staged), s1_processor)
+        self.assertLess(lifecycle.index(oracle), lifecycle.index(completed))
+        smoke_run = workflow.index('bash scripts/m1c_ci_broker_rollup.sh')
+        sampler_stop = workflow.index('touch "$dir/stop-sampler"', smoke_run)
+        sampler_wait = workflow.index('wait "$sampler"', sampler_stop)
+        measurement = workflow.index('scripts/m2a2_smoke_measure.py', sampler_wait)
+        self.assertLess(smoke_run, sampler_stop)
+        self.assertLess(sampler_stop, sampler_wait)
+        self.assertLess(sampler_wait, measurement)
+
     def test_fallback_cleanup_rejects_unrelated_task(self):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaises(ValueError): cleanup('devsync-db-1',Path(name))
@@ -104,6 +125,16 @@ class SmokeTests(unittest.TestCase):
                 'upstream_complete_unix_ns':1,'release_unix_ns':2})+'\n')
             (fixture/'hold-frontier.json').write_text('{"status":"absent","offset":-1}')
             self.assertEqual(evaluate(root,'s1')['status'], 'PASS')
+            (root/'fixture-finished-unix-ns.txt').unlink()
+            with self.assertRaises(FileNotFoundError):
+                evaluate(root, 's1')
+            (root/'fixture-finished-unix-ns.txt').write_text('110000000000\n')
+            (root/'sampler-status.json').write_text(json.dumps({'reason':'stop_file','samples':2,
+                'error_type':None,'ended_unix_ns':110_000_000_000}))
+            with self.assertRaisesRegex(ValueError, 'sampler lifecycle'):
+                evaluate(root, 's1')
+            (root/'sampler-status.json').write_text(json.dumps({'reason':'stop_file','samples':2,
+                'error_type':None,'ended_unix_ns':111_000_000_000}))
             zero = json.loads(json.dumps(one)); zero['metrics'] = [line.replace(
                 'processor_native_queue_bytes{role="consumer"} 256',
                 'processor_native_queue_bytes{role="consumer"} 0') for line in zero['metrics']]

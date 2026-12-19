@@ -17,9 +17,12 @@ def evaluate(root: Path, mode: str):
         raise ValueError('fixture cleanup failed')
     status = json.loads((root/'sampler-status.json').read_text())
     rows = [json.loads(line) for line in (root/'samples.jsonl').read_text().splitlines()]
+    fixture_finished = integer(int((root/'fixture-finished-unix-ns.txt').read_text()),
+                               'fixture completion', True)
+    sampler_ended = integer(status.get('ended_unix_ns'), 'sampler termination', True)
     if (status.get('reason') != 'stop_file' or status.get('error_type') is not None or
             status.get('samples') != len(rows) or not rows or
-            status.get('ended_unix_ns', 0) < int((root/'fixture-finished-unix-ns.txt').read_text())):
+            sampler_ended <= fixture_finished):
         raise ValueError('sampler lifecycle incomplete')
     valid, unavailable, unverified = [], 0, 0
     native = {role: [] for role in ROLES}

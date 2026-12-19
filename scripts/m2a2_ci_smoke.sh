@@ -96,3 +96,8 @@ PY
 python3 scripts/m2a2_smoke_oracle.py "$evidence_dir" "$snapshot" "$rebuild" "$topic" "$id" > "$evidence_dir/assertions.json"
 mkdir -p "$evidence_dir/sealed"
 cp -a -- "$snapshot" "$rebuild" "$evidence_dir/sealed/"
+# This marks completion of the fixture's independent oracle and sealed
+# evidence. It is intentionally distinct from staged-finished (submission
+# staging) and from sampler-status. The workflow stops the sampler only after
+# this script and its cleanup trap return.
+date +%s%N > "$evidence_dir/../fixture-finished-unix-ns.txt"

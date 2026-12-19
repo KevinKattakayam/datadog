@@ -1,6 +1,16 @@
 # M2A-2 C2a–C4 experiment preparation
 
-Status: **rehearsal candidate prepared; no C2a, C2b, C3 or C4 distributed task has run**. M2A-2 remains **NOT ACCEPTED**. C1 feasibility and its artifact are recorded in [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). The V2 ledger remains disabled.
+Status: **the first five-task C2a/C2b rehearsal was attempted and failed during startup of its first task, before workload submission**. Only C2a size-0 was reached; the other four tasks did not run. M2A-2 remains **NOT ACCEPTED**. C1 feasibility and its artifact are recorded in [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). The V2 ledger remains disabled.
+
+## First hosted C2 rehearsal failure — run 50507408014
+
+The supplied retained artifact is `m2a2-core-rehearsal-50507408014`, SHA-256 `1c55b5acaf38e6e6453ab0ee9623f77a556dbfb59607eaa07725f800cb4ae0a5`. It records that task `m2a2-core-c2a-ci.541a0f` (C2a size-0) reached service startup: Kafka started, but the `kafkaready` task-ID validator accepted only the C1 namespace and rejected the registered core task identity. The shared readiness check then timed out. No workload records were submitted; this is a startup failure, not a C2a correctness or measurement result. The other four planned tasks did not run.
+
+The same artifact reports that cleanup's pre-cleanup identity capture failed with `task_network_ownership_mismatch`: Docker's network list supplied a shortened ID while inspection returned the full ID. Cleanup exited 0 and the post-cleanup check found no remaining task network or volumes. Because the before/after ownership evidence chain is incomplete, cleanup is **UNVERIFIED / NOT PASS** for this run. The rehearsal is failed; the absence of remaining resources does not repair the missing pre-cleanup identity proof. The artifact hash and diagnosis above were supplied for this review; the archive itself was not present in the local workspace for independent rehashing.
+
+These are harness integration defects. The correction is limited to admitting the explicitly registered C2a/C2b/C3/C4 task namespaces in `kafkaready` while retaining task-root and credential binding, and requesting full Docker network IDs before validating the listed ID against inspection, exact name and task-owner label. The failed run's outcome and cleanup classification remain unchanged. No registration, resource limit, accepted M1B/M1C/C1 behavior, or V2 activation state is changed.
+
+Correction validation on the local unpublished candidate: static admission passed with the 2 GiB reserve; Go admission passed. `kafkaready` tests passed with its loopback-dependent refusal/timeout test excluded because the sandbox denies socket creation. The focused core cleanup/registration, core lifecycle/run-plan/workflow, C1 infrastructure/adapter/workflow, and smoke suites passed 80 tests with one sandbox-only loopback skip. An earlier full host-gate invocation ran 357 tests with 10 errors and four skips: nine errors were loopback socket denials, and one registration test's synthetic executable files were on the checkout's `noexec` mount. Moving only those test binaries to `/tmp` resolved the latter; the registration test passed in the focused suite. Python compilation, Go formatting, shell syntax, workflow YAML parsing, changed-document local links, `git diff --check`, and historical benchmark integrity (25/25) passed. No distributed services ran locally. The socket-dependent readiness test and full host gate remain to be confirmed by hosted CI.
 
 ## Registered scope and unresolved protocol values
 
@@ -65,7 +75,7 @@ The protocol owner approved this bounded rehearsal envelope and task order. The 
 | Workflow deadline / order | 220 min rehearsal job; size-0 → size-8x128 → size-20x256 → keys-256 → keys-1024 | Sequential, with fresh admission per task; five maximum task+cleanup windows use 70 minutes. |
 | Artifact retention | 14 days rehearsal/gate evidence; 2 days binaries and generated registration package | Matches configured workflow retention. |
 
-The hosted generator binds the five conditions to the source revision, actual production binary and image digests, configuration, limits, manifests and ordered plan. SHA sidecars establish integrity binding, not a digital signature. No task has run yet.
+The hosted generator binds the five conditions to the source revision, actual production binary and image digests, configuration, limits, manifests and ordered plan. SHA sidecars establish integrity binding, not a digital signature. The first rehearsal attempt is recorded above; it yielded no workload result and is not a formal repetition.
 
 ## Hosted execution plan
 

@@ -19,12 +19,12 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
-var taskID = regexp.MustCompile(`^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$`)
+var taskID = regexp.MustCompile(`^m2a2-(?:c1-(?:steady|burst)|core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}$`)
 
 const totalTimeout = 3 * time.Second
 
 func validate(task, credentialRoot string) (string, error) {
-	if !taskID.MatchString(task) {
+	if !validTaskIdentity(task) {
 		return "", errors.New("wrong_task_identity")
 	}
 	root, err := filepath.Abs(credentialRoot)
@@ -85,6 +85,10 @@ func validate(task, credentialRoot string) (string, error) {
 		return "", errors.New("unsafe_credential_path")
 	}
 	return cred, nil
+}
+
+func validTaskIdentity(task string) bool {
+	return taskID.MatchString(task)
 }
 
 func ready(ctx context.Context, brokers string, opts ...kgo.Opt) error {

@@ -8,12 +8,20 @@ import m2a2_core_cleanup_evidence as cleanup
 
 
 class DockerStub:
-    def __init__(self, *, owner="m2a2-core-c2a-ci.Abc123", remain=False):
+    FULL_NETWORK_ID = "a" * 64
+
+    def __init__(self, *, owner="m2a2-core-c2a-ci.Abc123", network_owner=None,
+                 listed_network_id=None, inspected_network_id=None, remain=False):
         self.owner = owner
+        self.network_owner = network_owner or owner
+        self.listed_network_id = listed_network_id or self.FULL_NETWORK_ID
+        self.inspected_network_id = inspected_network_id or self.FULL_NETWORK_ID
         self.remain = remain
         self.removed = False
+        self.calls = []
 
     def __call__(self, argv, **_kwargs):
+        self.calls.append(argv)
         if argv[:3] == ["docker", "info", "--format"]:
             return subprocess.CompletedProcess(argv, 0, "27.0\n", "")
         if argv[:3] == ["docker", "volume", "ls"]:
@@ -26,12 +34,12 @@ class DockerStub:
                 json.dumps({"Name": name, "Labels": {"m1c.task": self.owner}}), "")
         if argv[:3] == ["docker", "network", "ls"]:
             return subprocess.CompletedProcess(argv, 0,
-                "abcdef012345\tm2a2-core-c2a-ci.Abc123-net\n"
+                self.listed_network_id + "\tm2a2-core-c2a-ci.Abc123-net\n"
                 if not self.removed or self.remain else "", "")
         if argv[:3] == ["docker", "network", "inspect"]:
             return subprocess.CompletedProcess(argv, 0, json.dumps({
-                "Id": "abcdef012345", "Name": "m2a2-core-c2a-ci.Abc123-net",
-                "Labels": {"m1c.task": self.owner}}), "")
+                "Id": self.inspected_network_id, "Name": "m2a2-core-c2a-ci.Abc123-net",
+                "Labels": {"m1c.task": self.network_owner}}), "")
         raise AssertionError(argv)
 
 
@@ -66,6 +74,28 @@ class CoreCleanupEvidenceTests(unittest.TestCase):
         with self.assertRaises(cleanup.CleanupEvidenceError):
             cleanup.verify(self.task, other, 0, run=docker)
         self.assertEqual(json.loads((other / "core-resource-cleanup.json").read_text())["status"], "FAIL")
+
+    def test_network_identity_uses_full_list_id_and_matches_inspection(self):
+        docker = DockerStub()
+        before = cleanup.capture(self.task, self.evidence, run=docker)
+        self.assertEqual(before["network"]["id"], DockerStub.FULL_NETWORK_ID)
+        network_list = next(call for call in docker.calls if call[:3] == ["docker", "network", "ls"])
+        self.assertIn("--no-trunc", network_list)
+
+    def test_short_list_id_and_mismatched_inspected_id_fail_closed(self):
+        with self.subTest("short docker list id"):
+            with self.assertRaisesRegex(cleanup.CleanupEvidenceError, "task_network_listing_id_invalid"):
+                cleanup.capture(self.task, self.evidence,
+                                run=DockerStub(listed_network_id="a" * 12))
+        with self.subTest("inspect id differs from full list id"):
+            with self.assertRaisesRegex(cleanup.CleanupEvidenceError, "task_network_ownership_mismatch"):
+                cleanup.capture(self.task, self.evidence,
+                                run=DockerStub(inspected_network_id="b" * 64))
+
+    def test_network_owner_mismatch_fails_closed(self):
+        docker = DockerStub(network_owner="m2a2-core-c2b-ci.Xyz987")
+        with self.assertRaisesRegex(cleanup.CleanupEvidenceError, "task_network_ownership_mismatch"):
+            cleanup.capture(self.task, self.evidence, run=docker)
 
     def test_cleanup_exit_failure_is_retained_as_explicit_failure(self):
         docker = DockerStub()

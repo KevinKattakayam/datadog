@@ -12,7 +12,10 @@ class CoreRegistrationBuilderTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=registration.ROOT)
         self.root = Path(self.tmp.name)
-        self.binary_dir = self.root / "bin"
+        # Fake hosted binaries must have executable mode; the shared checkout
+        # can be mounted noexec, so keep these test-only inputs under /tmp.
+        self.binary_tmp = tempfile.TemporaryDirectory()
+        self.binary_dir = Path(self.binary_tmp.name) / "bin"
         self.binary_dir.mkdir(mode=0o700)
         for name in ("ingestor", "processor", "kafkaready", "topicid",
                      "groupoffset", "rawobserver", "reducer"):
@@ -22,6 +25,7 @@ class CoreRegistrationBuilderTests(unittest.TestCase):
         self.source_revision = "f" * 40
 
     def tearDown(self):
+        self.binary_tmp.cleanup()
         self.tmp.cleanup()
 
     def test_builds_five_private_content_bound_manifests_from_exact_runtime(self):

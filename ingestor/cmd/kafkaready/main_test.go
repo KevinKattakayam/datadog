@@ -24,6 +24,33 @@ func TestValidateMetadataAllowsEmptyTopicList(t *testing.T) {
 	}
 }
 
+func TestTaskIdentityAllowsRegisteredC1AndCoreNamespacesOnly(t *testing.T) {
+	for _, task := range []string{
+		"m2a2-c1-steady-ci.Abc123",
+		"m2a2-c1-burst-ci.Abc123",
+		"m2a2-core-c2a-ci.Abc123",
+		"m2a2-core-c2b-ci.Abc123",
+		"m2a2-core-c3-ci.Abc123",
+		"m2a2-core-c4-ci.Abc123",
+	} {
+		if !validTaskIdentity(task) {
+			t.Errorf("registered task identity rejected: %q", task)
+		}
+	}
+	for _, task := range []string{
+		"m2a2-core-c5-ci.Abc123",
+		"m2a2-core-c2a-ci.Abc12",
+		"m2a2-core-c2a-ci.Abc1234",
+		"m2a2-core-c2a-prod.Abc123",
+		"m2a2-c1-steady-ci.Abc12!3",
+		"m2a2-c1-ci.Abc123",
+	} {
+		if validTaskIdentity(task) {
+			t.Errorf("unregistered or malformed task identity accepted: %q", task)
+		}
+	}
+}
+
 func TestReadyConnectionRefusalAndRequestTimeout(t *testing.T) {
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

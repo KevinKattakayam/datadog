@@ -60,7 +60,7 @@ def _volume(task, name, run):
 
 
 def _network(task, name, run):
-    listed = _run(["docker", "network", "ls", "--filter", "name=^" + name + "$",
+    listed = _run(["docker", "network", "ls", "--no-trunc", "--filter", "name=^" + name + "$",
                    "--format", "{{.ID}}\t{{.Name}}"], run)
     if listed.returncode:
         raise CleanupEvidenceError("network_list_failed")
@@ -70,6 +70,8 @@ def _network(task, name, run):
     if not rows:
         return None
     ident, listed_name = rows[0]
+    if not re.fullmatch(r"[0-9a-f]{64}", ident):
+        raise CleanupEvidenceError("task_network_listing_id_invalid")
     inspected = _run(["docker", "network", "inspect", "--format", "{{json .}}", ident], run)
     if inspected.returncode:
         raise CleanupEvidenceError("listed_task_network_could_not_be_inspected")
@@ -78,8 +80,10 @@ def _network(task, name, run):
     except ValueError as exc:
         raise CleanupEvidenceError("task_network_inspection_malformed") from exc
     labels = row.get("Labels") or {}
-    if (listed_name != name or row.get("Name") != name or row.get("Id") != ident or
-            not re.fullmatch(r"[0-9a-f]{12,64}", ident) or labels.get(LABEL) != task):
+    inspected_id = row.get("Id")
+    if (listed_name != name or row.get("Name") != name or inspected_id != ident or
+            not isinstance(inspected_id, str) or not re.fullmatch(r"[0-9a-f]{64}", inspected_id) or
+            labels.get(LABEL) != task):
         raise CleanupEvidenceError("task_network_ownership_mismatch")
     return {"id": ident, "name": name, "owner_label": labels[LABEL]}
 

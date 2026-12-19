@@ -72,6 +72,17 @@ class CoreResponseProxyTests(unittest.TestCase):
                 item.unlink()
             self.root.rmdir()
 
+    def _wait_for_receipts(self, expected_count, timeout=2):
+        path = self.root / "core-response-proxy.jsonl"
+        deadline = time.monotonic() + timeout
+        rows = []
+        while time.monotonic() < deadline:
+            rows = path.read_text().splitlines()
+            if len(rows) >= expected_count:
+                return rows
+            time.sleep(0.01)
+        self.fail(f"expected {expected_count} proxy receipt(s) within {timeout}s; observed {len(rows)}")
+
     def test_forwards_authenticated_real_request_and_preserves_response_bytes(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
         connection.request("POST", "/?query=INSERT%20INTO%20observability.metric_event_attempts_v2", b"insert-payload",
@@ -86,7 +97,7 @@ class CoreResponseProxyTests(unittest.TestCase):
         self.assertEqual(UpstreamHandler.received,
                          [("/?query=INSERT%20INTO%20observability.metric_event_attempts_v2",
                            "Basic private-test-token", b"insert-payload")])
-        receipt = json.loads((self.root / "core-response-proxy.jsonl").read_text().splitlines()[0])
+        receipt = json.loads(self._wait_for_receipts(1)[0])
         self.assertEqual(receipt["result"], "forwarded")
         self.assertEqual(receipt["request_bytes"], len(b"insert-payload"))
         self.assertEqual(receipt["response_bytes"], len(body))
@@ -117,7 +128,7 @@ class CoreResponseProxyTests(unittest.TestCase):
             connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
             connection.request("POST", target, body)
             response = connection.getresponse(); response.read(); connection.close()
-        rows = [json.loads(line) for line in (self.root / "core-response-proxy.jsonl").read_text().splitlines()]
+        rows = [json.loads(line) for line in self._wait_for_receipts(2)]
         self.assertEqual(len(rows), 2)
         self.assertEqual([row["hold_eligible"] for row in rows], [False, True])
         self.assertEqual([row["configured_hold_ms"] for row in rows], [0, 40])

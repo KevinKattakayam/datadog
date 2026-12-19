@@ -48,7 +48,7 @@ jobs:
           go version > c1-artifacts/metadata/go-version.txt 2>&1
           rustc --version > c1-artifacts/metadata/rust-version.txt 2>&1
           cp .github/workflows/m2a2-c1-calibration.yml c1-artifacts/metadata/workflow.yml
-          sha256sum scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_container_cleanup.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_test_gate.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_container_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
+          sha256sum ingestor/cmd/kafkaready/main.go scripts/m2a2_c1_manifest_config.json scripts/m2a2_c1_fixture.py scripts/m2a2_c1_schedule.py scripts/m2a2_c1_infra.sh scripts/m2a2_c1_oracle.py scripts/m2a2_c1_measure.py scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_container_cleanup.py scripts/m2a2_c1_test_gate.py scripts/test_m2a2_c1_test_gate.py scripts/test_m2a2_c1_process_cleanup.py scripts/test_m2a2_c1_container_cleanup.py scripts/test_m2a2_c1_workflow_paths.py scripts/m2_resource_sample.py scripts/m2_resource_evidence.py scripts/run_bounded.py scripts/resource_preflight.py scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_processes.sh scripts/m1b_ci_cleanup.sh scripts/m1c_broker_capture.py scripts/m1c_snapshot_export.py scripts/m1c_reference.py tools/m1c-reducer/main.go > c1-artifacts/metadata/harness-sha256.txt
           python3 scripts/resource_preflight.py static > c1-artifacts/metadata/static-preflight.json 2>&1
           cat c1-artifacts/metadata/static-preflight.json
           set +e
@@ -157,13 +157,13 @@ jobs:
           set -euo pipefail
           mkdir -p c1-build
           python3 scripts/resource_preflight.py go > c1-artifacts/build/go-admission.json 2>&1
-          (cd ingestor && go build -p 1 -o ../c1-build/ingestor ./cmd/server && go build -p 1 -o ../c1-build/topicid ./cmd/topicid && go build -p 1 -o ../c1-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../c1-build/rawobserver ./cmd/rawobserver) > c1-artifacts/build/go-build.txt 2>&1
+          (cd ingestor && go build -p 1 -o ../c1-build/ingestor ./cmd/server && go build -p 1 -o ../c1-build/topicid ./cmd/topicid && go build -p 1 -o ../c1-build/kafkaready ./cmd/kafkaready && go build -p 1 -o ../c1-build/groupoffset ./cmd/groupoffset && go build -p 1 -o ../c1-build/rawobserver ./cmd/rawobserver) > c1-artifacts/build/go-build.txt 2>&1
           test -x "$GITHUB_WORKSPACE/c1-build/reducer"
           python3 scripts/resource_preflight.py rust-full > c1-artifacts/build/rust-admission.json 2>&1
           (cd processor && cargo build --locked -j 1) > c1-artifacts/build/rust-build.txt 2>&1
           test -x processor/target/debug/processor
           cp processor/target/debug/processor c1-build/processor
-          for binary in ingestor processor topicid groupoffset rawobserver reducer; do test -x "c1-build/$binary"; done
+          for binary in ingestor processor topicid kafkaready groupoffset rawobserver reducer; do test -x "c1-build/$binary"; done
           sha256sum c1-build/* > c1-artifacts/build/binary-sha256.txt
           sha256sum scripts/m2a2_c1_manifest_config.json > c1-artifacts/build/manifest-config-sha256.txt
           cat c1-artifacts/build/binary-sha256.txt c1-artifacts/build/manifest-config-sha256.txt
@@ -241,7 +241,7 @@ jobs:
             timeout --signal=TERM --kill-after=15 900s python3 scripts/m2a2_c1_fixture.py "$arm" \
               --task-namespace "$ns" --timestamp "$timestamp" --evidence-dir "$evidence" \
               --ingestor "$GITHUB_WORKSPACE/c1-build/ingestor" --processor "$GITHUB_WORKSPACE/c1-build/processor" \
-              --topicid "$GITHUB_WORKSPACE/c1-build/topicid" --groupoffset "$GITHUB_WORKSPACE/c1-build/groupoffset" \
+              --topicid "$GITHUB_WORKSPACE/c1-build/topicid" --kafkaready "$GITHUB_WORKSPACE/c1-build/kafkaready" --groupoffset "$GITHUB_WORKSPACE/c1-build/groupoffset" \
               --rawobserver "$GITHUB_WORKSPACE/c1-build/rawobserver" --reducer "$GITHUB_WORKSPACE/c1-build/reducer" \
               --manifest-config scripts/m2a2_c1_manifest_config.json --source-revision "$(git rev-parse HEAD)" \
               > "$evidence/fixture-output.txt" 2>&1

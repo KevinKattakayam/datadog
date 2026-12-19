@@ -206,7 +206,7 @@ c1_cleanup "$id" "$TEST_ROOT/evidence"''')
                 if test_dir is not None and test_dir.exists() and not test_dir.is_symlink():
                     shutil.rmtree(test_dir)
 
-    def harness(self, body, *, docker_exit='0', docker_behavior='', extra=''):
+    def harness(self, body, *, docker_exit='0', docker_behavior='', extra='', extra_env=None):
         temporary=tempfile.TemporaryDirectory()
         root=Path(temporary.name)
         self._harnesses.append((temporary,root,body,None))
@@ -214,16 +214,18 @@ c1_cleanup "$id" "$TEST_ROOT/evidence"''')
         docker=bin/'docker'
         docker.write_text('#!/bin/bash\nprintf "docker" >> "$COMMAND_LOG"\nprintf " <%s>" "$@" >> "$COMMAND_LOG"\nprintf "\\n" >> "$COMMAND_LOG"\n'
                           'case "$1 $2" in "ps -aq") exit 0;; "volume inspect"|"network inspect") exit 1;; esac\n'
-                          'if [[ "$1" == inspect ]]; then printf "running\\nrunning\\n"; fi\n'
+                          'if [[ "$1" == inspect && "$2" != --type ]]; then printf "running\\nrunning\\n"; fi\n'
                           f'{docker_behavior}\nexit {docker_exit}\n')
         docker.chmod(0o755)
         curl=bin/'curl';curl.write_text('#!/bin/bash\nprintf "%s\\n" "$CURL_BODY"\n');curl.chmod(0o755)
         ch=bin/'ch-client';ch.write_text('#!/bin/bash\nprintf "ch-client" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');ch.chmod(0o755)
         topicid=bin/'topicid';topicid.write_text('#!/bin/bash\nprintf "kafka-id:0123456789abcdef0123456789abcdef\\n"\nprintf "topicid kafka-id:0123456789abcdef0123456789abcdef" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');topicid.chmod(0o755)
+        ready=bin/'kafkaready';ready.write_text('#!/bin/bash\nprintf "kafkaready" >> "$COMMAND_LOG"; printf " <%s>" "$@" >> "$COMMAND_LOG"; printf "\\n" >> "$COMMAND_LOG"\n');ready.chmod(0o755)
         env=os.environ.copy();env.update({'PATH':f'{bin}:{env["PATH"]}','COMMAND_LOG':str(log),
-            'C1_CH_CLIENT':str(ch),'C1_TOPICID_BIN':str(topicid),'ROOT':str(ROOT),'TEST_ROOT':str(root),
+            'C1_CH_CLIENT':str(ch),'C1_TOPICID_BIN':str(topicid),'C1_READINESS_BIN':str(ready),'ROOT':str(ROOT),'TEST_ROOT':str(root),
             'C1_READY_SECONDS':'1','CURL_BODY':'{"status":"ready"}',
             'C1_CAPTURE':str(root/'client-env.txt')})
+        env.update(extra_env or {})
         script=f'''set -euo pipefail
 source "{HELPER}"
 m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
@@ -257,6 +259,8 @@ m1b_auth_prepare() {{ echo "auth_prepare <$1>" >> "$COMMAND_LOG"; }}
         self.assertIn('<--memory-swap=768m>',log)
         self.assertIn('<KAFKA_PROCESS_ROLES=broker,controller>',log)
         self.assertIn('<KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT,SASL_HOST:SASL_PLAINTEXT>',log)
+        self.assertIn('C1_READINESS_BIN',HELPER.read_text())
+        self.assertNotIn('kafka-topics --bootstrap-server localhost:9092',HELPER.read_text().split('c1_wait_services() {',1)[1].split('c1_initialize_services() {',1)[0])
         self.assertIn('<KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND=false>',log)
 
     def test_one_cpu_broker_threads_are_c1_only(self):
@@ -333,6 +337,74 @@ c1_cleanup "$id" "$TEST_ROOT/evidence"
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertTrue((root/'evidence/kafka-startup-samples.jsonl').is_file())
         self.assertTrue(json.loads((root/'evidence/startup-process-cleanup.json').read_text())['verified'])
+        log_capture=json.loads((root/'evidence/kafka-startup-log-capture.json').read_text())
+        self.assertEqual(log_capture['status'],'capture_failed')
+        self.assertLessEqual((root/'evidence/kafka-startup-log-capture.json').stat().st_size,1000)
+
+    def test_startup_logs_bind_immutable_container_id_redact_credentials_and_obey_cap(self):
+        cid='a'*64
+        behavior=f'''if [[ "$1 $2" == "inspect --type" ]]; then
+  printf '%s\\n' '[{{"Id":"{cid}","Name":"/m2a2-c1-steady-ci.Log001-kafka","Config":{{"Labels":{{"m1c.task":"m2a2-c1-steady-ci.Log001"}}}}}}]'; exit 0
+fi
+        if [[ "$1" == logs ]]; then printf 'startup password=super-secret readiness=replaylens-invalid-readiness-password jaas password="quoted-secret" pthread_create(EAGAIN)'; exit 0; fi'''
+        body=f'''id=m2a2-c1-steady-ci.Log001
+root=$(c1_task_create "$id")
+mkdir -p "$TEST_ROOT/evidence" "$root/creds"
+printf 'super-secret\\n' > "$root/creds/admin.password"
+printf 'replaylens-invalid-readiness-password\\n' > "$root/creds/readiness-invalid.password"
+printf '{{"task_id":"%s","container_name":"%s-kafka","container_id":"{cid}"}}\\n' "$id" "$id" > "$root/kafka-startup-status.json"
+c1_retain_startup_diagnostic "$id" "$root" "$TEST_ROOT/evidence"
+rm -rf "$root"
+'''
+        r,log,root=self.harness(body,docker_behavior=behavior)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertTrue((root/'evidence/kafka-startup-logs.txt').is_file(),
+                        (root/'evidence/kafka-startup-log-capture.json').read_text()+' '+log)
+        retained=(root/'evidence/kafka-startup-logs.txt').read_text()
+        self.assertIn('[REDACTED]',retained);self.assertNotIn('super-secret',retained)
+        self.assertNotIn('quoted-secret',retained)
+        self.assertNotIn('replaylens-invalid-readiness-password',retained)
+        receipt=json.loads((root/'evidence/kafka-startup-log-capture.json').read_text())
+        self.assertEqual(receipt['status'],'captured');self.assertEqual(receipt['container_id'],cid)
+        self.assertIn(f'docker <logs> <--tail> <200> <{cid}>',log)
+
+    def test_startup_log_output_cap_is_bounded(self):
+        cid='b'*64
+        behavior=f'''if [[ "$1 $2" == "inspect --type" ]]; then
+  printf '%s\\n' '[{{"Id":"{cid}","Name":"/m2a2-c1-steady-ci.Cap001-kafka","Config":{{"Labels":{{"m1c.task":"m2a2-c1-steady-ci.Cap001"}}}}}}]'; exit 0
+fi
+        if [[ "$1" == logs ]]; then head -c 1100000 /dev/zero | tr '\\0' X; exit 0; fi'''
+        body=f'''id=m2a2-c1-steady-ci.Cap001
+root=$(c1_task_create "$id")
+mkdir -p "$TEST_ROOT/evidence" "$root/creds"
+printf '{{"task_id":"%s","container_name":"%s-kafka","container_id":"{cid}"}}\\n' "$id" "$id" > "$root/kafka-startup-status.json"
+c1_retain_startup_diagnostic "$id" "$root" "$TEST_ROOT/evidence"
+rm -rf "$root"
+'''
+        r,_,root=self.harness(body,docker_behavior=behavior)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertLessEqual((root/'evidence/kafka-startup-logs.txt').stat().st_size,1_000_000)
+        receipt=json.loads((root/'evidence/kafka-startup-log-capture.json').read_text())
+        self.assertEqual(receipt['status'],'docker_logs_failed')
+
+    def test_startup_log_capture_resolves_immutable_id_when_sampler_missed_first_sample(self):
+        cid='c'*64
+        behavior=f'''if [[ "$1 $2" == "inspect --type" ]]; then
+  printf '%s\\n' '[{{"Id":"{cid}","Name":"/m2a2-c1-burst-ci.Miss01-kafka","Config":{{"Labels":{{"m1c.task":"m2a2-c1-burst-ci.Miss01"}}}}}}]'; exit 0
+fi
+if [[ "$1" == logs ]]; then printf 'early startup failure'; exit 0; fi'''
+        body='''id=m2a2-c1-burst-ci.Miss01
+root=$(c1_task_create "$id")
+mkdir -p "$TEST_ROOT/evidence"
+printf '{"task_id":"%s","container_name":"%s-kafka","container_id":null}\\n' "$id" "$id" > "$root/kafka-startup-status.json"
+c1_retain_startup_diagnostic "$id" "$root" "$TEST_ROOT/evidence"
+rm -rf "$root"
+'''
+        r,log,root=self.harness(body,docker_behavior=behavior)
+        self.assertEqual(r.returncode,0,r.stderr)
+        receipt=json.loads((root/'evidence/kafka-startup-log-capture.json').read_text())
+        self.assertEqual(receipt['container_id'],cid);self.assertEqual(receipt['status'],'captured')
+        self.assertEqual(log.count(f'<{cid}>'),2)
 
     def test_interrupted_startup_is_cleaned_from_fresh_shell(self):
         r,_,root=self.harness('''
@@ -489,6 +561,44 @@ if [[ "$1 $2" == "volume inspect" || "$1 $2" == "network inspect" ]]; then exit 
     def test_readiness_deadline_and_command_failure_propagate(self):
         r,_,_=self.harness('c1_wait_services m2a2-c1-steady-ci.Abc123 1',docker_exit='1')
         self.assertNotEqual(r.returncode,0)
+
+    def test_bad_password_probe_uses_disposable_task_file_and_fails_closed(self):
+        source=HELPER.read_text()
+        readiness=source.split('c1_wait_services() {',1)[1].split('c1_initialize_services() {',1)[0]
+        self.assertIn("readiness-invalid.password",readiness)
+        self.assertIn("os.O_EXCL",readiness)
+        self.assertIn("path.unlink(missing_ok=True)",readiness)
+        self.assertIn("KAFKA_READINESS_NEGATIVE_TEST",readiness)
+        self.assertIn("credential_file_removed':True",readiness)
+        self.assertNotRegex(readiness,r"replace\(original\)|open\(.*admin\.password.*O_TRUNC")
+
+    def test_bad_password_probe_removes_temporary_file_and_preserves_admin_credential(self):
+        body='''id=m2a2-c1-steady-ci.Auth01
+root=$(c1_task_create "$id")
+mkdir -p "$root/creds"
+printf 'original-admin-secret\\n' > "$root/creds/admin.password"
+cat > "$TEST_ROOT/bin/kafkaready" <<'SH'
+#!/bin/bash
+if [[ "${KAFKA_READINESS_NEGATIVE_TEST:-0}" == 1 ]]; then
+  if grep -q replaylens-invalid-readiness-password "$KAFKA_SASL_PASSWORD_FILE"; then
+    printf 'authentication_failure\\n' >&2; exit 1
+  fi
+fi
+printf 'ready\\n'
+SH
+chmod 0755 "$TEST_ROOT/bin/kafkaready"
+export C1_READINESS_BIN="$TEST_ROOT/bin/kafkaready" C1_READINESS_AUTH_NEGATIVE_TEST=1
+c1_wait_services "$id" 3 >/dev/null
+test "$(cat "$root/creds/admin.password")" = original-admin-secret
+test ! -e "$root/creds/readiness-invalid.password"
+python3 - "$root/readiness-auth-negative.json" "$id" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1])); assert r=={'version':1,'task_id':sys.argv[2],'status':'rejected_bad_credentials','exit_code':1,'diagnostic':'authentication_failure','credential_file_removed':True}
+PY
+rm -rf "$root"
+'''
+        r,_,_=self.harness(body,extra_env={'KAFKA_READINESS_NEGATIVE_TEST':'1','KAFKA_TLS_CA_FILE':'/deliberately-unreadable'})
+        self.assertEqual(r.returncode,0,r.stderr)
 
     def test_readiness_rejects_exited_service_immediately(self):
         r,_,_=self.harness('c1_wait_services m2a2-c1-steady-ci.Abc123 30',

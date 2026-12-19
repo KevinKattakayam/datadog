@@ -52,7 +52,7 @@ class C1WorkflowGoModulePathTests(unittest.TestCase):
 
     def test_production_binary_paths_are_executable_checked_hashed_and_consumed(self):
         workflow = WORKFLOW.read_text()
-        checks = 'for binary in ingestor processor topicid groupoffset rawobserver reducer; do test -x "c1-build/$binary"; done'
+        checks = 'for binary in ingestor processor topicid kafkaready groupoffset rawobserver reducer; do test -x "c1-build/$binary"; done'
         self.assertIn(checks, workflow)
         self.assertIn("sha256sum c1-build/* > c1-artifacts/build/binary-sha256.txt", workflow)
         def step_body(name):
@@ -65,12 +65,13 @@ class C1WorkflowGoModulePathTests(unittest.TestCase):
             step_body("S0 and S1 sampler and smoke compatibility fixtures"),
             step_body("Fresh per-arm admission and sequential C1 calibration"),
         )
-        for binary in ("ingestor", "processor", "topicid", "groupoffset", "rawobserver", "reducer"):
+        for binary in ("ingestor", "processor", "topicid", "kafkaready", "groupoffset", "rawobserver", "reducer"):
             with self.subTest(binary=binary):
                 self.assertIn(f'"$GITHUB_WORKSPACE/c1-build/{binary}"', workflow)
-                for fixture in downstream:
+                consumers = downstream if binary != "kafkaready" else (downstream[2],)
+                for fixture in consumers:
                     self.assertIn(f'"$GITHUB_WORKSPACE/c1-build/{binary}"', fixture)
-        for binary in ("ingestor", "topicid", "groupoffset", "rawobserver"):
+        for binary in ("ingestor", "topicid", "kafkaready", "groupoffset", "rawobserver"):
             self.assertIn(f"-o ../c1-build/{binary}", workflow)
         self.assertIn("test -x processor/target/debug/processor", workflow)
         self.assertIn("cp processor/target/debug/processor c1-build/processor", workflow)

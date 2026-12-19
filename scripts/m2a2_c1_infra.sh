@@ -207,7 +207,8 @@ import sys
 root,evidence=map(Path,sys.argv[1:])
 for name in ('startup-intent','startup-process-registered.tsv','startup-launch.json',
              'startup-identity.json','startup-runner-status.json',
-             'kafka-startup-samples.jsonl','kafka-startup-status.json'):
+             'kafka-startup-samples.jsonl','kafka-startup-status.json',
+             'readiness-auth-negative.json'):
     source,target=root/name,evidence/name
     if not source.exists() and not source.is_symlink():
         continue
@@ -216,6 +217,62 @@ for name in ('startup-intent','startup-process-registered.tsv','startup-launch.j
         raise SystemExit('unsafe or oversized C1 Kafka startup evidence: '+name)
     target.write_bytes(source.read_bytes())
     target.chmod(0o600)
+PY
+  python3 - "$root" "$evidence" "$id" <<'PY'
+import json, pathlib, re, subprocess, sys
+import selectors, time
+root,evidence,task=map(pathlib.Path,sys.argv[1:]); task=str(task)
+target=evidence/'kafka-startup-logs.txt'; status=evidence/'kafka-startup-log-capture.json'
+try:
+    sampler=json.loads((root/'kafka-startup-status.json').read_text())
+    cid=sampler.get('container_id')
+    if not isinstance(cid,str) or not re.fullmatch(r'[0-9a-f]{64}',cid):
+        located=subprocess.run(['docker','inspect','--type','container',task+'-kafka'],capture_output=True,text=True,timeout=5)
+        if located.returncode: raise RuntimeError('task_container_lookup_failed')
+        located_rows=json.loads(located.stdout)
+        if len(located_rows)!=1: raise ValueError('task_container_lookup_cardinality')
+        candidate=located_rows[0]
+        if candidate.get('Name')!='/'+task+'-kafka' or (candidate.get('Config',{}).get('Labels') or {}).get('m1c.task')!=task:
+            raise ValueError('task_container_lookup_identity_mismatch')
+        cid=candidate.get('Id')
+    if not isinstance(cid,str) or not re.fullmatch(r'[0-9a-f]{64}',cid): raise ValueError('missing_immutable_container_id')
+    inspected=subprocess.run(['docker','inspect','--type','container',cid],capture_output=True,text=True,timeout=5)
+    if inspected.returncode: raise RuntimeError('immutable_container_inspect_failed')
+    rows=json.loads(inspected.stdout)
+    if len(rows)!=1 or rows[0].get('Id')!=cid or rows[0].get('Name')!='/'+task+'-kafka' or (rows[0].get('Config',{}).get('Labels') or {}).get('m1c.task')!=task:
+        raise ValueError('immutable_container_identity_mismatch')
+    proc=subprocess.Popen(['docker','logs','--tail','200',cid],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    data=bytearray(); selector=selectors.DefaultSelector(); selector.register(proc.stdout,selectors.EVENT_READ)
+    deadline=time.monotonic()+8; capture_rc=124
+    try:
+        while time.monotonic()<deadline:
+            if not selector.select(min(.2,max(0,deadline-time.monotonic()))):
+                if proc.poll() is not None: capture_rc=proc.returncode; break
+                continue
+            chunk=proc.stdout.read1(min(65536,1_000_001-len(data)))
+            if not chunk: capture_rc=proc.wait(timeout=1); break
+            data.extend(chunk)
+            if len(data)>1_000_000: capture_rc=124; break
+    finally:
+        selector.close()
+    if proc.poll() is None: proc.kill()
+    try: proc.wait(timeout=2)
+    except subprocess.TimeoutExpired: capture_rc=124
+    if len(data)>1_000_000: data=data[-1_000_000:]
+    secrets=[]
+    credential_files=sorted((root/'creds').glob('*.password'))
+    if len(credential_files)>16: raise ValueError('credential_redaction_file_limit_exceeded')
+    for path in credential_files:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>4096: continue
+        value=path.read_text().strip()
+        if value: secrets.append(value.encode())
+    for secret in secrets: data=data.replace(secret,b'[REDACTED]')
+    data=re.sub(rb"""(?i)(password\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;]+)""",rb'\1[REDACTED]',data)
+    if len(data)>1_000_000: raise ValueError('startup_log_cap_exceeded')
+    target.write_bytes(data); target.chmod(0o600)
+    status.write_text(json.dumps({'version':1,'task_id':task,'container_id':cid,'status':'captured' if capture_rc==0 else 'docker_logs_failed','exit_code':capture_rc,'retained_bytes':len(data)},sort_keys=True)+'\n'); status.chmod(0o600)
+except Exception as exc:
+    status.write_text(json.dumps({'version':1,'task_id':task,'status':'capture_failed','reason':str(exc)[:120]},sort_keys=True)+'\n'); status.chmod(0o600)
 PY
 }
 
@@ -240,7 +297,7 @@ c1_start_services() {
 }
 
 c1_wait_services() {
-  local id=${1:?task id required} ch="${1:?}-ch" kafka="${1:?}-kafka"
+  local id=${1:?task id required} ch="${1:?}-ch" kafka="${1:?}-kafka" root="/tmp/${1:?}"
   local seconds=${2:-90} deadline remaining probe states
   c1_task_validate "$id"
   [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ && "$seconds" -le 120 ]] || return 2
@@ -250,8 +307,46 @@ c1_wait_services() {
     states=$(timeout --foreground --signal=TERM --kill-after=1 "${probe}s" docker inspect --format '{{.State.Status}}' "$ch" "$kafka" 2>/dev/null) || return 1
     [[ "$states" == $'running\nrunning' ]] || { echo "C1 service exited before readiness: $states" >&2; return 1; }
     if C1_CH_CLIENT_TIMEOUT="$probe" c1_ch_client "$ch" /task/m1c/admin.password --query 'SELECT 1' >/dev/null 2>&1 && \
-       timeout --foreground --signal=TERM --kill-after=1 "${probe}s" docker exec -e KAFKA_HEAP_OPTS=-Xmx128M "$kafka" kafka-topics --bootstrap-server localhost:9092 \
-       --command-config /task/creds/admin.properties --list >/dev/null 2>&1; then
+       [[ -x "${C1_READINESS_BIN:-}" ]] && \
+       timeout --foreground --signal=TERM --kill-after=1 "${probe}s" env \
+         KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT KAFKA_SASL_MECHANISM=PLAIN \
+         KAFKA_SASL_USERNAME=admin KAFKA_SASL_PASSWORD_FILE="$root/creds/admin.password" \
+         KAFKA_READINESS_NEGATIVE_TEST= KAFKA_TLS_CA_FILE= \
+         "$C1_READINESS_BIN" "$id" localhost:29096 "$root" >/dev/null 2>&1; then
+      if [[ "${C1_READINESS_AUTH_NEGATIVE_TEST:-0}" == 1 && ! -e "$root/readiness-auth-negative.json" ]]; then
+        python3 - "$root" "$id" "$C1_READINESS_BIN" "$probe" <<'PY'
+import json, os, pathlib, subprocess, sys
+root,task,binary,timeout=sys.argv[1:]; root=pathlib.Path(root)
+path=root/'creds/readiness-invalid.password'; receipt=root/'readiness-auth-negative.json'
+admin=root/'creds/admin.password'
+if admin.is_symlink() or not admin.is_file() or receipt.exists() or receipt.is_symlink(): raise SystemExit('unsafe readiness authentication fixture')
+info=admin.stat(follow_symlinks=False)
+if info.st_uid!=os.getuid() or not (0<info.st_size<=4096): raise SystemExit('unsafe readiness credential ownership')
+if path.exists() or path.is_symlink(): raise SystemExit('stale readiness negative credential file')
+fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
+with os.fdopen(fd,'wb') as stream: stream.write(b'replaylens-invalid-readiness-password\n'); stream.flush(); os.fsync(stream.fileno())
+try:
+    env=os.environ.copy(); env.update({'KAFKA_SECURITY_PROTOCOL':'SASL_PLAINTEXT','KAFKA_SASL_MECHANISM':'PLAIN','KAFKA_SASL_USERNAME':'admin','KAFKA_SASL_PASSWORD_FILE':str(path),'KAFKA_READINESS_NEGATIVE_TEST':'1','KAFKA_TLS_CA_FILE':''})
+    result=subprocess.run([binary,task,'localhost:29096',str(root)],capture_output=True,timeout=min(2,max(1,int(timeout))),env=env)
+finally:
+    path.unlink(missing_ok=True)
+if result.returncode!=1 or result.stdout or result.stderr.strip()!=b'authentication_failure': raise SystemExit('Kafka readiness did not reject the bounded invalid-credential probe')
+if path.exists() or path.is_symlink(): raise SystemExit('temporary readiness credential was not removed')
+receipt.write_text(json.dumps({'version':1,'task_id':task,'status':'rejected_bad_credentials','exit_code':1,'diagnostic':'authentication_failure','credential_file_removed':True},sort_keys=True)+'\n')
+receipt.chmod(0o600)
+PY
+      fi
+      if [[ "${C1_READINESS_AUTH_NEGATIVE_TEST:-0}" == 1 ]]; then
+        python3 - "$root/readiness-auth-negative.json" "$id" <<'PY'
+import json, pathlib, sys
+path=pathlib.Path(sys.argv[1]); task=sys.argv[2]
+if path.is_symlink() or not path.is_file(): raise SystemExit('missing bounded readiness authentication receipt')
+try: row=json.loads(path.read_text())
+except (OSError,ValueError): raise SystemExit('invalid readiness authentication receipt')
+if row!={'version':1,'task_id':task,'status':'rejected_bad_credentials','exit_code':1,'diagnostic':'authentication_failure','credential_file_removed':True}:
+    raise SystemExit('readiness authentication receipt mismatch')
+PY
+      fi
       if [[ -f "/tmp/$id/startup-intent" ]]; then
         c1_stop_startup_diagnostic "$id" "/tmp/$id" || return 1
       fi

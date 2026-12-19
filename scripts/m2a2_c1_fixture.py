@@ -37,9 +37,11 @@ class ProductionAdapter:
 
     def _helper(self, function, *args, json_output=False, timeout_seconds=None):
         command = 'source scripts/m2a2_c1_infra.sh; ' + function + ' "$@"'
+        helper_env=os.environ.copy(); helper_env["C1_READINESS_BIN"]=str(self.args.kafkaready)
+        helper_env["C1_READINESS_AUTH_NEGATIVE_TEST"]="1"
         proc=subprocess.Popen(["bash", "-c", command, "c1-adapter", *map(str,args)],
                               cwd=ROOT, stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
-                              start_new_session=True)
+                              start_new_session=True,env=helper_env)
         try:
             stdout,stderr=proc.communicate(timeout=timeout_seconds or self.args.command_timeout)
         except subprocess.TimeoutExpired:
@@ -168,6 +170,7 @@ class ProductionAdapter:
     def write_outcome(self, root, outcome):
         harness = ("scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
                    "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
+                   "ingestor/cmd/kafkaready/main.go",
                    "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                    "scripts/resource_preflight.py",
                    "scripts/m2a2_c1_workflow_gate.py",
@@ -365,6 +368,7 @@ def main():
     parser.add_argument("--ingestor", type=Path, required=True)
     parser.add_argument("--processor", type=Path, required=True)
     parser.add_argument("--topicid", type=Path, required=True)
+    parser.add_argument("--kafkaready", type=Path, required=True)
     parser.add_argument("--groupoffset", type=Path, required=True)
     parser.add_argument("--rawobserver", type=Path, required=True)
     parser.add_argument("--reducer", type=Path, required=True)
@@ -391,7 +395,7 @@ def main():
               "drain_deadline_cap_seconds":180}
     if cfg!=expected:
         parser.error("unsupported registered manifest configuration")
-    for name in ("ingestor","processor","topicid","groupoffset","rawobserver","reducer"):
+    for name in ("ingestor","processor","topicid","kafkaready","groupoffset","rawobserver","reducer"):
         p=getattr(args,name)
         if not p.is_absolute() or not p.is_file() or p.is_symlink() or not os.access(p,os.X_OK): parser.error(f"invalid {name} binary")
     args.evidence_dir.mkdir(parents=True,exist_ok=True)

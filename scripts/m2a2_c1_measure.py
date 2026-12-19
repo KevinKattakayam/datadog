@@ -31,6 +31,16 @@ TASK_RE = re.compile(r"m2a2-c1-(steady|burst)-ci\.([A-Za-z0-9]{6})\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 CONFIG = Path(__file__).with_name("m2a2_c1_manifest_config.json")
+REQUIRED_HARNESS = frozenset({
+    "scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
+    "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
+    "ingestor/cmd/kafkaready/main.go",
+    "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
+    "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
+    "scripts/m2a2_c1_process_cleanup.py",
+    "scripts/m2a2_c1_container_cleanup.py",
+    "scripts/m2a2_c1_manifest_config.json",
+})
 
 
 class IncompleteEvidence(Exception):
@@ -430,14 +440,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                 not isinstance(name, str) or not HEX64.fullmatch(digest or "")
                 for name, digest in harness.items()):
             raise InvalidEvidence("fixture harness provenance is missing or malformed")
-        required_harness = {"scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
-                            "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
-                            "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
-                            "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
-                            "scripts/m2a2_c1_process_cleanup.py",
-                            "scripts/m2a2_c1_container_cleanup.py",
-                            "scripts/m2a2_c1_manifest_config.json"}
-        if set(harness) != required_harness:
+        if set(harness) != REQUIRED_HARNESS:
             raise InvalidEvidence("fixture harness provenance inventory differs from the registered adapter")
         for name, digest in harness.items():
             source = Path(__file__).resolve().parents[1] / name

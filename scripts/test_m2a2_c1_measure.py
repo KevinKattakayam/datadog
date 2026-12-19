@@ -75,6 +75,7 @@ def build_measurement_arm(root, arm):
     write_json(root / "reconciliation.json", reconcile(root))
     harness_names = ("scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
                      "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
+                     "ingestor/cmd/kafkaready/main.go",
                      "scripts/m2_resource_evidence.py", "scripts/run_bounded.py",
                      "scripts/resource_preflight.py", "scripts/m2a2_c1_workflow_gate.py",
                      "scripts/m2a2_c1_process_cleanup.py",
@@ -257,6 +258,41 @@ class C1FullMeasurementEvidenceTests(unittest.TestCase):
         result = evaluate_arm(package)
         self.assertEqual("FAIL", result["measurement_outcome"])
         self.assertIn("harness provenance inventory", result["reasons"][0])
+
+    def test_production_recorder_and_synthetic_inventory_match_independent_evaluator(self):
+        from m2a2_c1_fixture import ProductionAdapter
+        from m2a2_c1_measure import REQUIRED_HARNESS
+        args = type("Args", (), {"manifest_config": ROOT / "scripts/m2a2_c1_manifest_config.json"})()
+        recorder = ProductionAdapter(args)
+        recorded = self.root / "recorded"
+        recorded.mkdir()
+        recorder.write_outcome(recorded, {"task_id": "m2a2-c1-steady-ci.Abc123", "arm": "steady"})
+        actual = json.loads((recorded / "outcome.json").read_text())["harness_sha256"]
+        synthetic = build_measurement_arm(self.root / "synthetic", "steady")
+        synthetic_hashes = json.loads((synthetic / "outcome.json").read_text())["harness_sha256"]
+        self.assertEqual(REQUIRED_HARNESS, set(actual))
+        self.assertEqual(actual, synthetic_hashes)
+        self.assertEqual(digest((ROOT / "ingestor/cmd/kafkaready/main.go").read_bytes()),
+                         actual["ingestor/cmd/kafkaready/main.go"])
+
+    def test_readiness_source_provenance_rejects_missing_stale_and_extra_entries(self):
+        from m2a2_c1_measure import evaluate_arm
+        source = "ingestor/cmd/kafkaready/main.go"
+        for case in ("missing", "stale", "extra"):
+            with self.subTest(case=case):
+                package = build_measurement_arm(self.root / case, "steady")
+                path = package / "outcome.json"
+                outcome = json.loads(path.read_text())
+                if case == "missing":
+                    del outcome["harness_sha256"][source]
+                elif case == "stale":
+                    outcome["harness_sha256"][source] = "0" * 64
+                else:
+                    outcome["harness_sha256"]["scripts/unregistered.py"] = "0" * 64
+                write_json(path, outcome)
+                result = evaluate_arm(package)
+                self.assertEqual("FAIL", result["measurement_outcome"])
+                self.assertIn("harness", result["reasons"][0])
 
     def test_full_size_matched_pair_cli_and_repeated_reports_are_deterministic(self):
         steady = build_measurement_arm(self.root / "steady", "steady")

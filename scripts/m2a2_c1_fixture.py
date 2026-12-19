@@ -387,10 +387,10 @@ def main():
     if not args.manifest_config.is_file() or args.manifest_config.is_symlink(): parser.error("invalid manifest configuration")
     try: cfg=json.loads(args.manifest_config.read_text())
     except ValueError: parser.error("manifest configuration must be JSON")
-    expected={"version":1,"seed":"m2a2-c1-cal-v1","population":1600,"tenant":"tenant-a","partitions":1,
+    expected={"version":1,"measurement_protocol_revision":"c1-native-coverage-v3","seed":"m2a2-c1-cal-v1","population":1600,"tenant":"tenant-a","partitions":1,
               "observation_window_seconds":80,"steady_rate_per_second":20,
               "burst_windows":[{"start_second":x,"duration_seconds":10,"rate_per_second":40} for x in (0,20,40,60)],
-              "statistics_interval_seconds":10,"decoded_source_payload_cap_bytes":8388608,
+              "statistics_interval_seconds":2,"decoded_source_payload_cap_bytes":8388608,
               "raw_broker_evidence_cap_bytes":16777216,"retained_evidence_cap_bytes":33554432,
               "drain_deadline_cap_seconds":180}
     if cfg!=expected:

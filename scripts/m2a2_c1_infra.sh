@@ -570,7 +570,7 @@ c1_start_processor() {
   [[ "$topic" == "$id.raw" && "$group" == "$id.group" && "$generation" =~ ^kafka-id:[0-9a-f]{32}$ ]] || return 2
   password=$(<"$root/processor-ch.password")
   envfile="$root/processor.env"
-  printf 'CLICKHOUSE_URL=http://127.0.0.1:18126\nCLICKHOUSE_USER=m1c_processor\nCLICKHOUSE_PASSWORD=%s\nPROCESSOR_EVENT_LEDGER_V2=true\nPROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true\nPROCESSOR_EXPECTED_TOPIC_GENERATION=%s\nPROCESSOR_METRICS_PORT=19194\nRUST_LOG=info\n' \
+  printf 'CLICKHOUSE_URL=http://127.0.0.1:18126\nCLICKHOUSE_USER=m1c_processor\nCLICKHOUSE_PASSWORD=%s\nPROCESSOR_EVENT_LEDGER_V2=true\nPROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true\nPROCESSOR_EXPECTED_TOPIC_GENERATION=%s\nPROCESSOR_METRICS_PORT=19194\nPROCESSOR_NATIVE_STATS_INTERVAL_MS=2000\nRUST_LOG=info\n' \
     "$password" "$generation" > "$envfile"
   chmod 0600 "$envfile"
   mkdir -p "$evidence"
@@ -581,7 +581,7 @@ import hashlib,json,os,pathlib,sys,tempfile
 path=pathlib.Path(sys.argv[1]); topic,group,generation=sys.argv[2:]
 row=json.loads(path.read_bytes())
 fixed={'ledger_v2':True,'trusted_writer_acl_verified':True,'expected_generation_fence':True,
-       'native_statistics_interval_ms':10000,'clickhouse_max_inflight_requests':1,
+       'native_statistics_interval_ms':2000,'clickhouse_max_inflight_requests':1,
        'batch_size_records':1000,'batch_max_bytes':8388608,'flush_interval_ms':500,
        'metrics_port':19194}
 encoded=json.dumps(fixed,sort_keys=True,separators=(',',':')).encode()

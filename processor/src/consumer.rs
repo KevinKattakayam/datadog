@@ -286,7 +286,10 @@ impl ConsumerLoop {
             // defaults (5 x 30s) stay well under this.
             .set("max.poll.interval.ms", "300000")
             .set("partition.assignment.strategy", "cooperative-sticky")
-            .set("statistics.interval.ms", "10000")
+            // C1 overrides this process-local setting to 2000 ms for its
+            // preregistered measurement protocol; production keeps 10000 ms.
+            .set("statistics.interval.ms", std::env::var("PROCESSOR_NATIVE_STATS_INTERVAL_MS")
+                .unwrap_or_else(|_| "10000".to_owned()))
             .create_with_context(RebalanceTracker::new(&config.kafka_topic_raw))?;
 
         consumer.subscribe(&[&config.kafka_topic_raw])?;

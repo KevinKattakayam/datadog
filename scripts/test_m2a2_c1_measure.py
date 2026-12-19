@@ -36,7 +36,7 @@ def write_json(path, value):
 
 
 def _metric_rows(second, arm):
-    generated = START_UNIX + (second // 10) * 10
+    generated = START_UNIX + (second // 2) * 2
     active_burst = any(start <= second < start + 10 for start in (0, 20, 40, 60))
     queue = 4096 if arm == "burst" and active_burst else 0
     lines = []
@@ -113,7 +113,7 @@ def build_measurement_arm(root, arm):
                   "process_group_rss_ceiling_mib": cap, "reserve_gib": 2}
         if role == "processor":
             fixed = {"ledger_v2": True, "trusted_writer_acl_verified": True,
-                     "expected_generation_fence": True, "native_statistics_interval_ms": 10000,
+                     "expected_generation_fence": True, "native_statistics_interval_ms": 2000,
                      "clickhouse_max_inflight_requests": 1, "batch_size_records": 1000,
                      "batch_max_bytes": 8388608, "flush_interval_ms": 500, "metrics_port": 19194}
             launch.update(fixed_config=fixed,
@@ -477,7 +477,16 @@ class C1MeasurementNegativeMatrix(unittest.TestCase):
                  if line.startswith('processor_native_queue_bytes{role="consumer"}') else line
                  for line in row["metrics"]]} for row in rows]
         self.save_rows(p / "resource-samples.jsonl", rows)
-        cases.append(("burst lacks observable pressure", p, "INCONCLUSIVE"))
+        cases.append(("burst has valid zero native occupancy", p, "PASS"))
+
+        for window_start, label in ((20, "missing active window"), (30, "missing quiet window")):
+            p = self.package("burst"); rows = self.rows(p / "resource-samples.jsonl")
+            for second in range(window_start, window_start + 10):
+                rows[second]["metrics"] = [line.rsplit(" ", 1)[0] + " 0"
+                    if line.startswith('processor_native_queue_sample_available{role="consumer"}') else line
+                    for line in rows[second]["metrics"]]
+            self.save_rows(p / "resource-samples.jsonl", rows)
+            cases.append((label, p, "INCONCLUSIVE"))
 
         p = self.package("burst"); offers = json.loads((p / "offer-receipts.json").read_text())
         offers["receipts"][0]["offered_monotonic"] = offers["receipts"][0]["scheduled_monotonic"] + .3

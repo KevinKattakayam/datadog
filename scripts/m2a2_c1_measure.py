@@ -31,6 +31,7 @@ TASK_RE = re.compile(r"m2a2-c1-(steady|burst)-ci\.([A-Za-z0-9]{6})\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 CONFIG = Path(__file__).with_name("m2a2_c1_manifest_config.json")
+PROTOCOL_REVISION = "c1-native-coverage-v3"
 REQUIRED_HARNESS = frozenset({
     "scripts/m2a2_c1_fixture.py", "scripts/m2a2_c1_schedule.py",
     "scripts/m2a2_c1_infra.sh", "scripts/m2_resource_sample.py",
@@ -409,6 +410,9 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
             raise IncompleteEvidence("missing registered-manifest-config.json")
         if config_bytes != CONFIG.read_bytes() or manifest.get("manifest_config_sha256") != _sha(config_bytes):
             raise InvalidEvidence("registered configuration or digest differs")
+        config = json.loads(config_bytes)
+        if config.get("measurement_protocol_revision") != PROTOCOL_REVISION:
+            raise InvalidEvidence("registered C1 measurement protocol revision differs")
         try:
             generated = generate(match.group(2), manifest.get("timestamp"), now=manifest.get("timestamp"))
         except (ValueError, TypeError) as exc:
@@ -422,6 +426,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
         report["fixture"] = {"task_id": task, "arm": arm, "run_id": match.group(2),
                               "source_revision": revision, "manifest_sha256": _sha(manifest_bytes),
                               "manifest_config_sha256": _sha(config_bytes),
+                              "measurement_protocol_revision": PROTOCOL_REVISION,
                               "population": POPULATION, "tenant": TENANT, "partitions": 1}
         correctness_file = correctness_path or root / "reconciliation.json"
         correctness = _read_correctness(root, correctness_file, manifest_bytes, task, arm, revision)
@@ -528,7 +533,7 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
             if role == "processor":
                 fixed = launch.get("fixed_config")
                 required_fixed = {"ledger_v2": True, "trusted_writer_acl_verified": True,
-                                  "expected_generation_fence": True, "native_statistics_interval_ms": 10000,
+                                  "expected_generation_fence": True, "native_statistics_interval_ms": 2000,
                                   "clickhouse_max_inflight_requests": 1, "batch_size_records": 1000,
                                   "batch_max_bytes": 8388608, "flush_interval_ms": 500,
                                   "metrics_port": 19194}
@@ -795,6 +800,25 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                row["memory_pressure"]["full"]["avg10"] > 5.0 for _, row in host_window):
             hard_fail.append("host memory reserve or full-pressure cancellation limit was breached")
 
+        # The final quiet window ends at the observation boundary. A generation
+        # produced within it may be scraped immediately after that boundary.
+        if arm == "burst" and window is not None:
+            for sample in sample_rows:
+                observed_ns = sample.get("observed_unix_ns")
+                scrape_ns = sample.get("metrics_scrape_unix_ns")
+                if (sample.get("status") != "observed" or type(observed_ns) is not int or
+                        not window[1] < observed_ns <= window[1] + 2_000_000_000 or
+                        type(scrape_ns) is not int or scrape_ns > observed_ns or
+                        observed_ns - scrape_ns > 2_000_000_000 or sample.get("metrics") is None):
+                    continue
+                if not any(group.get("monitor_pid") == expected_proc_pid and
+                           group.get("group_id") == expected_group and
+                           process_and_cgroup({"status": "observed", "groups": [group]})
+                           for group in sample.get("groups", [])):
+                    continue
+                item = native_observation(series(sample["metrics"]), "consumer", scrape_ns)
+                if item is not None and window[0] <= item["generated"] * 1_000_000_000 < window[1]:
+                    native_samples["consumer"].append(item)
         active_generations = {role: sorted({item["generated"] for item in native_samples[role]}) for role in ROLES}
         unavailable_native = {role: 0 for role in ROLES}
         for sample in sample_rows:
@@ -1001,19 +1025,24 @@ def evaluate_arm(evidence_dir: Path, *, correctness_path: Path | None = None,
                            "mean": statistics.fmean(row[category] for row in aligned)}
                 for category in CATEGORIES}
         if arm == "burst":
-            burst_generations = []
+            covered = set()
             for item in native_samples["consumer"]:
                 gen_ns = item["generated"] * 1_000_000_000
-                rel = (gen_ns - window[0]) / 1e9 if window else -1
-                if item["bytes"] > 0 and any(start <= rel < start + 10 for start in (0, 20, 40, 60)):
-                    burst_generations.append(item["generated"])
-            if not burst_generations:
-                gaps.append("burst schedule produced no positive fresh consumer queue observation in an active window")
+                if window is not None and window[0] <= gen_ns < window[1]:
+                    covered.add((gen_ns - window[0]) // 10_000_000_000)
+            consumer_native_windows = {
+                "active": sorted(covered & {0, 2, 4, 6}),
+                "quiet": sorted(covered & {1, 3, 5, 7}),
+            }
+            if covered != set(range(8)):
+                gaps.append("burst consumer native-statistics generation coverage is incomplete across active and quiet windows")
         report["coverage"] = {"qualifying_process_samples": len(window_samples),
                                "host_resource_samples": len(host_window),
                                "native_generations_by_role": {role: len(active_generations[role]) for role in ROLES},
                                "correctness_outcome": correctness_result,
                                "cleanup": outcome.get("cleanup"), "evidence_cap_bytes": MAX_EVIDENCE}
+        if arm == "burst":
+            report["coverage"]["consumer_native_windows"] = consumer_native_windows
         report["provenance"].update({"correctness_report_sha256": _sha(correctness_file.read_bytes()),
                                      "harness_sha256": harness,
                                      "evidence_sha256": {str(path.relative_to(root)): _sha(path.read_bytes())
@@ -1065,8 +1094,10 @@ def compare_pair(steady_dir: Path, burst_dir: Path, *, report_path: Path | None 
             failures.append("matched pair must contain steady then burst conditions")
         elif (steady["fixture"].get("run_id") != burst["fixture"].get("run_id") or
               steady["fixture"].get("source_revision") != burst["fixture"].get("source_revision") or
+              steady["fixture"].get("measurement_protocol_revision") != PROTOCOL_REVISION or
+              burst["fixture"].get("measurement_protocol_revision") != PROTOCOL_REVISION or
               steady["fixture"].get("manifest_config_sha256") != burst["fixture"].get("manifest_config_sha256")):
-            failures.append("matched pair has different run, source revision, or registered configuration")
+            failures.append("matched pair has different run, source revision, protocol revision, or registered configuration")
         else:
             try:
                 sm = _json(Path(steady_dir) / "manifest.json")

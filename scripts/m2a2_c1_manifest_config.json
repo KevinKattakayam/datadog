@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "measurement_protocol_revision": "c1-native-coverage-v3",
   "seed": "m2a2-c1-cal-v1",
   "population": 1600,
   "tenant": "tenant-a",
@@ -12,7 +13,7 @@
     {"start_second": 40, "duration_seconds": 10, "rate_per_second": 40},
     {"start_second": 60, "duration_seconds": 10, "rate_per_second": 40}
   ],
-  "statistics_interval_seconds": 10,
+  "statistics_interval_seconds": 2,
   "decoded_source_payload_cap_bytes": 8388608,
   "raw_broker_evidence_cap_bytes": 16777216,
   "retained_evidence_cap_bytes": 33554432,

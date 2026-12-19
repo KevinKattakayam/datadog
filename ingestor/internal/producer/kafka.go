@@ -31,6 +31,8 @@ type KafkaProducer struct {
 	closeOnce       sync.Once
 }
 
+const idempotentProducerInitTimeout = 10 * time.Second
+
 // New creates a new KafkaProducer with synchronous, durable produce semantics.
 func New(ctx context.Context, brokers, topic string, batchSize int,
 	linger time.Duration, logger *slog.Logger) (*KafkaProducer, error) {
@@ -92,7 +94,35 @@ func New(ctx context.Context, brokers, topic string, batchSize int,
 		p.topicGeneration = actual
 		p.brokerTopicID = id
 	}
+	// franz-go initializes its idempotent producer ID lazily on the first
+	// ProduceSync. That request is part of C1's measured sender schedule and
+	// can require a controller write. Complete it before serving readiness;
+	// this does not produce a record or change per-publish topic-generation
+	// verification or acknowledgement semantics.
+	if err := initializeProducerID(ctx, client); err != nil {
+		return nil, fmt.Errorf("initialize idempotent Kafka producer: %w", err)
+	}
 	return p, nil
+}
+
+type producerIDInitializer interface {
+	ProducerID(context.Context) (int64, int16, error)
+	Close()
+}
+
+func initializeProducerID(ctx context.Context, client producerIDInitializer) error {
+	initCtx, cancel := context.WithTimeout(ctx, idempotentProducerInitTimeout)
+	defer cancel()
+	id, epoch, err := client.ProducerID(initCtx)
+	if err != nil {
+		client.Close()
+		return err
+	}
+	if id < 0 || epoch < 0 {
+		client.Close()
+		return errors.New("broker did not initialize an idempotent producer identity")
+	}
+	return nil
 }
 
 func resolveConfiguredGeneration(configured string, id [16]byte) (string, error) {

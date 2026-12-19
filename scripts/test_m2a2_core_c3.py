@@ -46,7 +46,10 @@ class C3ReceiptTests(unittest.TestCase):
     def test_corrupt_response_duplicate_hold_or_timeout_fails_closed(self):
         task, sender_report, proxies = self.fixture()
         broken = [dict(row) for row in proxies]
-        broken[1]["response_sha256"] = "0" * 64
+        # A digest-shaped hex string cannot be verified against response bytes
+        # that are intentionally not retained. Exercise malformed receipt
+        # rejection at the actual schema boundary instead.
+        broken[1]["response_sha256"] = "not-a-sha256"
         with self.assertRaises(c3.C3EvidenceError):
             c3.verify_proxy_run(broken, sender_report, task, hold_ms=50, hold_after=2, request_timeout_ms=30000)
         with self.assertRaises(c3.C3EvidenceError):

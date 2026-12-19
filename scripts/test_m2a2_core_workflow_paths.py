@@ -1,5 +1,7 @@
 from pathlib import Path
+import os
 import subprocess
+import tempfile
 import unittest
 
 import m2a2_core_run_plan as plan
@@ -25,18 +27,24 @@ class CoreWorkflowPathTests(unittest.TestCase):
         self.assertEqual(set(plan.EXPECTED), {"c2a", "c2b"})
 
     def test_core_lifecycle_accepts_c2a_and_c2b_scenarios_without_services(self):
-        command = r'''
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "calls.txt"
+            command = r'''
 source scripts/m2a2_core_infra.sh
-c1_start_ingestor() { printf 'ingestor:%s\n' "$1"; }
-c1_start_processor() { printf 'processor:%s\n' "$1"; }
+c1_start_ingestor() { printf 'ingestor:%s:%s:%s\n' "$1" "$2" "$3" >> "$TRACE"; }
+c1_start_processor() { printf 'processor:%s:%s:%s:%s:%s:%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >> "$TRACE"; }
 c1_wait_http_ready() { printf 'ready:%s\n' "$3"; }
 core_start_clients m2a2-core-c2a-ci.Ab12Cd /tmp/m2a2-core-c2a-ci.Ab12Cd /tmp/e /tmp/i /tmp/p 90 c2a 0 0 1 30000
 core_start_clients m2a2-core-c2b-ci.Cd34Ef /tmp/m2a2-core-c2b-ci.Cd34Ef /tmp/e /tmp/i /tmp/p 90 c2b 0 0 1 30000
 '''
-        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ingestor:m2a2-core-c2a-ci.Ab12Cd", result.stdout)
-        self.assertIn("processor:m2a2-core-c2b-ci.Cd34Ef", result.stdout)
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
+                                    env={**os.environ, "TRACE": str(trace)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = trace.read_text().splitlines()
+            self.assertIn("ingestor:m2a2-core-c2a-ci.Ab12Cd:/tmp/m2a2-core-c2a-ci.Ab12Cd:/tmp/i", calls)
+            self.assertIn("processor:m2a2-core-c2b-ci.Cd34Ef:/tmp/m2a2-core-c2b-ci.Cd34Ef:/tmp/p:/tmp/e:http://127.0.0.1:18126:30000", calls)
+            self.assertIn("ready:ingestor", result.stdout)
+            self.assertIn("ready:processor", result.stdout)
 
 
 if __name__ == "__main__":

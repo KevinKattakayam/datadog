@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -64,6 +65,9 @@ class FakeOps:
 
     def create(self):
         self._call("create")
+        # Match CoreProductionAdapter.create(): the task deadline starts only
+        # after fresh admission and runtime provenance checks have passed.
+        self.deadline = time.monotonic() + self.limits["task_deadline_seconds"]
         self.root.parent.mkdir(mode=0o700, exist_ok=True)
         self.root.mkdir(mode=0o700)
         (self.root / "task-id.txt").write_text(self.task_id + "\n")

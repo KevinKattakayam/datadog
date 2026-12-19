@@ -237,7 +237,7 @@ class CoreManifestTests(unittest.TestCase):
     def test_c3_requires_registered_bounded_rehearsed_fault(self):
         payload = [{"name": "m2a2.core.scalar", "host": "m2-core-host", "unit": "count",
                     "value": 1, "tags": {"shape": "registered"}}]
-        common = {"response_hold_ms": 2000, "request_timeout_ms": 30000,
+        common = {"response_hold_ms": 2000, "clickhouse_timeout_ms": 30000,
                   "hold_after_request_count": 1, "payload_templates": payload,
                   "payload_template_indices": [0] * 1024}
         reg = registration("c3", "control", common, apply_fault=False)
@@ -250,7 +250,7 @@ class CoreManifestTests(unittest.TestCase):
         self.assertTrue(core.validate_matched(control, treatment, self.registration_paths[("c3", "control")], self.registration_paths[("c3", "treatment")]))
 
     def test_c3_rejects_hold_at_or_above_timeout(self):
-        common = {"response_hold_ms": 30000, "request_timeout_ms": 30000,
+        common = {"response_hold_ms": 30000, "clickhouse_timeout_ms": 30000,
                   "hold_after_request_count": 1, "payload_templates": [{"name": "m2a2.core.scalar",
                   "host": "m2-core-host", "unit": "count", "value": 1, "tags": {"shape": "x"}}],
                   "payload_template_indices": [0] * 1024}

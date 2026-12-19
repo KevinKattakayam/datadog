@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -95,6 +96,9 @@ func ready(ctx context.Context, brokers string, opts ...kgo.Opt) error {
 	}
 	defer c.Close()
 	if err = c.Ping(ctx); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		return categorizedNetworkError("connection_refused", err)
 	}
 	req := kmsg.NewPtrMetadataRequest()
@@ -102,12 +106,18 @@ func ready(ctx context.Context, brokers string, opts ...kgo.Opt) error {
 	req.Topics = make([]kmsg.MetadataRequestTopic, 0) // Explicitly empty, not the protocol's nullable "all topics" value.
 	resp, err := req.RequestWith(ctx, c)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		return categorizedNetworkError("malformed_metadata", err)
 	}
 	return validateMetadata(resp)
 }
 
 func categorizedNetworkError(fallback string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("request_cancelled: %w", err)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("request_timeout: %w", err)
 	}
@@ -122,6 +132,9 @@ func categorizedNetworkError(fallback string, err error) error {
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("connection_refused: %w", err)
 	}
+	if strings.Contains(message, "broker closed the connection") || errors.Is(err, io.EOF) {
+		return fmt.Errorf("premature_connection_close: %w", err)
+	}
 	return fmt.Errorf("%s: %w", fallback, err)
 }
 
@@ -132,7 +145,7 @@ func publicCategory(err error) string {
 	message := err.Error()
 	if category, _, ok := strings.Cut(message, ":"); ok {
 		switch category {
-		case "authentication_failure", "connection_refused", "request_timeout", "malformed_metadata", "incomplete_broker_readiness":
+		case "authentication_failure", "connection_refused", "request_timeout", "request_cancelled", "premature_connection_close", "malformed_metadata", "incomplete_broker_readiness":
 			return category
 		}
 	}

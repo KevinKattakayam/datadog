@@ -57,7 +57,10 @@ func TestReadyConnectionRefusalAndRequestTimeout(t *testing.T) {
 		}
 		frame := make([]byte, int(binary.BigEndian.Uint32(header[:])))
 		_, _ = io.ReadFull(conn, frame)
-		<-time.After(400 * time.Millisecond) // Withhold ApiVersions response within the client deadline.
+		// Withhold ApiVersions until the client closes after its deadline.
+		// A fixed sleep can close first on a busy runner and mimic a broker failure.
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.Copy(io.Discard, conn)
 	}()
 	ctx, cancel = context.WithTimeout(context.Background(), 150*time.Millisecond)
 	err = ready(ctx, listener.Addr().String())
@@ -77,6 +80,8 @@ func TestFailureCategoriesAreDistinctAndPublicOutputHidesErrorText(t *testing.T)
 		{"auth", "connection_refused", "authentication_failure", errors.New("SASL authentication rejected secret-password")},
 		{"refused", "connection_refused", "connection_refused", syscall.ECONNREFUSED},
 		{"timeout", "malformed_metadata", "request_timeout", context.DeadlineExceeded},
+		{"cancelled", "connection_refused", "request_cancelled", context.Canceled},
+		{"closed", "connection_refused", "premature_connection_close", io.EOF},
 		{"malformed", "malformed_metadata", "malformed_metadata", errors.New("invalid Kafka response secret-password")},
 	}
 	for _, tc := range cases {
@@ -114,8 +119,11 @@ func TestValidateMetadataRejectsMalformedAndIncompleteResponses(t *testing.T) {
 }
 
 func TestValidateRejectsWrongTaskAndUnsafeCredentialPath(t *testing.T) {
-	if _, err := validate("m2a2-c1-burst-ci.Abc123", "/tmp/m2a2-c1-steady-ci.Abc123"); err == nil || err.Error() != "wrong_task_identity" {
-		t.Fatalf("wrong task accepted: %v", err)
+	if _, err := validate("invalid-task", "/tmp/invalid-task"); err == nil || err.Error() != "wrong_task_identity" {
+		t.Fatalf("invalid task ID accepted: %v", err)
+	}
+	if _, err := validate("m2a2-c1-burst-ci.Abc123", "/tmp/m2a2-c1-steady-ci.Abc123"); err == nil || err.Error() != "unsafe_credential_path" {
+		t.Fatalf("mismatched root accepted: %v", err)
 	}
 	if _, err := validate("m2a2-c1-steady-ci.Abc123", "/tmp/other"); err == nil || err.Error() != "unsafe_credential_path" {
 		t.Fatalf("unsafe path accepted: %v", err)
@@ -134,6 +142,44 @@ func TestValidateRejectsWrongTaskAndUnsafeCredentialPath(t *testing.T) {
 	}
 	if _, err := validate(task, root); err == nil || err.Error() != "unsafe_credential_path" {
 		t.Fatalf("non-task-root path accepted: %v", err)
+	}
+}
+
+func TestValidateRejectsContradictoryIdentityAndSymlinkedCredential(t *testing.T) {
+	var random [6]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		t.Fatal(err)
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	var suffix strings.Builder
+	for _, b := range random {
+		suffix.WriteByte(alphabet[int(b)%len(alphabet)])
+	}
+	task := "m2a2-c1-steady-ci." + suffix.String()
+	root := filepath.Join("/tmp", task)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	if err := os.Mkdir(filepath.Join(root, "creds"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(root, "task-id.txt")
+	if err := os.WriteFile(identity, []byte("m2a2-c1-burst-ci.Abc123\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validate(task, root); err == nil || err.Error() != "wrong_task_identity" {
+		t.Fatalf("contradictory identity: %v", err)
+	}
+	if err := os.WriteFile(identity, []byte(task+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	admin := filepath.Join(root, "creds", "admin.password")
+	if err := os.Symlink(identity, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validate(task, root); err == nil || err.Error() != "unsafe_credential_path" {
+		t.Fatalf("symlinked credential: %v", err)
 	}
 }
 

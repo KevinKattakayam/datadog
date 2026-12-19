@@ -1,8 +1,10 @@
 # M2A-2 fixed-policy characterization — smoke closed; core preregistered
 
+**Status update:** C1 feasibility was subsequently demonstrated by hosted run `50463410604`; see `M2A2_C1_HOSTED_VALIDATION.md`. This single pair does not count toward the three formal repetitions or establish a budget. C2a–C4 remain unexecuted. The core sections below preserve original draft values and conflicts. A later protocol-owner decision approved the 1,024 identity / 40 offers/s / 25.6-second schedule, one authenticated tenant, one partition, treatment strata and drain limits. C3/C4 fault choices, timing tolerance, resource profile and evidence cap remain for rehearsal and final registration. The source conflict and implementation boundary are documented in `M2A2_CORE_EXPERIMENT_PREPARATION.md`.
+
 Status: **S0/S1 BOUNDED SMOKE CLOSED / PASS** at `effe483a40aa18a94f7dec0427571e2c6a05ee7b`, run `49751442077`, job `153263581611`, artifact `16977172209` (2,483,661 bytes, SHA-256 `47aa633aa97224e6023dc237566458582e73aa070bfd13688900684e7cd1277d`). M2A-2 core characterization remains **NOT ACCEPTED**; no controller or production budget is implemented. M1B/M1C contracts stay authoritative and V2 remains disabled.
 
-The C1-5 isolated hosted validation candidate is described in [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). Its branch-scoped workflow has been prepared but not published, dispatched, or run. C1-4 synthetic correctness/measurement validation does not establish broker-backed calibration feasibility.
+Historical proposal checkpoint: the C1-5 hosted candidate described below was subsequently published and validated as run `50463410604`; its feasibility result and limits are recorded at the top of [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). The proposal text below remains historical provenance and is not the current C1 protocol or result.
 
 ## C1 feasibility-calibration candidate
 

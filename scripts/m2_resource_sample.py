@@ -28,7 +28,7 @@ METRICS = (
     'processor_clickhouse_write_duration_seconds_sum',
     'processor_clickhouse_write_duration_seconds_count',
 )
-TASK_ID = re.compile(r'(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst))-ci\.[A-Za-z0-9]{6}\Z')
+TASK_ID = re.compile(r'(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst)|m2a2-core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\Z')
 STARTUP_MEMORY_STAT = ('anon', 'file', 'kernel', 'kernel_stack', 'pagetables', 'sock',
                        'shmem', 'file_mapped', 'file_dirty', 'file_writeback')
 
@@ -51,7 +51,7 @@ def startup_container_observation(task_id, container_name, *, run=subprocess.run
         labels = (row.get('Config') or {}).get('Labels') or {}
         if (not isinstance(container_id, str) or not re.fullmatch(r'[0-9a-f]{64}', container_id)
                 or name != '/' + container_name or labels.get('m1c.task') != task_id
-                or not task_id.startswith('m2a2-c1-')):
+                or not task_id.startswith(('m2a2-c1-', 'm2a2-core-'))):
             return {'status': 'identity_error', 'reason': 'container_identity_or_task_label_mismatch'}
         state, host = row.get('State') or {}, row.get('HostConfig') or {}
         common = {'container_id': container_id, 'container_name': container_name,
@@ -118,7 +118,7 @@ def run_startup_sampler(task_id, container_name, output, stop_file, status_file,
                         *, interval_seconds=.2, max_seconds=120,
                         observe=startup_container_observation, clock=time.monotonic,
                         wall_clock=time.time_ns, sleeper=time.sleep):
-    if (not TASK_ID.fullmatch(task_id) or not task_id.startswith('m2a2-c1-')
+    if (not TASK_ID.fullmatch(task_id) or not task_id.startswith(('m2a2-c1-', 'm2a2-core-'))
             or container_name != task_id + '-kafka'):
         raise ValueError('invalid startup sampler task/container identity')
     if not .1 <= interval_seconds <= 1 or not 1 <= max_seconds <= 180:

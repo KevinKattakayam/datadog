@@ -84,6 +84,15 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_core_experiment_task_namespace_uses_existing_sampler(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'task-id.txt'
+            path.write_text('m2a2-core-c2a-ci.Ab12Cd\n')
+            with patch.object(sampler,'metrics',return_value=[]):
+                result=sampler.sample(path,'http://127.0.0.1:19194/metrics')
+            self.assertEqual(result['status'],'waiting_for_processor')
+            self.assertEqual(result['metrics'],[])
+
     def test_startup_observation_uses_docker_name_label_and_host_cgroup(self):
         task='m2a2-c1-steady-ci.Abc123'; name=task+'-kafka'
         with tempfile.TemporaryDirectory() as td:

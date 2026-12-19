@@ -4,7 +4,7 @@
 m1b_auth_prepare() {
   local root=$1
   local task_id=${root##*/} file
-  [[ "$root" == "/tmp/$task_id" && ( "$task_id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m1c-c5-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ ) && -d "$root" && ! -L "$root" ]] || { echo 'invalid task credential root' >&2; return 2; }
+  [[ "$root" == "/tmp/$task_id" && ( "$task_id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m1c-c5-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-core-(c2a|c2b|c3|c4)-ci\.[A-Za-z0-9]{6}$ ) && -d "$root" && ! -L "$root" ]] || { echo 'invalid task credential root' >&2; return 2; }
   [[ $(stat -c %u "$root") == "$(id -u)" ]] || { echo 'task root is not owned by the current user' >&2; return 2; }
   umask 077
   mkdir -p "$root/creds"
@@ -40,12 +40,12 @@ PY
 m1b_auth_start_broker() {
   local broker=$1 network=$2 root=$3 host_port=$4 advertised_port=$5
   local owner_label=${6:-m1b.task}
-  [[ "$owner_label" == m1b.task || ( "$owner_label" == m1c.task && "${root##*/}" =~ ^(m1c-c5|m2a2-(s0|s1)|m2a2-c1-(steady|burst))-ci\.[A-Za-z0-9]{6}$ ) ]] || return 2
+  [[ "$owner_label" == m1b.task || ( "$owner_label" == m1c.task && "${root##*/}" =~ ^(m1c-c5|m2a2-(s0|s1)|m2a2-c1-(steady|burst)|m2a2-core-(c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}$ ) ]] || return 2
   local -a c1_threads=()
   case ${7:-} in
     '') ;;
     c1-one-cpu)
-      [[ "$owner_label" == m1c.task && "${root##*/}" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ && "$broker" == "${root##*/}-kafka" ]] || return 2
+      [[ "$owner_label" == m1c.task && "${root##*/}" =~ ^m2a2-(c1-(steady|burst)|core-(c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}$ && "$broker" == "${root##*/}-kafka" ]] || return 2
       # Two client listeners share one capped CPU in this single-partition fixture.
       c1_threads=(-e KAFKA_NUM_NETWORK_THREADS=1 -e KAFKA_NUM_IO_THREADS=2)
       ;;

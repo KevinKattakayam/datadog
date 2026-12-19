@@ -1,4 +1,39 @@
-# M2A-2 C1 hosted validation candidate
+# M2A-2 C1 hosted validation
+
+## Accepted C1 feasibility calibration — run 50463410604
+
+Run [50463410604](https://github.com/KevinKattakayam/datadog/actions/runs/50463410604), source `fcc6f552acb8fa9b4bed3ad6284cf41c41cc25a0`, artifact `17300267351`, is **FEASIBLE for the registered C1 calibration only**. The downloaded archive was retained at `/home/kevin/Downloads/m2a2-c1-calibration-50463410604-1.zip`, verified against SHA-256 `1046cc94b33683305a4e16c82c9dfcd60e777181decd6e123c5fd56994902027`, and extracted without modifying the archive to `/tmp/c1-run-50463410604-artifact/`.
+
+Both arms offered and received HTTP acknowledgements for all 1,600 registered identities. Independent correctness, per-arm measurement, cleanup and the matched-pair evaluator passed; final calibration outcome was FEASIBLE with no rejection reasons. The run is one feasibility pair and contributes zero of the three formal repetitions required for a budget characterization. Overall M2A-2 remains **NOT ACCEPTED**.
+
+| Measure | Steady | Burst |
+| --- | ---: | ---: |
+| Acknowledged offers | 1,600 / 1,600 | 1,600 / 1,600 |
+| First request duration | 161.260 ms | 149.388 ms |
+| Maximum sender lateness | 111.318 ms | 124.444 ms |
+| Acknowledgement latency p50 / p95 | 1.926 / 3.011 ms | 1.597 / 2.549 ms |
+| Consumer native generations | 39 distinct | 40 distinct |
+| Consumer queue peak | 407 bytes / 1 record | 0 bytes / 0 records |
+| Valid consumer zero observations | 66 | 80 |
+| Native active / quiet windows covered | n/a | active 0, 2, 4, 6; quiet 1, 3, 5, 7 |
+| Qualifying one-second samples | 79 / 80; maximum gap 1.010 s | 79 / 80; maximum gap 1.010 s |
+| Process-group CPU during observation | 1.16 CPU-seconds | 0.89 CPU-seconds |
+| Sampled processor RSS peak | 20,615,168 bytes | 20,566,016 bytes |
+| Kafka memory peak / limit | 449,372,160 / 805,306,368 bytes | 472,363,008 / 805,306,368 bytes |
+| ClickHouse memory peak / limit | 343,486,464 / 805,306,368 bytes | 256,528,384 / 805,306,368 bytes |
+| ClickHouse request mean / peak concurrency | 50.59 ms / 1 | 52.10 ms / 1 |
+
+Both runs had 79 qualifying process/cgroup samples, zero limit events, no OOM kill, zero ClickHouse request failures/timeouts, and verified container removal. The Kafka and ClickHouse service containers were each capped at 768 MiB with 256 PIDs; the cgroup scope was shared with the sampler. Overall retained evidence measured 22,450,952 bytes against a 201,326,592-byte workflow cap; the ZIP is 4,272,373 bytes. The sampler interval was one second; processor native Kafka statistics were configured at 2,000 ms.
+
+The retained Prometheus samples report `processor_native_queue_callback_delay_seconds` as zero for every valid observation in both arms (85 steady and 86 burst metric samples). The implementation stores this delay at whole-second resolution, so these observations mean generation and callback receipt fell in the same reported second; they do not bound subsecond callback cost. The run does not separately measure callback execution CPU time. Process-group CPU, request latency, RSS and owned-memory observations show no obvious measurement failure, but one pair cannot establish that the 2-second statistics cadence has negligible overhead or isolate its causal cost. Any overhead conclusion is descriptive, not a matched instrumentation-on/off comparison.
+
+Burst queue observations were valid zeros. They satisfy the revised occupancy measurement rule and do not establish positive queue pressure, prove the queue never grew between snapshots, or demonstrate saturation. The successful matched pair closes only C1 feasibility calibration; it is not a formal repeated baseline and does not select production resource budgets.
+
+Earlier failed and inconclusive C1 results below remain unchanged historical records.
+
+---
+
+## Historical C1 candidate record
 
 Status: **hosted attempt 50083963339 completed the steady workload with 1,600
 acknowledged identities and a 1,600/1,600 committed/log-end frontier, then the

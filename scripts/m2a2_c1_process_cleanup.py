@@ -10,8 +10,8 @@ from pathlib import Path
 import re
 import tempfile
 
-ROLES = ("ingestor", "processor", "sampler")
-TASK = re.compile(r"m2a2-c1-(?:steady|burst)-ci\.[A-Za-z0-9]{6}\Z")
+ROLES = ("ingestor", "processor", "proxy", "sampler")
+TASK = re.compile(r"m2a2-(?:c1-(?:steady|burst)|core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\Z")
 
 
 def _pairs(pairs):

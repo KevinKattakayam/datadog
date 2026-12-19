@@ -1,0 +1,330 @@
+name: M2A-2 isolated core rehearsal
+
+on:
+  push:
+    branches: [validation/m2a2-core-harness-prep]
+  workflow_dispatch:
+    inputs:
+      execute_rehearsals:
+        description: Execute the committed approved C2a/C2b rehearsal plan
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2a2-core-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  host-and-compatibility:
+    if: ${{ github.ref == 'refs/heads/validation/m2a2-core-harness-prep' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+      PYTHONUNBUFFERED: '1'
+      PYTHONPATH: scripts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install locked native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
+          pkg-config --exists openssl libcurl libsasl2
+      - name: Static admission and source provenance
+        run: |
+          mkdir -p core-artifacts/{metadata,tests,build,compatibility,rehearsal}
+          git rev-parse HEAD > core-artifacts/metadata/source-revision.txt
+          git status --porcelain=v1 > core-artifacts/metadata/source-status.txt
+          cp .github/workflows/m2a2-core-rehearsal.yml core-artifacts/metadata/workflow.yml
+          sha256sum scripts/m2a2_core_manifest.py scripts/m2a2_core_registration.py scripts/m2a2_core_sender.py \
+            scripts/m2a2_core_oracle.py scripts/m2a2_core_measure.py \
+            scripts/m2a2_core_fixture.py scripts/m2a2_core_infra.sh \
+            scripts/m2a2_core_run_plan.py scripts/m2a2_core_acceptance.py \
+            scripts/m2a2_core_c3.py scripts/m2a2_core_c4.py \
+            scripts/m2a2_core_c4_outage.py scripts/m2a2_core_response_proxy.py \
+            scripts/m2a2_core_cleanup_evidence.py \
+            scripts/m2_resource_sample.py scripts/m2_resource_evidence.py \
+            scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_cleanup.sh \
+            scripts/m1b_ci_generation_principal.sh scripts/m1b_ci_processes.sh \
+            scripts/m2a2_c1_infra.sh scripts/m2a2_c1_container_cleanup.py \
+            scripts/m2a2_c1_process_cleanup.py scripts/m2a2_c1_schedule.py \
+            scripts/m1c_snapshot_export.py scripts/m1c_publication.py \
+            scripts/m1c_broker_capture.py ingestor/cmd/kafkaready/main.go \
+            processor/src/config.rs processor/src/main.rs tools/m1c-reducer/main.go \
+            .github/workflows/m2a2-core-rehearsal.yml > core-artifacts/metadata/harness-sha256.txt
+          python3 scripts/resource_preflight.py static > core-artifacts/metadata/static-admission.json
+          cat core-artifacts/metadata/static-admission.json
+      - name: Host-only core, sampler, C1 and accepted compatibility regressions
+        id: host
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/core-pycache"
+          python3 -m py_compile \
+            scripts/m2a2_core_manifest.py scripts/m2a2_core_registration.py scripts/m2a2_core_sender.py scripts/m2a2_core_oracle.py \
+            scripts/m2a2_core_measure.py scripts/m2a2_core_fixture.py scripts/m2a2_core_run_plan.py \
+            scripts/m2a2_core_acceptance.py scripts/m2a2_core_c3.py scripts/m2a2_core_c4.py \
+            scripts/m2a2_core_c4_outage.py scripts/m2a2_core_response_proxy.py \
+            scripts/m2a2_core_cleanup_evidence.py \
+            scripts/m2_resource_sample.py scripts/m2_resource_evidence.py \
+            scripts/test_m2a2_core_manifest.py scripts/test_m2a2_core_sender.py \
+            scripts/test_m2a2_core_oracle.py scripts/test_m2a2_core_measure.py \
+            scripts/test_m2a2_core_fixture.py scripts/test_m2a2_core_acceptance.py \
+            scripts/test_m2a2_core_run_plan.py scripts/test_m2a2_core_workflow_paths.py \
+            scripts/test_m2a2_core_cleanup_evidence.py \
+            scripts/test_m2a2_core_registration.py \
+            scripts/test_m2a2_core_c3.py scripts/test_m2a2_core_c4.py \
+            scripts/test_m2a2_core_c4_outage.py scripts/test_m2a2_core_response_proxy.py \
+            scripts/test_m2_resource_sample.py scripts/test_m2a2_c1_fixture.py \
+            scripts/test_m2a2_c1_schedule.py scripts/test_m2a2_c1_infra.py \
+            scripts/test_m2a2_c1_production_adapter.py scripts/test_m2a2_c1_oracle.py \
+            scripts/test_m2a2_c1_measure.py scripts/test_m2a2_c1_process_cleanup.py \
+            scripts/test_m2a2_c1_container_cleanup.py scripts/test_m2a2_c1_workflow_paths.py
+          modules=(
+            scripts.test_m2a2_core_manifest scripts.test_m2a2_core_sender
+            scripts.test_m2a2_core_oracle scripts.test_m2a2_core_measure
+            scripts.test_m2a2_core_fixture scripts.test_m2a2_core_acceptance
+            scripts.test_m2a2_core_run_plan scripts.test_m2a2_core_workflow_paths
+            scripts.test_m2a2_core_cleanup_evidence
+            scripts.test_m2a2_core_registration
+            scripts.test_m2a2_core_c3 scripts.test_m2a2_core_c4
+            scripts.test_m2a2_core_c4_outage scripts.test_m2a2_core_response_proxy
+            scripts.test_m2_resource_sample
+            scripts.test_m2a2_c1_fixture scripts.test_m2a2_c1_schedule
+            scripts.test_m2a2_c1_infra scripts.test_m2a2_c1_production_adapter
+            scripts.test_m2a2_c1_oracle scripts.test_m2a2_c1_measure
+            scripts.test_m2a2_c1_process_cleanup scripts.test_m2a2_c1_container_cleanup
+            scripts.test_m2a2_c1_workflow_paths
+            scripts.test_m1c_reference scripts.test_m1c_snapshot_export
+            scripts.test_m1c_broker_capture scripts.test_m1b_ci_lifecycle
+            scripts.test_m1b_ci_oracles scripts.test_m1b_kafka_protocol
+            scripts.test_m1b_process_lifecycle scripts.test_m1b_security
+            scripts.test_m2a2_smoke scripts.test_docker_admission_probe
+          )
+          python3 -m unittest -v "${modules[@]}" > core-artifacts/tests/host-tests.txt 2>&1
+          cat core-artifacts/tests/host-tests.txt
+          bash -n scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh \
+            scripts/m2a2_c1_infra.sh scripts/m2a2_core_infra.sh \
+            scripts/m2a2_ci_smoke.sh scripts/m1c_ci_broker_rollup.sh
+      - name: Admitted Go and Rust unit suites and reducer build
+        id: units
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          python3 scripts/resource_preflight.py go > core-artifacts/tests/go-admission.json
+          (cd ingestor && go test -p 1 -count=1 ./...)
+          (cd sdk/go && go test -p 1 -count=1 ./...)
+          (cd tools/m1c-reducer && go test -p 1 -count=1 ./...)
+          python3 scripts/resource_preflight.py rust-full > core-artifacts/tests/rust-admission.json
+          (cd processor && cargo test --locked -j 1 -- --test-threads=1)
+      - name: Build production and evidence binaries once
+        id: build
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          mkdir -p core-build
+          python3 scripts/resource_preflight.py go > core-artifacts/build/go-admission.json
+          (cd ingestor && go build -p 1 -o ../core-build/ingestor ./cmd/server && \
+            go build -p 1 -o ../core-build/kafkaready ./cmd/kafkaready && \
+            go build -p 1 -o ../core-build/topicid ./cmd/topicid && \
+            go build -p 1 -o ../core-build/groupoffset ./cmd/groupoffset && \
+            go build -p 1 -o ../core-build/rawobserver ./cmd/rawobserver)
+          (cd tools/m1c-reducer && go build -p 1 -o ../../core-build/reducer .)
+          python3 scripts/resource_preflight.py rust-full > core-artifacts/build/rust-admission.json
+          (cd processor && cargo build --locked -j 1)
+          cp processor/target/debug/processor core-build/processor
+          (cd core-build && sha256sum ingestor processor kafkaready topicid groupoffset rawobserver reducer > binaries.sha256)
+          cp core-build/binaries.sha256 core-artifacts/build/binary-sha256.txt
+      - name: Transfer revision-bound production binaries to the rehearsal job
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-core-binaries-${{ github.run_id }}
+          path: core-build/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: C5 authenticated broker and durable snapshot compatibility
+        id: c5
+        timeout-minutes: 25
+        env:
+          M1C_REDUCER_BIN: ${{ github.workspace }}/core-build/reducer
+        run: |
+          set -euo pipefail
+          mkdir -p core-artifacts/compatibility/c5
+          mkdir -p core-artifacts/compatibility/c5
+          bash scripts/m1c_ci_broker_rollup.sh \
+            "$GITHUB_WORKSPACE/core-build/processor" "$GITHUB_WORKSPACE/core-build/ingestor" \
+            "$GITHUB_WORKSPACE/core-build/topicid" "$GITHUB_WORKSPACE/core-build/groupoffset" \
+            "$GITHUB_WORKSPACE/core-build/rawobserver" "$GITHUB_WORKSPACE/core-build/reducer" \
+            core-artifacts/compatibility/c5 > core-artifacts/compatibility/c5-output.txt 2>&1
+          grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' \
+            core-artifacts/compatibility/c5/exits.txt
+      - name: Materialize and validate the five approved C2 rehearsal registrations
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+        run: |
+          set -euo pipefail
+          python3 scripts/m2a2_core_registration.py \
+            --output registration/m2a2-core-rehearsal \
+            --binary-dir core-build --source-revision "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          python3 -c 'import os; from pathlib import Path; import sys; sys.path.insert(0,"scripts"); import m2a2_core_run_plan as p; p.validate_plan(Path("registration/m2a2-core-rehearsal/plan.json"), os.environ["GITHUB_SHA"])'
+          mkdir -p core-artifacts/rehearsal-inputs
+          cp -a registration/m2a2-core-rehearsal core-artifacts/rehearsal-inputs/
+      - name: Transfer content-bound C2 registration package
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-core-registration-${{ github.run_id }}
+          path: registration/m2a2-core-rehearsal/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: C1 S0/S1 resource sampler and smoke compatibility
+        id: smoke
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          for mode in s0 s1; do
+            dir="core-artifacts/compatibility/$mode"
+            mkdir -p "$dir/fixture"
+            python3 scripts/m2_resource_sample.py --task-id-file "$dir/fixture/task-id.txt" \
+              --output "$dir/samples.jsonl" --stop-file "$dir/stop-sampler" \
+              --status-file "$dir/sampler-status.json" --max-seconds 360 > "$dir/sampler.log" 2>&1 &
+            sampler=$!
+            limit=300; [ "$mode" != s0 ] || limit=180
+            set +e
+            M2A2_SMOKE_MODE="$mode" timeout --signal=TERM --kill-after=10 "${limit}s" \
+              bash scripts/m1c_ci_broker_rollup.sh "$GITHUB_WORKSPACE/core-build/processor" \
+              "$GITHUB_WORKSPACE/core-build/ingestor" "$GITHUB_WORKSPACE/core-build/topicid" \
+              "$GITHUB_WORKSPACE/core-build/groupoffset" "$GITHUB_WORKSPACE/core-build/rawobserver" \
+              "$GITHUB_WORKSPACE/core-build/reducer" "$dir/fixture" > "$dir/fixture-output.txt" 2>&1
+            fixture_rc=$?
+            touch "$dir/stop-sampler"
+            wait "$sampler"
+            sampler_rc=$?
+            set -e
+            measurement_rc=2; cap_rc=2
+            if [ "$fixture_rc" -eq 0 ] && [ "$sampler_rc" -eq 0 ]; then
+              python3 scripts/m2a2_smoke_measure.py "$dir" "$mode" > "$dir/measurement.json"
+              measurement_rc=$?
+            fi
+            python3 scripts/m2a2_evidence_cap.py "$dir" "$mode" > "$dir/evidence-size.txt"
+            cap_rc=$?
+            printf 'fixture=%s sampler=%s measurement=%s cap=%s\n' "$fixture_rc" "$sampler_rc" "$measurement_rc" "$cap_rc" > "$dir/outcomes.txt"
+            test "$fixture_rc" -eq 0 && test "$sampler_rc" -eq 0 && test "$measurement_rc" -eq 0 && test "$cap_rc" -eq 0
+            grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' "$dir/fixture/exits.txt"
+          done
+      - name: Upload bounded compatibility and gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-core-gates-${{ github.run_id }}
+          path: core-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  rehearsal:
+    needs: host-and-compatibility
+    if: ${{ github.ref == 'refs/heads/validation/m2a2-core-harness-prep' && github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 220
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+      PYTHONPATH: scripts
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: ingestor/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Download content-bound C2 registrations created after admitted build gates
+        uses: actions/download-artifact@v4
+        with:
+          name: m2a2-core-registration-${{ github.run_id }}
+          path: registration/m2a2-core-rehearsal
+      - name: Verify approved five-condition rehearsal plan
+        env:
+          CORE_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -s registration/m2a2-core-rehearsal/plan.json
+          python3 -c 'import os; from pathlib import Path; import sys; sys.path.insert(0,"scripts"); import m2a2_core_run_plan as p; plan=p.validate_plan(Path("registration/m2a2-core-rehearsal/plan.json"), os.environ["CORE_SOURCE_REVISION"]); assert len(plan["tasks"]) == 5'
+      - name: Download binaries built from this exact revision after all gates
+        uses: actions/download-artifact@v4
+        with:
+          name: m2a2-core-binaries-${{ github.run_id }}
+          path: core-build
+      - name: Verify transferred binary provenance
+        run: |
+          set -euo pipefail
+          mkdir -p core-artifacts/rehearsal
+          (cd core-build && sha256sum -c binaries.sha256)
+          chmod 0755 core-build/ingestor core-build/processor core-build/kafkaready \
+            core-build/topicid core-build/groupoffset core-build/rawobserver core-build/reducer
+          for binary in ingestor processor kafkaready topicid groupoffset rawobserver reducer; do
+            test -x "core-build/$binary"
+          done
+      - name: Prepare the exact container images pinned by task provenance
+        run: |
+          docker pull confluentinc/cp-kafka:7.6.0
+          docker pull clickhouse/clickhouse-server:24.3-alpine
+      - name: Run C2a/C2b rehearsal tasks sequentially with per-task admission
+        id: tasks
+        timeout-minutes: 205
+        run: |
+          set -euo pipefail
+          cp -a registration/m2a2-core-rehearsal core-artifacts/rehearsal/registration-inputs
+          find core-artifacts/rehearsal/registration-inputs -type f -print0 | sort -z | xargs -0 sha256sum > core-artifacts/rehearsal/registration-sha256.txt
+          python3 scripts/m2a2_core_run_plan.py --plan registration/m2a2-core-rehearsal/plan.json \
+            --source-revision "$GITHUB_SHA" --outcome core-artifacts/rehearsal/plan-outcome.json \
+            --ingestor core-build/ingestor --processor core-build/processor \
+            --kafkaready core-build/kafkaready --topicid core-build/topicid \
+            --groupoffset core-build/groupoffset --rawobserver core-build/rawobserver \
+            --reducer core-build/reducer
+      - name: Retain bounded rehearsal artifacts on success or failure
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - core-artifacts/rehearsal 352 <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1]); cap = int(sys.argv[2]) * 1024 * 1024
+          total = 0
+          for path in root.rglob('*'):
+              if path.is_symlink(): raise SystemExit('linked rehearsal artifact refused')
+              if path.is_file(): total += path.stat().st_size
+          if total > cap: raise SystemExit(f'rehearsal artifact cap exceeded: {total}>{cap}')
+          print(f'rehearsal_artifact_bytes={total} cap_bytes={cap}')
+          PY
+      - name: Upload bounded rehearsal artifacts on success or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2a2-core-rehearsal-${{ github.run_id }}
+          path: core-artifacts/rehearsal/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 1
+      - name: Enforce task result
+        if: always()
+        run: test "${{ steps.tasks.outcome }}" = success

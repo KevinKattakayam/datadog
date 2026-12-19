@@ -1,0 +1,240 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import m2a2_core_fixture as fixture
+import m2a2_core_manifest as manifests
+from test_m2a2_core_sender import fixture as sender_fixture
+
+
+def make_case(root):
+    registration, _ = sender_fixture(root)
+    reg = json.loads(registration.read_text())
+    limits = {
+        "status": "approved_for_rehearsal", "classification": "rehearsal_only",
+        "task_deadline_seconds": 600, "readiness_timeout_seconds": 90,
+        "sampler_seconds": 180, "evidence_cap_bytes": 16 << 20,
+        "resource_preflight_profile": "m2a2-c1",
+        "resource_caps": dict(fixture.RESOURCE_CAPS),
+        "native_coverage": {"role": "consumer", "freshness_seconds": 5,
+            "scrape_grace_seconds": 2,
+            "windows": [{"name": "scheduled", "start_offset_seconds": 0,
+                         "end_offset_seconds": 25.6}]}}
+    limits_path = root / "limits.json"
+    limits_raw = (json.dumps(limits, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    limits_path.write_bytes(limits_raw)
+    reg["runtime_provenance"]["resource_profile_sha256"] = hashlib.sha256(limits_raw).hexdigest()
+    approval = {"status": "approved", "protocol_revision": reg["protocol_revision"],
+                "scenario": reg["scenario"], "condition": reg["condition"],
+                "pair_registration_sha256": reg["pair_registration_sha256"],
+                "registration_subject_sha256": manifests._approval_subject_sha(reg)}
+    approval_raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    reg["approval_record_sha256"] = hashlib.sha256(approval_raw).hexdigest()
+    registration.write_text(json.dumps(reg, sort_keys=True, separators=(",", ":")) + "\n")
+    registration.with_suffix(".json.approval.json").write_bytes(approval_raw)
+    manifest = manifests.generate("c2b", "keys-256", "Ab12Cd", 1_800_000_000,
+                                  registration, "f" * 40)
+    return registration, limits_path, manifest
+
+
+class FakeOps:
+    def __init__(self, root, evidence, limits, fail=None):
+        self.task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        self.root = root / self.task_id
+        self.evidence = evidence
+        self.limits = limits
+        self.created = False
+        self.calls = []
+        self.fail = fail
+
+    def _call(self, name):
+        self.calls.append(name)
+        if self.fail == name:
+            raise RuntimeError(name)
+
+    def admit(self):
+        self._call("admit")
+        return {"admitted": True, "profile": "m2a2-c1"}
+
+    def verify_runtime(self, _manifest): self._call("verify_runtime")
+
+    def create(self):
+        self._call("create")
+        self.root.parent.mkdir(mode=0o700, exist_ok=True)
+        self.root.mkdir(mode=0o700)
+        (self.root / "task-id.txt").write_text(self.task_id + "\n")
+        (self.root / "topic-generation.txt").write_text("kafka-id:" + "a" * 32 + "\n")
+        self.created = True
+        return self.root
+
+    def bind_manifest(self, manifest, _registration, _limits):
+        self._call("bind_manifest")
+        (self.root / "manifest.json").write_text(json.dumps(manifest) + "\n")
+        (self.evidence / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+        (self.root / "api.header").write_text("Authorization: Bearer " + "x" * 32 + "\n")
+        (self.root / "api.header").chmod(0o600)
+
+    def start_services(self): self._call("start_services")
+    def start_clients(self): self._call("start_clients")
+    def verify_started_config(self, _manifest): self._call("verify_started_config")
+    def start_sampler(self): self._call("start_sampler")
+
+    def write_receipts(self, report):
+        self._call("write_receipts")
+        path = self.root / "core-offer-receipts.json"
+        raw = json.dumps(report) + "\n"
+        path.write_text(raw)
+        (self.evidence / "offer-receipts.json").write_text(raw)
+        return path
+
+    def drain(self, _receipts, _timeout):
+        self._call("drain")
+        (self.evidence / "drain-result.json").write_text(json.dumps({"completed_unix_ns": 1}) + "\n")
+
+    def wait_detector_metrics(self, _expected):
+        self._call("wait_detector_metrics")
+        return {"status": "C2B_DETECTOR_STATE_PASS"}
+
+    def stop_clients(self): self._call("stop_clients")
+
+    def capture(self, _manifest):
+        self._call("capture")
+        snapshot = self.root / "snapshot"
+        snapshot.mkdir()
+        return snapshot
+
+    def call(self, operation, *_args):
+        self._call(operation)
+        if operation == "core_stop_sampler":
+            (self.evidence / "resource-samples.jsonl").write_text("{}\n")
+            (self.evidence / "sampler-status.json").write_text(json.dumps({"reason": "stop_file", "samples": 1}) + "\n")
+
+    def cleanup(self):
+        self._call("cleanup")
+        if self.root.exists():
+            import shutil
+            shutil.rmtree(self.root)
+        self.created = False
+
+
+class CoreFixtureLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.base.chmod(0o700)
+        self.registration, self.limits_path, self.manifest = make_case(self.base)
+        self.limits = fixture.validate_limits(self.limits_path, self.manifest)
+        self.task_root = self.base / "task-root"
+        self.evidence = self.base / "evidence"
+        self.evidence.mkdir(mode=0o700)
+        self.evidence.chmod(0o700)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_case(self, ops, *, sender_report=None, oracle_result=None):
+        task_id = ops.task_id
+        sender_report = sender_report or {"status": "SCHEDULE_COMPLETE", "attempted_offers": 1024,
+            "registered_count": 1024, "completed_requests": 1024, "acknowledged_offers": 1024,
+            "schedule_start_unix_ns": 1_800_000_000_000_000_000}
+        oracle_result = oracle_result or {"status": "SOURCE_CORRECTNESS_PASS"}
+        with mock.patch.object(fixture.measure, "evaluate_detector_state", return_value={"status": "PASS"}), \
+             mock.patch.object(fixture.measure, "evaluate_native_coverage", return_value={"status": "PASS"}), \
+             mock.patch.object(fixture, "evaluate_resources", return_value={"status": "PASS"}), \
+             mock.patch.object(fixture, "verify_cleanup_evidence", return_value={"status": "PASS"}):
+            return fixture.run_task(self.manifest, self.registration, self.limits_path,
+                self.evidence, ops, task_id=task_id,
+                sender_execute=lambda *_args: sender_report,
+                oracle_reconcile=lambda *_args: oracle_result)
+
+    def test_successful_orchestration_uses_distinct_task_identity_and_retains_oracle(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits)
+        result = self.run_case(ops)
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(result["classification"], "rehearsal_only")
+        self.assertEqual(result["task_id"], ops.task_id)
+        self.assertEqual(ops.calls[0:3], ["admit", "verify_runtime", "create"])
+        self.assertEqual(ops.calls[-1], "cleanup")
+        self.assertFalse(ops.root.exists())
+        self.assertEqual(json.loads((self.evidence / "correctness.json").read_text())["status"],
+                         "SOURCE_CORRECTNESS_PASS")
+        inventory_raw = (self.evidence / "evidence-inventory.json").read_bytes()
+        self.assertEqual(result["evidence_inventory_sha256"], hashlib.sha256(inventory_raw).hexdigest())
+        self.assertFalse(json.loads(inventory_raw)["includes_outcome"])
+
+    def test_startup_sender_and_oracle_failures_all_attempt_cleanup(self):
+        for failed_stage in ("start_services", "write_receipts"):
+            with self.subTest(failed_stage=failed_stage):
+                self.evidence = self.base / ("evidence-" + failed_stage)
+                self.evidence.mkdir(mode=0o700)
+                ops = FakeOps(self.task_root, self.evidence, self.limits, fail=failed_stage)
+                result = self.run_case(ops)
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(result["cleanup"], "PASS")
+                self.assertIn("cleanup", ops.calls)
+        self.evidence = self.base / "evidence-oracle"
+        self.evidence.mkdir(mode=0o700)
+        ops = FakeOps(self.task_root, self.evidence, self.limits)
+        result = self.run_case(ops, oracle_result={"status": "SOURCE_CORRECTNESS_REJECTED"})
+        self.assertEqual(result["failed_stage"], "independent_source_ledger_reducer_oracle", result)
+        self.assertEqual(result["cleanup"], "PASS")
+
+    def test_partial_sender_schedule_is_retained_and_classified_at_workload_stage(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits)
+        partial = {"status": "SCHEDULE_INCOMPLETE", "attempted_offers": 1,
+                   "registered_count": 1024, "completed_requests": 1,
+                   "acknowledged_offers": 1, "receipts": [{"event_id": "m2a2:core:Run123:0000"}]}
+        result = self.run_case(ops, sender_report=partial)
+        self.assertEqual(result["failed_stage"], "registered_workload_and_receipt_retention")
+        self.assertEqual(result["cleanup"], "PASS")
+        retained = json.loads((self.evidence / "offer-receipts.json").read_text())
+        self.assertEqual(retained["attempted_offers"], 1)
+
+    def test_resource_denial_prevents_mutation_and_cleanup_failure_fails_closed(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits, fail="admit")
+        result = self.run_case(ops)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(ops.calls, ["admit"])
+        self.assertFalse(ops.root.exists())
+
+        self.evidence = self.base / "evidence-cleanup"
+        self.evidence.mkdir(mode=0o700)
+        ops = FakeOps(self.task_root, self.evidence, self.limits, fail="cleanup")
+        result = self.run_case(ops)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["cleanup"], "FAIL")
+
+    def test_limits_are_required_before_admission_or_service_creation(self):
+        bad = self.base / "missing-limits.json"
+        bad.write_text("{}\n")
+        ops = FakeOps(self.task_root, self.evidence, self.limits)
+        result = fixture.run_task(self.manifest, self.registration, bad, self.evidence, ops,
+                                  task_id=ops.task_id)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(ops.calls, [])
+
+    def test_cleanup_failure_still_redacts_credentials_from_diagnostics(self):
+        task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        adapter = fixture.CoreProductionAdapter(object(), task_id, self.evidence, self.limits)
+        adapter.root = self.base / "cleanup-root"
+        adapter.root.mkdir(mode=0o700)
+        adapter.created = True
+        (adapter.root / "admin.password").write_text("CorrectHorseBatteryStaple\n")
+        (self.evidence / "cleanup-diagnostic.log").write_text(
+            "cleanup failed after password=CorrectHorseBatteryStaple\n")
+        with mock.patch.object(adapter, "call", side_effect=RuntimeError("cleanup refused")):
+            with self.assertRaisesRegex(RuntimeError, "cleanup refused"):
+                adapter.cleanup()
+        diagnostic = (self.evidence / "cleanup-diagnostic.log").read_text()
+        self.assertNotIn("CorrectHorseBatteryStaple", diagnostic)
+        receipt = json.loads((self.evidence / "core-credential-redaction.json").read_text())
+        self.assertEqual(receipt["status"], "PASS")
+        self.assertTrue(adapter.created)
+
+
+if __name__ == "__main__":
+    unittest.main()

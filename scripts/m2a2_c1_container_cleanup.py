@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-TASK = re.compile(r"m2a2-c1-(?:steady|burst)-ci\.[A-Za-z0-9]{6}\Z")
+TASK = re.compile(r"m2a2-(?:c1-(?:steady|burst)|core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\Z")
 HEX_ID = re.compile(r"[0-9a-f]{64}\Z")
 INSPECT_FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
                   '"task":{{json (index .Config.Labels "m1c.task")}},'

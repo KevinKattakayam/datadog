@@ -35,7 +35,7 @@ c1_write_launch_receipt() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local binary=${4:?binary path required} timeout=${5:?timeout required} address=${6:?address cap required} rss=${7:?RSS cap required}
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup || "$role" == proxy ]] || return 2
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" ]] || return 2
   python3 - "$root/$role-launch.json" "$id" "$role" "$binary" "$timeout" "$address" "$rss" <<'PY'
 import hashlib, json, os, pathlib, sys, tempfile
@@ -113,7 +113,7 @@ c1_ch_client() {
   local container=${1:?container required} password_path=${2:?password path required}
   local command_timeout=${C1_CH_CLIENT_TIMEOUT:-180}
   shift 2
-  [[ "$container" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}-ch$ &&
+  [[ "$container" =~ ^m2a2-(c1-(steady|burst)|core-(c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}-ch$ &&
      "$password_path" == /task/m1c/admin.password ]] || return 2
   [[ "$command_timeout" =~ ^[1-9][0-9]{0,2}$ && "$command_timeout" -le 300 ]] || return 2
   timeout --foreground --signal=TERM --kill-after=2 "${command_timeout}s" docker exec -i "$container" sh -c '
@@ -121,6 +121,24 @@ c1_ch_client() {
     shift
     exec clickhouse-client --user m1c "$@"
   ' sh "$password_path" "$@"
+}
+
+c1_immutable_container_id() {
+  local id=${1:?task id required} suffix=${2:?container suffix required} output
+  c1_task_validate "$id"
+  [[ "$suffix" == kafka || "$suffix" == ch ]] || return 2
+  output=$(docker inspect --type container --format '{{json .}}' "$id-$suffix") || return 1
+  python3 - "$id" "$suffix" "$output" <<'PY'
+import json,re,sys
+task,suffix,raw=sys.argv[1:]
+try: row=json.loads(raw)
+except ValueError: raise SystemExit('malformed task container inspection')
+if (row.get('Name')!='/'+task+'-'+suffix or
+    (row.get('Config',{}).get('Labels') or {}).get('m1c.task')!=task or
+    not re.fullmatch(r'[0-9a-f]{64}',str(row.get('Id','')))):
+ raise SystemExit('task container identity mismatch')
+print(row['Id'])
+PY
 }
 
 c1_start_startup_diagnostic() {
@@ -421,7 +439,7 @@ c1_grant_generation_describe() {
   local broker=$1 topic
   shift
   for topic in "$@"; do
-    [[ "$topic" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}\.(alerts|dlq)$ ]] || {
+    [[ "$topic" =~ ^m2a2-(c1-(steady|burst)|core-(c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\.(alerts|dlq)$ ]] || {
       echo 'invalid C1 topic-generation authorization target' >&2
       return 2
     }
@@ -434,7 +452,7 @@ c1_record_runner() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local pid=${4:?runner pid required} status="$root/$role-runner-status.json" start tmp
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup || "$role" == proxy ]] || return 2
   start=$(m1b_runner_starttime "$pid") || { echo "C1 $role monitor exited during registration" >&2; return 1; }
   tmp="$root/.$role-identity.json.$$"
   printf '{"task_id":"%s","role":"%s","monitor_pid":%s,"monitor_start_ticks":"%s","status_file":"%s"}\n' \
@@ -448,7 +466,7 @@ c1_load_runner() {
   local id=${1:?task id required} root=${2:?task root required} role=${3:?role required}
   local identity="$root/$role-identity.json" fields pid start status command lifecycle
   c1_task_validate "$id"
-  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup ]] || return 2
+  [[ "$role" == ingestor || "$role" == processor || "$role" == sampler || "$role" == startup || "$role" == proxy ]] || return 2
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" &&
      -f "$identity" && ! -L "$identity" ]] || { echo "C1 $role identity receipt missing" >&2; return 1; }
   fields=$(python3 - "$identity" "$id" "$role" "$root/$role-runner-status.json" <<'PY'
@@ -558,10 +576,16 @@ c1_start_ingestor() {
 c1_start_processor() {
   local id=${1:?task id required} root=${2:?task root required}
   local binary=${3:?processor binary required} evidence=${4:?evidence directory required}
-  local topic group generation password status envfile
+  local topic group generation password status envfile clickhouse_url=${5:-http://127.0.0.1:18126}
+  local clickhouse_timeout_ms=${6:-} explicit_timeout=0
   c1_task_validate "$id"
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" ]] || return 2
   c1_validate_binary "$binary"
+  [[ "$clickhouse_url" == http://127.0.0.1:18126 || "$clickhouse_url" == http://127.0.0.1:18127 ]] || return 2
+  if [[ -n "$clickhouse_timeout_ms" ]]; then
+    [[ "$clickhouse_timeout_ms" =~ ^[1-9][0-9]{2,5}$ && "$clickhouse_timeout_ms" -le 300000 ]] || return 2
+    explicit_timeout=1
+  fi
   [[ -f "$root/topic.txt" && -f "$root/group.txt" && -f "$root/topic-generation.txt" &&
      -r "$root/processor-ch.password" && -r "$root/creds/processor.password" ]] || {
     echo 'C1 processor launch prerequisites are incomplete' >&2; return 2;
@@ -570,20 +594,28 @@ c1_start_processor() {
   [[ "$topic" == "$id.raw" && "$group" == "$id.group" && "$generation" =~ ^kafka-id:[0-9a-f]{32}$ ]] || return 2
   password=$(<"$root/processor-ch.password")
   envfile="$root/processor.env"
-  printf 'CLICKHOUSE_URL=http://127.0.0.1:18126\nCLICKHOUSE_USER=m1c_processor\nCLICKHOUSE_PASSWORD=%s\nPROCESSOR_EVENT_LEDGER_V2=true\nPROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true\nPROCESSOR_EXPECTED_TOPIC_GENERATION=%s\nPROCESSOR_METRICS_PORT=19194\nPROCESSOR_NATIVE_STATS_INTERVAL_MS=2000\nRUST_LOG=info\n' \
-    "$password" "$generation" > "$envfile"
+  {
+    printf 'CLICKHOUSE_URL=%s\nCLICKHOUSE_USER=m1c_processor\nCLICKHOUSE_PASSWORD=%s\nPROCESSOR_EVENT_LEDGER_V2=true\nPROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true\nPROCESSOR_EXPECTED_TOPIC_GENERATION=%s\nPROCESSOR_METRICS_PORT=19194\nPROCESSOR_NATIVE_STATS_INTERVAL_MS=2000\n' \
+      "$clickhouse_url" "$password" "$generation"
+    if [[ "$explicit_timeout" == 1 ]]; then
+      printf 'PROCESSOR_CLICKHOUSE_TIMEOUT_MS=%s\n' "$clickhouse_timeout_ms"
+    fi
+    printf 'RUST_LOG=info\n'
+  } > "$envfile"
   chmod 0600 "$envfile"
   mkdir -p "$evidence"
   status="$root/processor-runner-status.json"
   c1_write_launch_receipt "$id" "$root" processor "$binary" 420 2 384
-  python3 - "$root/processor-launch.json" "$topic" "$group" "$generation" <<'PY'
+  python3 - "$root/processor-launch.json" "$topic" "$group" "$generation" "$clickhouse_url" "$clickhouse_timeout_ms" <<'PY'
 import hashlib,json,os,pathlib,sys,tempfile
-path=pathlib.Path(sys.argv[1]); topic,group,generation=sys.argv[2:]
+path=pathlib.Path(sys.argv[1]); topic,group,generation,url=sys.argv[2:6]
 row=json.loads(path.read_bytes())
 fixed={'ledger_v2':True,'trusted_writer_acl_verified':True,'expected_generation_fence':True,
        'native_statistics_interval_ms':2000,'clickhouse_max_inflight_requests':1,
        'batch_size_records':1000,'batch_max_bytes':8388608,'flush_interval_ms':500,
        'metrics_port':19194}
+if url != 'http://127.0.0.1:18126': fixed['clickhouse_url']=url
+if sys.argv[6] != '': fixed['clickhouse_timeout_ms']=int(sys.argv[6])
 encoded=json.dumps(fixed,sort_keys=True,separators=(',',':')).encode()
 row.update(fixed_config=fixed,fixed_config_sha256=hashlib.sha256(encoded).hexdigest(),
            task_topic=topic,task_group=group,expected_topic_generation=generation)
@@ -654,7 +686,7 @@ c1_stop_process() {
 
 c1_stop_clients() {
   local id=${1:?task id required} root=${2:?task root required} failed=0 role
-  for role in processor ingestor; do
+  for role in processor ingestor proxy; do
     if [[ -f "$root/$role-identity.json" ]]; then c1_stop_process "$id" "$root" "$role" || failed=1; fi
   done
   [[ "$failed" -eq 0 ]] || { echo 'C1 client shutdown incomplete' >&2; return 1; }
@@ -1181,7 +1213,7 @@ header=root/'api.header'
 if header.is_file():
     match=re.search(r'Bearer\s+(\S+)', header.read_text(errors='replace'))
     if match: secrets.append(match.group(1))
-for role in ('ingestor','processor','sampler'):
+for role in ('ingestor','processor','proxy','sampler'):
     for source in (root/f'{role}-identity.json', root/f'{role}-runner-status.json',
                    root/f'{role}-launch.json', root/f'{role}.log'):
         if source.is_file() and not source.is_symlink():

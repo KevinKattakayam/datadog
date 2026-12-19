@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TASK_RE = re.compile(r"m2a2-core-(c2a|c2b|c3|c4)-ci\.[A-Za-z0-9]{6}\Z")
 MAX_TASK_EVIDENCE = 64 << 20
 MAX_OUTCOME_BYTES = 64 << 10
+POST_DRAIN_DETECTOR_WAIT_SECONDS = 15
+SAMPLER_SHUTDOWN_RESERVE_SECONDS = 15
+DETECTOR_POLL_SECONDS = 0.25
 RESOURCE_CAPS = {"kafka_memory_bytes": 805306368, "clickhouse_memory_bytes": 805306368,
                  "kafka_swap_bytes": 805306368, "clickhouse_swap_bytes": 805306368,
                  "kafka_cpu": 1, "clickhouse_cpu": 1, "kafka_pids": 256,
@@ -266,6 +269,7 @@ class CoreProductionAdapter:
         self.root = Path("/tmp") / task_id
         self.created = False
         self.deadline = None
+        self.sampler_started_monotonic = None
         self.progress_lock = threading.Lock()
         self.sender_progress = []
 
@@ -428,6 +432,7 @@ class CoreProductionAdapter:
     def start_sampler(self):
         self.call("core_start_sampler", self.task_id, self.root, self.evidence,
                   self.limits["sampler_seconds"])
+        self.sampler_started_monotonic = time.monotonic()
 
     def write_receipts(self, report):
         report = dict(report)
@@ -449,7 +454,17 @@ class CoreProductionAdapter:
                   self.args.topicid, self.args.groupoffset, timeout)
 
     def wait_detector_metrics(self, expected_keys):
-        deadline = time.monotonic() + self.remaining()
+        started = time.monotonic()
+        deadline = started + POST_DRAIN_DETECTOR_WAIT_SECONDS
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
+        if self.sampler_started_monotonic is not None:
+            sampler_deadline = (self.sampler_started_monotonic +
+                                self.limits["sampler_seconds"] -
+                                SAMPLER_SHUTDOWN_RESERVE_SECONDS)
+            deadline = min(deadline, sampler_deadline)
+        if deadline <= started:
+            raise CoreFixtureError("post_drain_detector_measurement_unavailable:bounded_timeout")
         drain_ns = _json(self.evidence / "drain-result.json")["completed_unix_ns"]
         last_error = None
         while time.monotonic() < deadline:
@@ -459,8 +474,9 @@ class CoreProductionAdapter:
                 return measure.evaluate_detector_state(rows, expected_keys, drain_unix_ns=drain_ns)
             except (OSError, ValueError, measure.CoreMeasurementError) as exc:
                 last_error = type(exc).__name__
-                time.sleep(min(0.25, max(0, deadline-time.monotonic())))
-        raise CoreFixtureError("post_drain_detector_measurement_unavailable:" + str(last_error))
+                time.sleep(min(DETECTOR_POLL_SECONDS, max(0, deadline-time.monotonic())))
+        raise CoreFixtureError("post_drain_detector_measurement_unavailable:bounded_timeout:" +
+                               str(last_error))
 
     def stop_clients(self):
         self.call("core_stop_clients", self.task_id, self.root, self.evidence,

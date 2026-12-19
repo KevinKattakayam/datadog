@@ -212,6 +212,41 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(result["cleanup"], "FAIL")
 
+    def test_bounded_post_drain_detector_failure_still_runs_cleanup(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits,
+                      fail="wait_detector_metrics")
+        result = self.run_case(ops)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["failed_stage"], "post_drain_detector_observation")
+        self.assertEqual(result["cleanup"], "PASS")
+        self.assertEqual(ops.calls[-1], "cleanup")
+
+    def test_detector_wait_is_bounded_before_sampler_deadline_for_orderly_stop(self):
+        task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        ops = fixture.CoreProductionAdapter(None, task_id, self.evidence, self.limits)
+        (self.evidence / "drain-result.json").write_text(
+            json.dumps({"completed_unix_ns": 120_000_000_000}) + "\n")
+        (self.evidence / "resource-samples.jsonl").write_text(
+            json.dumps({"status": "observed", "metrics_scrape_unix_ns": 120_100_000_000,
+                        "observed_unix_ns": 120_200_000_000,
+                        "metrics": ["processor_detector_series_tracked 256"]}) + "\n")
+
+        class Clock:
+            now = 100.0
+            def monotonic(self): return self.now
+            def sleep(self, duration): self.now += duration
+
+        clock = Clock()
+        ops.deadline = clock.now + 300
+        ops.sampler_started_monotonic = clock.now - 30
+        with mock.patch.object(fixture.time, "monotonic", side_effect=clock.monotonic), \
+             mock.patch.object(fixture.time, "sleep", side_effect=clock.sleep):
+            with self.assertRaisesRegex(fixture.CoreFixtureError,
+                                        "post_drain_detector_measurement_unavailable:bounded_timeout"):
+                ops.wait_detector_metrics(256)
+        self.assertLessEqual(clock.now, 100 + fixture.POST_DRAIN_DETECTOR_WAIT_SECONDS + 0.25)
+        self.assertLess(clock.now, ops.sampler_started_monotonic + self.limits["sampler_seconds"])
+
     def test_limits_are_required_before_admission_or_service_creation(self):
         bad = self.base / "missing-limits.json"
         bad.write_text("{}\n")

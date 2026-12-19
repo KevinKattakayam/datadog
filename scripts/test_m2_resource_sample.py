@@ -367,11 +367,17 @@ class ResourceSamplerTests(unittest.TestCase):
     def test_only_fixed_resource_series_are_retained(self):
         body = (b'# HELP ignored\nprocessor_native_queue_bytes{role="consumer"} 12\n'
                 b'processor_owned_estimate_bytes{category="batch"} 42\n'
+                b'processor_detector_series_tracked 8\n'
+                b'processor_detector_series_capacity 100000\n'
+                b'processor_detector_evictions_total 0\n'
                 b'processor_messages_consumed_total{partition="7"} 9\n')
         with patch('m2_resource_sample.urlopen', return_value=Response(body)):
             self.assertEqual(sampler.metrics('http://127.0.0.1:19194/metrics'), [
                 'processor_native_queue_bytes{role="consumer"} 12',
-                'processor_owned_estimate_bytes{category="batch"} 42'])
+                'processor_owned_estimate_bytes{category="batch"} 42',
+                'processor_detector_series_tracked 8',
+                'processor_detector_series_capacity 100000',
+                'processor_detector_evictions_total 0'])
 
     def test_sampler_filter_output_passes_evidence_evaluator_end_to_end(self):
         metric_lines = []

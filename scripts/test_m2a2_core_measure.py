@@ -69,6 +69,21 @@ class CoreNativeCoverageTests(unittest.TestCase):
         with self.assertRaises(measure.CoreMeasurementError):
             measure.evaluate_detector_state(bad, 1024, drain_unix_ns=119_000_000_000)
 
+    def test_post_drain_detector_state_rejects_missing_capacity_or_eviction_metrics(self):
+        complete = {"status": "observed", "metrics_scrape_unix_ns": 120_000_000_000,
+                    "observed_unix_ns": 120_100_000_000,
+                    "metrics": ["processor_detector_series_tracked 1024",
+                                "processor_detector_series_capacity 100000",
+                                "processor_detector_evictions_total 0"]}
+        for missing in ("processor_detector_series_capacity",
+                        "processor_detector_evictions_total"):
+            with self.subTest(missing=missing):
+                row = {**complete, "metrics": [line for line in complete["metrics"]
+                                                if not line.startswith(missing)]}
+                with self.assertRaisesRegex(measure.CoreMeasurementError,
+                                            "fresh_post_drain_detector_state_missing"):
+                    measure.evaluate_detector_state([row], 1024, drain_unix_ns=119_000_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

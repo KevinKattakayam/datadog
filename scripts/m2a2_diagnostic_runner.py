@@ -104,7 +104,7 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
                                    deadline_monotonic=ops.deadline)
         receipt = sender.send(registration['records'][0])
         core_sender.retain(receipt, evidence / 'diagnostic-receipt.json', registration['evidence_cap_bytes'])
-        if receipt.get('acknowledgement') != 'acknowledged':
+        if receipt.get('acknowledgement') != 'acknowledged' or receipt.get('http_status') != 202:
             raise RunnerError('diagnostic_http_not_acknowledged')
         outcome['stage'] = 'trace'
         provenance = registration['runtime_provenance']

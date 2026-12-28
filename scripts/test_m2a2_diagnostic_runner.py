@@ -27,6 +27,7 @@ class FakeOps:
         self.bad_commit = False
         self.bad_dlq = False
         self.bad_ack = False
+        self.http_status = 202
 
     def fail(self, name):
         if self.failure == name:
@@ -112,6 +113,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 outer.ops.sent = True
                 row = copy.deepcopy(outer.fixture.receipt)
                 if outer.ops.bad_ack: row['acknowledgement'] = 'ambiguous'
+                row['http_status'] = outer.ops.http_status
                 return row
         with patch.object(runner.process_evidence, '_revision', return_value=self.revision):
             return runner.run_diagnostic(self.registration, self.approval if approval is None else approval,
@@ -162,6 +164,12 @@ class DiagnosticRunnerTests(unittest.TestCase):
         self.ops.bad_ack = True
         result = self.execute()
         self.assertEqual((result['status'], result['primary_error']['stage'], self.offers), ('FAIL', 'request', 1))
+        self.assertTrue(self.ops.cleaned)
+
+    def test_response_must_match_trace_status(self):
+        self.ops.http_status = 207
+        result = self.execute()
+        self.assertEqual((result['status'], result['primary_error']['stage']), ('FAIL', 'request'))
         self.assertTrue(self.ops.cleaned)
 
     def test_wrong_committed_frontier_times_out_and_cleans_up(self):

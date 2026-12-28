@@ -15,7 +15,9 @@ def query(sql, user="default"):
                "--multiquery", "--format", "JSONEachRow",
                "--output_format_json_quote_64bit_integers=0"]
     result = subprocess.run(command, input=sql, text=True, capture_output=True,
-                            timeout=60, check=True)
+                            timeout=60)
+    if result.returncode:
+        raise RuntimeError(f"ClickHouse returned {result.returncode}: {result.stderr}")
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 

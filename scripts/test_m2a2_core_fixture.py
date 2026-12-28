@@ -233,6 +233,21 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
         retained = json.loads((self.evidence / "offer-receipts.json").read_text())
         self.assertEqual(retained["attempted_offers"], 1)
 
+    def test_sender_interrupt_records_failure_and_cleans_up_before_drain(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits)
+        interrupted_sender = mock.Mock(side_effect=KeyboardInterrupt)
+        with mock.patch.object(fixture, "verify_cleanup_evidence", return_value={"status": "PASS"}):
+            result = fixture.run_task(self.manifest, self.registration, self.limits_path,
+                                      self.evidence, ops, task_id=ops.task_id,
+                                      sender_execute=interrupted_sender)
+        interrupted_sender.assert_called_once()
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["error_type"], "KeyboardInterrupt")
+        self.assertEqual(result["failed_stage"], "registered_workload_and_receipt_retention")
+        self.assertEqual(result["cleanup"], "PASS")
+        self.assertFalse(ops.root.exists())
+        self.assertNotIn("drain", ops.calls)
+
     def test_resource_denial_prevents_mutation_and_cleanup_failure_fails_closed(self):
         ops = FakeOps(self.task_root, self.evidence, self.limits, fail="admit")
         result = self.run_case(ops)

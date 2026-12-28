@@ -78,23 +78,35 @@ class CoreSenderTests(unittest.TestCase):
         self.assertEqual(report["acknowledged_offers"], 1024)
         self.assertEqual(len({r["event_id"] for r in report["receipts"]}), 1024)
         self.assertEqual(max_active, 1)
-        self.assertLessEqual(report["receipts"][-1]["scheduled_monotonic"] -
-                             report["receipts"][0]["scheduled_monotonic"], 25.6)
+        for index, (record, receipt) in enumerate(zip(self.manifest["records"], report["receipts"])):
+            self.assertEqual(receipt["event_id"], record["event_id"])
+            self.assertAlmostEqual(receipt["scheduled_monotonic"], 10 + index / 40)
+            self.assertAlmostEqual(receipt["offered_monotonic"], receipt["scheduled_monotonic"])
+            self.assertGreaterEqual(receipt["request_started_monotonic"], receipt["scheduled_monotonic"])
+            self.assertAlmostEqual(receipt["request_duration_seconds"], 0.01)
 
     def test_lateness_stops_before_an_unregistered_late_offer_and_retains_tail(self):
         clock = FakeClock()
+        submitted = []
 
         def slow(row):
-            clock.now += 0.30
+            submitted.append(row["event_id"])
+            clock.now += 0.446917 if len(submitted) == 1 else 0.002
             return {"status": 202, "body": b'{"accepted":1,"errors":[]}', "response_complete": True}
 
         report = sender.execute(self.manifest, self.registration, slow,
                                 clock=clock, sleep=clock.sleep)
         self.assertEqual(report["status"], "SCHEDULE_INCOMPLETE")
         self.assertEqual(report["attempted_offers"], 1)
+        self.assertEqual(report["completed_requests"], 1)
+        self.assertEqual(report["acknowledged_offers"], 1)
+        self.assertEqual(submitted, [self.manifest["records"][0]["event_id"]])
+        self.assertAlmostEqual(report["receipts"][0]["request_duration_seconds"], 0.446917)
         self.assertEqual(report["first_missed_deadline"]["event_id"],
                          self.manifest["records"][1]["event_id"])
-        self.assertEqual(len(report["unfinished_event_ids"]), 1023)
+        self.assertAlmostEqual(report["first_missed_deadline"]["lateness_seconds"], 0.421917)
+        self.assertEqual(report["unfinished_event_ids"],
+                         [record["event_id"] for record in self.manifest["records"][1:]])
 
     def test_schedule_wall_clock_anchor_converts_seconds_before_subtraction(self):
         clock = FakeClock()
@@ -115,13 +127,17 @@ class CoreSenderTests(unittest.TestCase):
             nonlocal index
             index += 1
             if index == 1:
-                return {"status": None, "body": None, "response_complete": False}
+                raise TimeoutError("synthetic response timeout")
             return {"status": 202, "body": b"x" * 4097, "response_complete": False}
 
         report = sender.execute(self.manifest, self.registration, transport,
                                 clock=clock, sleep=clock.sleep)
         self.assertEqual(report["acknowledged_offers"], 0)
         self.assertEqual(report["receipts"][0]["acknowledgement"], "ambiguous")
+        self.assertEqual(report["receipts"][0]["transport_error_type"], "TimeoutError")
+        self.assertEqual(report["receipts"][1]["acknowledgement"], "ambiguous")
+        self.assertEqual([row["event_id"] for row in report["receipts"]],
+                         [row["event_id"] for row in self.manifest["records"]])
 
     def test_retain_enforces_the_approved_byte_cap_and_create_only_semantics(self):
         path = self.root / "receipts.json"

@@ -144,11 +144,13 @@ class SnapshotExportTests(unittest.TestCase):
         self.assertFalse(manifest["execution"]["broker_frontiers_observed"])
 
     def test_registered_large_c2_scan_preserves_all_rows_and_chunk_limits(self):
+        generation = "kafka-id:" + "a" * 32
+
         class BrokerGuard(Guard):
             task_id = "m2a2-core-c2a-ci.Ab12Cd"
 
             def frontiers(self):
-                return [{"source_topic": "metrics.raw", "source_generation": "g1",
+                return [{"source_topic": "metrics.raw", "source_generation": generation,
                          "generation_known": 1, "source_partition": 0,
                          "committed_next_offset": 1024, "log_end_next_offset": 1024}]
 
@@ -158,7 +160,7 @@ class SnapshotExportTests(unittest.TestCase):
         for index in range(1024):
             wire, _ = _event("c2a", parameters, "c2a-size-20x256", 1800000000, index)
             row = attempt(index + 1, wire["event_id"], name=wire["name"], host=wire["host"],
-                          tags=wire["tags"], timestamp=wire["timestamp"] * 1000)
+                          generation=generation, tags=wire["tags"], timestamp=wire["timestamp"] * 1000)
             row["payload_json"] = json.dumps(wire, separators=(",", ":"))
             attempts.append(row)
         with self.assertRaisesRegex(CaptureError, "invalid bounded snapshot scope"):

@@ -81,9 +81,13 @@ class DashboardReplayTest(unittest.TestCase):
         self.assertEqual(totals(), {"n": 10, "s": 55})
         self.assertEqual(query("SELECT count() AS n FROM observability.metrics")[0]["n"], 11)
         self.assertEqual(scalar("SELECT sum(value) AS s FROM observability.metrics FINAL", "dashboard_b"), 100)
+        self.assertEqual(scalar("SELECT count() AS n FROM observability.metrics FINAL WHERE tenant_id='tenant-b'"), 0)
+        self.assertEqual(scalar("SELECT count() AS n FROM observability.metrics FINAL WHERE tenant_id='tenant-a'", "dashboard_b"), 0)
         before_a, before_b = panels("dashboard_a"), panels("dashboard_b")
         hour_before, day_before = grouped("Hour"), grouped("Day")
         self.assertEqual(sum(row["n"] for row in hour_before), 10)
+        self.assertEqual(sum(row["s"] for row in hour_before), 55)
+        self.assertEqual(sum(row["n"] for row in day_before), 10)
         self.assertEqual(sum(row["s"] for row in day_before), 55)
         self.assertEqual(sum(row["alert_count"] for row in before_a["Alerts Timeline"]), 1)
         self.assertEqual(before_b["Alerts Timeline"], [])
@@ -108,9 +112,13 @@ class DashboardReplayTest(unittest.TestCase):
         self.assertEqual(query("SELECT count() AS n FROM observability.metrics")[0]["n"], 22)
         self.assertEqual(totals(), {"n": 11, "s": 66})
         self.assertEqual(sum(row["n"] for row in grouped("Hour")), 11)
+        self.assertEqual(sum(row["s"] for row in grouped("Hour")), 66)
+        self.assertEqual(sum(row["n"] for row in grouped("Day")), 11)
         self.assertEqual(sum(row["s"] for row in grouped("Day")), 66)
         self.assertEqual(panels("dashboard_b"), before_b)
         self.assertEqual(panels("dashboard_a")["Total Metrics Stored (ClickHouse)"][0]["total"], 11)
+        print("tenant-a logical count/sum: 10/55 -> 10/55 -> 11/66; "
+              "physical rows across both tenants: 11 -> 21 -> 22")
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@
           "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
           "format": "table",
           "queryType": "sql",
-          "rawSql": "SELECT tenant_id, name, uniq(host) AS approx_hosts, uniq(cityHash64(toString(tags))) AS approx_tag_combinations, sum(toUInt64(length(tenant_id) + length(name) + length(host) + length(toString(tags)) + 32)) AS estimated_payload_bytes FROM observability.metrics FINAL WHERE ts >= toStartOfHour(now() - INTERVAL 24 HOUR) GROUP BY tenant_id, name ORDER BY estimated_payload_bytes DESC LIMIT 50",
+          "rawSql": "SELECT tenant_id, name, uniq(host) AS approx_hosts, uniq(cityHash64(toString(tags))) AS approx_tag_combinations, sum(toUInt64(length(tenant_id) + length(name) + length(host) + length(toString(tags)) + 32)) AS estimated_payload_bytes FROM observability.metrics FINAL WHERE toStartOfHour(ts) >= now() - INTERVAL 24 HOUR GROUP BY tenant_id, name ORDER BY estimated_payload_bytes DESC LIMIT 50",
           "refId": "A"
         }
       ],

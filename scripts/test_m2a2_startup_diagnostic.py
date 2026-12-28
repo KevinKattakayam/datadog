@@ -34,15 +34,18 @@ class StartupDiagnosticTests(unittest.TestCase):
         source = {'tenant_id': 'tenant-a', 'source_topic': self.topic, 'source_generation': self.generation,
                   'generation_known': 1, 'source_partition': 0, 'source_offset': 0}
         self.sources = [source]
-        self.attempts = [dict(source, event_id=self.ident, payload_hash=semantic, payload_json=payload)]
+        self.attempts = [dict(source, event_id=self.ident, payload_hash=semantic, payload_json=payload,
+                              attempt_row_id='00000000-0000-0000-0000-000000000001')]
         self.canonical = [{'tenant_id': 'tenant-a', 'logical_key': 'client:' + self.ident}]
         self.frontier = {'source_topic': self.topic, 'source_generation': self.generation, 'source_partition': 0,
                          'committed_next_offset': 1, 'log_end_next_offset': 1}
+        self.starting = dict(self.frontier, committed_next_offset=0, log_end_next_offset=0,
+                             existing_broker_records=0, existing_durable_records=0, dlq_log_end_next_offset=0)
 
     def run_oracle(self, **changes):
         values = dict(record=self.record, receipt=self.receipt, broker=self.broker, attempts=self.attempts,
                       sources=self.sources, canonical=self.canonical, conflicts=[], frontier=self.frontier,
-                      dlq=0, topic=self.topic, generation=self.generation)
+                      dlq=0, topic=self.topic, generation=self.generation, starting_frontier=self.starting)
         values.update(changes)
         return diagnostic.reconcile(**values)
 
@@ -60,17 +63,43 @@ class StartupDiagnosticTests(unittest.TestCase):
                 with self.assertRaises(diagnostic.DiagnosticError):
                     self.run_oracle(**case)
 
+    def test_nonzero_start_and_explicit_exact_retries(self):
+        start = dict(self.starting, committed_next_offset=7, log_end_next_offset=7)
+        broker = [dict(self.broker[0], offset=7)]
+        sources = [dict(self.sources[0], source_offset=7)]
+        first = dict(self.attempts[0], source_offset=7)
+        second = dict(first, attempt_row_id='00000000-0000-0000-0000-000000000002')
+        frontier = dict(self.frontier, committed_next_offset=8, log_end_next_offset=8)
+        arguments = dict(starting_frontier=start, broker=broker, sources=sources,
+                         attempts=[first, second], frontier=frontier)
+        with self.assertRaises(diagnostic.DiagnosticError):
+            self.run_oracle(**arguments)
+        result = self.run_oracle(**arguments, allow_physical_retries=True)
+        self.assertEqual(result['physical_attempts'], 2)
+        self.assertEqual(result['committed_next_offset'], 8)
+        with self.assertRaises(diagnostic.DiagnosticError):
+            self.run_oracle(**dict(arguments, attempts=[first, first]), allow_physical_retries=True)
+        with self.assertRaises(diagnostic.DiagnosticError):
+            self.run_oracle(**dict(arguments, starting_frontier=dict(start, existing_broker_records=1)),
+                            allow_physical_retries=True)
+
     def test_trace_requires_exact_boundaries_and_rejects_sensitive_fields(self):
         trace = {'time': '2026-01-01T00:00:00Z', 'level': 'INFO',
                  'msg': 'first single ingest timing', 'status': 202,
                  **{key: value for value, key in enumerate(diagnostic.TRACE_FIELDS)}}
-        self.assertEqual(diagnostic.verify_trace([trace], {'verified': True})['produce_return_ns'], 1)
+        self.assertEqual(diagnostic._check_trace_shape([trace])['produce_return_ns'], 1)
+        with self.assertRaisesRegex(diagnostic.DiagnosticError, 'ingestor_process_identity_unverified'):
+            diagnostic.verify_trace([trace], {'verified': True})
         for lines, process in [([], {'verified': True}), ([trace, trace], {'verified': True}),
                                ([dict(trace, bearer='secret')], {'verified': True}),
                                ([dict(trace, produce_returned_ns=0)], {'verified': True}),
                                ([trace], {'verified': False})]:
             with self.assertRaises(diagnostic.DiagnosticError):
                 diagnostic.verify_trace(lines, process)
+        for lines in ([], [trace, trace], [dict(trace, bearer='secret')],
+                      [dict(trace, produce_returned_ns=0)]):
+            with self.assertRaises(diagnostic.DiagnosticError):
+                diagnostic._check_trace_shape(lines)
 
     def test_registration_is_one_record_revision_bound_and_needs_explicit_approval(self):
         revision = 'a' * 40

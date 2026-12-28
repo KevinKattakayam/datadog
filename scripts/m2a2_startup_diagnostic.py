@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import uuid
 
 from m2a2_core_oracle import _broker, _durable_source_ids
 from m2a2_c1_schedule import classify_response
@@ -79,9 +80,17 @@ def validate_registration(registration, approval, expected_revision, *, executio
 
 
 def verify_trace(lines, expected_process):
-    """Accept one trace only from an independently authenticated process log."""
-    if not isinstance(expected_process, dict) or expected_process.get("verified") is not True:
-        raise DiagnosticError("ingestor_process_identity_unverified")
+    """Fail closed until trace-to-process evidence is collected independently.
+
+    The old caller-provided ``verified`` flag was not proof of origin. No
+    caller may treat a trace as authenticated until a lifecycle collector
+    binds it to a live, task-owned process and its log.
+    """
+    raise DiagnosticError("ingestor_process_identity_unverified")
+
+
+def _check_trace_shape(lines):
+    """Check trace shape only; this is not process or request verification."""
     if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
         raise DiagnosticError("first_ingest_trace_count_invalid")
     trace = lines[0]
@@ -96,7 +105,8 @@ def verify_trace(lines, expected_process):
             "response_written_ns": phases[8]}
 
 
-def reconcile(record, receipt, broker, attempts, sources, canonical, conflicts, frontier, dlq, topic, generation):
+def reconcile(record, receipt, broker, attempts, sources, canonical, conflicts, frontier, dlq, topic, generation,
+              *, starting_frontier, allow_physical_retries=False):
     """Reconcile the one submitted identity with observed Kafka and ledger evidence."""
     if not isinstance(record, dict) or not isinstance(receipt, dict):
         raise DiagnosticError("diagnostic_record_or_receipt_invalid")
@@ -121,8 +131,11 @@ def reconcile(record, receipt, broker, attempts, sources, canonical, conflicts, 
     if (any(type(x) not in (int, float) or not math.isfinite(x) for x in (duration, start, end)) or
             duration < 0 or end < start or abs(end - start - duration) > 1e-6):
         raise DiagnosticError("diagnostic_receipt_timing_invalid")
-    if any(not isinstance(rows, list) or len(rows) != 1 for rows in (broker, attempts, sources, canonical)):
+    if any(not isinstance(rows, list) or len(rows) != 1 for rows in (broker, sources, canonical)):
         raise DiagnosticError("diagnostic_membership_count_invalid")
+    if (type(allow_physical_retries) is not bool or not isinstance(attempts, list) or
+            not attempts or len(attempts) > 10000 or (len(attempts) != 1 and not allow_physical_retries)):
+        raise DiagnosticError("diagnostic_physical_attempt_policy_invalid")
     try:
         kafka, offsets = _broker({}, {ident: record}, broker, topic, generation)
         if _durable_source_ids(sources, {ident: record}, offsets, topic, generation) != {ident}:
@@ -130,20 +143,40 @@ def reconcile(record, receipt, broker, attempts, sources, canonical, conflicts, 
     except (ValueError, KeyError, TypeError) as exc:
         raise DiagnosticError("diagnostic_broker_or_source_invalid") from exc
     observed, payload = kafka[ident]
-    row = attempts[0]
-    if (row.get("event_id") != ident or row.get("tenant_id") != record.get("tenant") or
-            row.get("source_topic") != topic or row.get("source_generation") != generation or
-            row.get("source_partition") != 0 or row.get("source_offset") != observed["offset"] or
-            row.get("payload_hash") != record.get("semantic_hash") or
-            row.get("payload_json", "").encode() != payload):
-        raise DiagnosticError("diagnostic_attempt_mismatch")
+    attempt_ids = set()
+    for row in attempts:
+        if (not isinstance(row, dict) or row.get("event_id") != ident or
+                row.get("tenant_id") != record.get("tenant") or row.get("source_topic") != topic or
+                row.get("source_generation") != generation or row.get("source_partition") != 0 or
+                row.get("source_offset") != observed["offset"] or
+                row.get("payload_hash") != record.get("semantic_hash") or
+                not isinstance(row.get("payload_json"), str) or row["payload_json"].encode() != payload):
+            raise DiagnosticError("diagnostic_attempt_mismatch")
+        attempt_id = row.get("attempt_row_id")
+        try:
+            valid_uuid = isinstance(attempt_id, str) and str(uuid.UUID(attempt_id)) == attempt_id
+        except (ValueError, AttributeError):
+            valid_uuid = False
+        if not valid_uuid or attempt_id in attempt_ids:
+            raise DiagnosticError("diagnostic_attempt_identity_invalid")
+        attempt_ids.add(attempt_id)
     if canonical[0].get("tenant_id") != record.get("tenant") or canonical[0].get("logical_key") != "client:" + ident or conflicts:
         raise DiagnosticError("diagnostic_canonical_membership_invalid")
+    if (not isinstance(starting_frontier, dict) or starting_frontier.get("source_topic") != topic or
+            starting_frontier.get("source_generation") != generation or starting_frontier.get("source_partition") != 0 or
+            type(starting_frontier.get("log_end_next_offset")) is not int or
+            starting_frontier["log_end_next_offset"] < 0 or
+            starting_frontier.get("committed_next_offset") != starting_frontier["log_end_next_offset"] or
+            starting_frontier.get("existing_broker_records") != 0 or
+            starting_frontier.get("existing_durable_records") != 0 or
+            starting_frontier.get("dlq_log_end_next_offset") != 0):
+        raise DiagnosticError("diagnostic_starting_frontier_invalid")
+    start = starting_frontier["log_end_next_offset"]
     if (not isinstance(frontier, dict) or frontier.get("source_topic") != topic or
             frontier.get("source_generation") != generation or frontier.get("source_partition") != 0 or
-            observed["offset"] != 0 or frontier.get("committed_next_offset") != 1 or
-            frontier.get("log_end_next_offset") != 1 or dlq != 0):
+            observed["offset"] != start or frontier.get("committed_next_offset") != start + 1 or
+            frontier.get("log_end_next_offset") != start + 1 or dlq != 0):
         raise DiagnosticError("diagnostic_frontier_or_dlq_invalid")
     return {"status": "DIAGNOSTIC_MEMBERSHIP_PASS", "classification": "diagnostic_only",
-            "acknowledged": 1, "broker_sources": 1, "physical_attempts": 1,
-            "canonical_identities": 1, "committed_next_offset": 1}
+            "acknowledged": 1, "broker_sources": 1, "physical_attempts": len(attempts),
+            "canonical_identities": 1, "committed_next_offset": start + 1}

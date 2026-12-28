@@ -577,7 +577,8 @@ c1_start_processor() {
   local id=${1:?task id required} root=${2:?task root required}
   local binary=${3:?processor binary required} evidence=${4:?evidence directory required}
   local topic group generation password status envfile clickhouse_url=${5:-http://127.0.0.1:18126}
-  local clickhouse_timeout_ms=${6:-} explicit_timeout=0
+  local clickhouse_timeout_ms=${6:-} explicit_timeout=0 policy=${7:-fixed}
+  [[ "$policy" == fixed || ( "$policy" == adaptive && ( "$id" == m2a2-core-c2b-ci.* || "$id" == m2a2-core-c4-ci.* ) ) ]] || return 2
   c1_task_validate "$id"
   [[ "$root" == "/tmp/$id" && -d "$root" && ! -L "$root" ]] || return 2
   c1_validate_binary "$binary"
@@ -600,13 +601,19 @@ c1_start_processor() {
     if [[ "$explicit_timeout" == 1 ]]; then
       printf 'PROCESSOR_CLICKHOUSE_TIMEOUT_MS=%s\n' "$clickhouse_timeout_ms"
     fi
-    printf 'RUST_LOG=info\n'
+    printf 'RUST_LOG=info\nPROCESSOR_BATCH_POLICY=%s\n' "$policy"
+    printf '%s\n' PROCESSOR_BATCH_SIZE=1000 PROCESSOR_BATCH_MAX_BYTES=8388608 PROCESSOR_FLUSH_INTERVAL_MS=500
+    if [[ "$policy" == adaptive ]]; then
+      printf '%s\n' PROCESSOR_ADAPTIVE_MIN_RECORDS=4 PROCESSOR_ADAPTIVE_INITIAL_RECORDS=8 \
+        PROCESSOR_ADAPTIVE_MAX_RECORDS=1000 PROCESSOR_ADAPTIVE_RSS_LOW_BYTES=167772160 \
+        PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES=230686720
+    fi
   } > "$envfile"
   chmod 0600 "$envfile"
   mkdir -p "$evidence"
   status="$root/processor-runner-status.json"
   c1_write_launch_receipt "$id" "$root" processor "$binary" 420 2 384
-  python3 - "$root/processor-launch.json" "$topic" "$group" "$generation" "$clickhouse_url" "$clickhouse_timeout_ms" <<'PY'
+  python3 - "$root/processor-launch.json" "$topic" "$group" "$generation" "$clickhouse_url" "$clickhouse_timeout_ms" "$policy" <<'PY'
 import hashlib,json,os,pathlib,sys,tempfile
 path=pathlib.Path(sys.argv[1]); topic,group,generation,url=sys.argv[2:6]
 row=json.loads(path.read_bytes())
@@ -616,6 +623,10 @@ fixed={'ledger_v2':True,'trusted_writer_acl_verified':True,'expected_generation_
        'metrics_port':19194}
 if url != 'http://127.0.0.1:18126': fixed['clickhouse_url']=url
 if sys.argv[6] != '': fixed['clickhouse_timeout_ms']=int(sys.argv[6])
+if sys.argv[7] == 'adaptive':
+    fixed.update(batch_policy="adaptive", adaptive_min_records=4,
+                 adaptive_initial_records=8, adaptive_max_records=1000,
+                 adaptive_rss_low_bytes=167772160, adaptive_rss_high_bytes=230686720)
 encoded=json.dumps(fixed,sort_keys=True,separators=(',',':')).encode()
 row.update(fixed_config=fixed,fixed_config_sha256=hashlib.sha256(encoded).hexdigest(),
            task_topic=topic,task_group=group,expected_topic_generation=generation)

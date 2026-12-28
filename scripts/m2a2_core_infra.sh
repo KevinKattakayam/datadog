@@ -34,6 +34,7 @@ core_start_services() {
 core_start_clients() {
   local id=${1:?} root=${2:?} evidence=${3:?} ingestor=${4:?} processor=${5:?} timeout=${6:?}
   local scenario=${7:-c2} apply_fault=${8:-0} hold_ms=${9:-0} hold_after=${10:-1} storage_timeout=${11:-30000}
+  local policy=${12:-fixed}
   c1_task_validate "$id"
   [[ "$timeout" =~ ^[1-9][0-9]{0,2}$ && "$timeout" -le 120 ]] || return 2
   local ch_url=http://127.0.0.1:18126
@@ -45,7 +46,7 @@ core_start_clients() {
     return 2
   fi
   c1_start_ingestor "$id" "$root" "$ingestor" "$evidence" >/dev/null
-  c1_start_processor "$id" "$root" "$processor" "$evidence" "$ch_url" "$storage_timeout" >/dev/null
+  c1_start_processor "$id" "$root" "$processor" "$evidence" "$ch_url" "$storage_timeout" "$policy" >/dev/null
   c1_wait_http_ready "$id" "$root" ingestor http://127.0.0.1:18080/ready "$timeout"
   c1_wait_http_ready "$id" "$root" processor http://127.0.0.1:19194/ready "$timeout"
 }
@@ -65,7 +66,7 @@ core_start_c3_proxy() {
 import hashlib,json,os,pathlib,sys,tempfile
 path=pathlib.Path(sys.argv[1]); script=pathlib.Path(sys.argv[2])
 row=json.loads(path.read_bytes()); row.update(proxy_script=str(script),proxy_script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
-    upstream='http://127.0.0.1:18126',listen='127.0.0.1:18127',hold_ms=int(sys.argv[3]),
+    drop_ack=True,upstream='http://127.0.0.1:18126',listen='127.0.0.1:18127',hold_ms=int(sys.argv[3]),
     hold_after_eligible_insert=int(sys.argv[4]),clickhouse_timeout_ms=int(sys.argv[5]))
 fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'.',dir=path.parent)
 with os.fdopen(fd,'w') as out: json.dump(row,out,sort_keys=True);out.write('\n');out.flush();os.fsync(out.fileno())
@@ -75,7 +76,7 @@ PY
     --status-file "$status" -- env PYTHONUNBUFFERED=1 python3 "$binary" \
       --task-id "$id" --task-root "$root" --upstream http://127.0.0.1:18126 \
       --hold-ms "$hold_ms" --hold-after "$hold_after" \
-      --request-timeout-ms "$storage_timeout" --listen-port 18127 \
+      --request-timeout-ms "$storage_timeout" --listen-port 18127 --drop-ack \
     > "$root/proxy.log" 2>&1 &
   local proxy_pid=$!
   m1b_register_runner "$proxy_pid" "$status"
@@ -120,13 +121,46 @@ core_frontiers() {
   c1_json_frontiers "$id" "$root" "$evidence" "$topicid" "$groupoffset"
 }
 
+core_c4_raw_frontier() {
+  local id=${1:?} root=${2:?} topicid=${3:?} groupoffset=${4:?}
+  local topic group generation offsets
+  [[ "$id" == m2a2-core-c4-ci.* ]] || return 2
+  c1_evidence_root "$id" "$root" || return
+  c1_validate_binary "$topicid" || return
+  c1_validate_binary "$groupoffset" || return
+  topic="$id.raw"; group="$id.group"
+  generation=$(m1b_generation_as "$root" ingestor "$topicid" localhost:29096 "$topic") || return
+  offsets=$(m1b_generation_as "$root" processor "$groupoffset" localhost:29096 "$group" "$topic" 0 --with-log-end) || return
+  python3 - "$id" "$root/topic-generations.json" "$generation" "$offsets" <<'PY'
+import json,pathlib,re,sys
+task,registry_path,generation,raw=sys.argv[1:]
+topic=task+'.raw'; group=task+'.group'
+registry=json.loads(pathlib.Path(registry_path).read_bytes())
+if (registry.get('task_id')!=task or not re.fullmatch(r'kafka-id:[0-9a-f]{32}',generation)
+        or registry.get('topics',{}).get(topic)!=generation):
+    raise SystemExit('C4 frontier topic incarnation mismatch')
+row=json.loads(raw)
+if (set(row)!={'group','topic','partition','status','offset','log_end_next_offset'}
+        or (row['group'],row['topic'],row['partition'],row['status'])!=(group,topic,0,'committed')
+        or type(row['offset']) is not int or type(row['log_end_next_offset']) is not int
+        or not 0<=row['offset']<=row['log_end_next_offset']):
+    raise SystemExit('C4 raw frontier malformed')
+print(json.dumps({'task_id':task,'frontiers':[{'topic':topic,'generation':generation,'partition':0,
+                    'committed_next_offset':row['offset'],'log_end_next_offset':row['log_end_next_offset']}]}))
+PY
+}
+
 core_wait_clickhouse() {
-  local id=${1:?} timeout=${2:?} deadline
+  local id=${1:?} timeout=${2:?} expected_container=${3:?} deadline
   c1_task_validate "$id"
   [[ "$timeout" =~ ^[1-9][0-9]{0,2}$ && "$timeout" -le 120 ]] || return 2
   deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
-    if C1_CH_CLIENT_TIMEOUT=2 c1_ch_client "$id-ch" /task/m1c/admin.password --query 'SELECT 1' >/dev/null 2>&1; then
+    [[ "$(c1_immutable_container_id "$id" ch)" == "$expected_container" ]] || return 1
+    if timeout --foreground --signal=TERM --kill-after=2 2s docker exec "$expected_container" sh -c '
+        export CLICKHOUSE_PASSWORD="$(cat /task/m1c/admin.password)"
+        exec clickhouse-client --user m1c --query "SELECT 1 FROM observability.metric_event_attempts_v2 LIMIT 0"
+      ' >/dev/null 2>&1; then
       return 0
     fi
     sleep .2
@@ -144,8 +178,10 @@ core_capture_c4_trigger() {
   # Establish a bounded prefix frontier first. rawobserver consumes exactly
   # this prefix; it must not wait for the full registered workload while the
   # sender is still running.
-  core_frontiers "$id" "$root" "$evidence" "$topicid" "$groupoffset" || return 1
-  cp --no-clobber "$evidence/frontier-current.json" "$evidence/c4-frontier-before.json" || return 1
+  c1_validate_evidence_dir "$evidence" || return 2
+  (umask 077; set -o noclobber
+    core_c4_raw_frontier "$id" "$root" "$topicid" "$groupoffset" > "$evidence/c4-frontier-before.json"
+  ) || return 1
   local prefix committed generation
   read -r prefix committed generation < <(python3 - "$evidence/c4-frontier-before.json" "$topic" <<'PY'
 import json,pathlib,sys
@@ -164,14 +200,15 @@ PY
       > "$evidence/c4-broker-before.jsonl" 2> "$evidence/c4-broker-before.stderr.txt") || return 1
   [[ $(stat -c %s "$evidence/c4-broker-before.jsonl") -le 8*1024*1024 ]] || return 1
   local query
-  query="SELECT DISTINCT event_id, source_topic, source_generation, source_partition, source_offset FROM observability.metric_event_attempts_v2 WHERE tenant_id=unhex('74656e616e742d61') AND source_topic='$topic' AND source_offset < $committed ORDER BY event_id FORMAT JSONEachRow"
+  query="SELECT DISTINCT event_id, source_topic, source_generation, source_partition, source_offset FROM observability.metric_event_attempts_v2 WHERE tenant_id=unhex('74656e616e742d61') AND source_topic='$topic' AND source_offset < $prefix ORDER BY event_id FORMAT JSONEachRow"
   C1_CH_CLIENT_TIMEOUT=10 c1_ch_client "$id-ch" /task/m1c/admin.password --query "$query" \
     > "$evidence/c4-durable-before.jsonl" 2> "$evidence/c4-durable-before.stderr.txt" || return 1
   [[ $(stat -c %s "$evidence/c4-durable-before.jsonl") -le 2*1024*1024 ]] || return 1
-  core_frontiers "$id" "$root" "$evidence" "$topicid" "$groupoffset" || return 1
-  python3 - "$evidence/frontier-current.json" "$topic" "$committed" "$generation" <<'PY'
-import json,pathlib,sys
-doc=json.loads(pathlib.Path(sys.argv[1]).read_bytes()); rows=[r for r in doc.get('frontiers',[]) if r.get('topic')==sys.argv[2]]
+  local observed
+  observed=$(core_c4_raw_frontier "$id" "$root" "$topicid" "$groupoffset") || return 1
+  python3 - "$observed" "$topic" "$committed" "$generation" <<'PY'
+import json,sys
+doc=json.loads(sys.argv[1]); rows=[r for r in doc.get('frontiers',[]) if r.get('topic')==sys.argv[2]]
 if len(rows)!=1 or rows[0].get('committed_next_offset')!=int(sys.argv[3]) or rows[0].get('generation')!=sys.argv[4]:
     raise SystemExit('C4 trigger frontier changed while binding durable membership')
 PY
@@ -205,7 +242,13 @@ core_wait_drain() {
   local started deadline commit end sources physical
   c1_task_validate "$id"
   [[ "$receipts" == "$root/core-offer-receipts.json" && -f "$receipts" && ! -L "$receipts" &&
-     "$timeout" =~ ^[1-9][0-9]{0,2}$ && "$timeout" -le 120 ]] || return 2
+     "$timeout" =~ ^[1-9][0-9]{0,2}$ ]] || return 2
+  case "$id" in
+    m2a2-core-c2?-ci.*) [[ "$timeout" -eq 120 ]] || return 2 ;;
+    m2a2-core-c3-ci.*) [[ "$timeout" -eq 180 ]] || return 2 ;;
+    m2a2-core-c4-ci.*) [[ "$timeout" -eq 240 ]] || return 2 ;;
+    *) return 2 ;;
+  esac
   started=$(python3 - "$receipts" "$id" <<'PY'
 import json,pathlib,sys
 r=json.loads(pathlib.Path(sys.argv[1]).read_bytes())

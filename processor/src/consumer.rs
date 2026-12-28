@@ -7,6 +7,7 @@
 // If the write fails, it does not commit, and the messages are replayed.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ use crate::ledger::AttemptRow;
 use crate::model::{Alert, AlertRow, MetricRow, ProcessedMetric};
 use crate::producer::{alert_id, AlertProducer};
 use crate::resource_accounting::{self, Bytes, NativeObserver, NativeRole};
-use crate::storage::clickhouse::{is_permanent_clickhouse_error, ClickHouseWriter};
+use crate::storage::clickhouse::{backend_exception, is_permanent_clickhouse_error, ClickHouseWriter};
 
 /// Rows accumulated for one partition, plus the highest offset they cover.
 struct PartitionBatch {
@@ -102,6 +103,11 @@ impl PartitionBatch {
     }
 }
 
+fn requires_admission_flush(buffered: usize, incoming: usize, cap: usize) -> bool {
+    // A single over-cap payload follows the awaited oversized-record DLQ path.
+    incoming <= cap && buffered > cap - incoming
+}
+
 fn record_exceeds_budget(bytes: usize, budget: usize) -> bool {
     bytes > budget
 }
@@ -154,13 +160,14 @@ impl RecordEvidence {
 /// in it was committed, so the new owner replays it from the last commit.
 pub struct RebalanceTracker {
     revoked: Mutex<Vec<i32>>,
+    revoke_epoch: AtomicU64,
     assigned: Mutex<HashSet<i32>>,
     native: NativeObserver,
 }
 
 impl RebalanceTracker {
     fn new(topic: &str) -> Self {
-        Self { revoked: Mutex::new(Vec::new()), assigned: Mutex::new(HashSet::new()),
+        Self { revoked: Mutex::new(Vec::new()), revoke_epoch: AtomicU64::new(0), assigned: Mutex::new(HashSet::new()),
             native: NativeObserver::new(NativeRole::Consumer, Some(topic.to_string())) }
     }
 }
@@ -188,6 +195,10 @@ fn owned_topic_partitions(tpl: &TopicPartitionList, topic: &str) -> HashSet<i32>
 }
 
 impl RebalanceTracker {
+    fn has_revoked(&self) -> bool {
+        !self.revoked.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+    }
+
     fn take_revoked(&self) -> Vec<i32> {
         std::mem::take(&mut *self.revoked.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -201,6 +212,7 @@ impl ConsumerContext for RebalanceTracker {
     fn pre_rebalance(&self, rebalance: &Rebalance<'_>) {
         match rebalance {
             Rebalance::Revoke(tpl) => {
+                self.revoke_epoch.fetch_add(1, Ordering::SeqCst);
                 crate::metrics::REBALANCE_EVENTS
                     .with_label_values(&["revoke"])
                     .inc();
@@ -217,6 +229,7 @@ impl ConsumerContext for RebalanceTracker {
                     .extend(parts);
             }
             Rebalance::Assign(tpl) => {
+                crate::metrics::KAFKA_GROUP_READY.set(1.0);
                 crate::metrics::REBALANCE_EVENTS
                     .with_label_values(&["assign"])
                     .inc();
@@ -227,6 +240,7 @@ impl ConsumerContext for RebalanceTracker {
                 crate::metrics::ASSIGNED_PARTITIONS.set(assigned.len() as f64);
             }
             Rebalance::Error(e) => {
+                crate::metrics::KAFKA_GROUP_READY.set(0.0);
                 crate::metrics::REBALANCE_EVENTS
                     .with_label_values(&["error"])
                     .inc();
@@ -248,6 +262,7 @@ pub struct ConsumerLoop {
     detectors: DetectorRegistry,
     buffered: usize,
     buffered_bytes: usize,
+    adaptive: Option<crate::adaptive::Controller>,
 }
 
 impl ConsumerLoop {
@@ -259,6 +274,7 @@ impl ConsumerLoop {
         for batch in self.batches.values() { total.add_bytes(batch.estimated_owned_bytes()); }
         let sample = total.value();
         resource_accounting::record_owned_estimate("batch", sample);
+        crate::metrics::BUFFERED_RECORDS.set(self.buffered as f64);
         crate::metrics::LOGICAL_BUFFERED_PAYLOAD_BYTES.set(self.buffered_bytes as f64);
         if self.buffered_bytes as f64 > crate::metrics::LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES.get() {
             crate::metrics::LOGICAL_BUFFERED_PAYLOAD_PEAK_BYTES.set(self.buffered_bytes as f64);
@@ -274,11 +290,20 @@ impl ConsumerLoop {
     ) -> Result<Self> {
         let mut client_config = ClientConfig::new();
         config.kafka_security.apply(&mut client_config);
+        if config.adaptive.is_some() {
+            // Client queue targets can be exceeded by a fetch response, including
+            // Kafka's first-batch exception. They are not a process memory limit.
+            client_config.set("queued.min.messages", "1000")
+                .set("queued.max.messages.kbytes", "8192")
+                .set("fetch.max.bytes", "4194304");
+        }
         let consumer: PipelineConsumer = client_config
             .set("bootstrap.servers", &config.kafka_brokers)
             .set("group.id", &config.kafka_consumer_group)
             .set("enable.auto.commit", "false")
+            .set("enable.auto.offset.store", "false")
             .set("auto.offset.reset", &config.kafka_auto_offset_reset)
+            .set("allow.auto.create.topics", "false")
             .set("session.timeout.ms", "30000")
             // Must exceed worst-case flush time or the broker evicts us
             // mid-write and hands our partitions to someone else. Worst case
@@ -305,6 +330,7 @@ impl ConsumerLoop {
                 config.zscore_window,
                 config.anomaly_threshold,
             ),
+            adaptive: config.adaptive.map(crate::adaptive::Controller::new),
             config,
             batches: HashMap::new(),
             buffered: 0,
@@ -320,6 +346,9 @@ impl ConsumerLoop {
         // recv while paused so librdkafka continues polling and heartbeating;
         // otherwise max.poll.interval.ms evicts this member during an outage.
         let mut flush_blocked = false;
+        let mut paused = false;
+        crate::metrics::ADAPTIVE_ENABLED.set(if self.adaptive.is_some() { 1.0 } else { 0.0 });
+        self.sample_pressure();
         // Keep one stream alive for the lifetime of the loop. Recreating a
         // recv future whenever the flush timer fires can cancel it before
         // librdkafka's scheduled wake-up polls the consumer.
@@ -333,6 +362,10 @@ impl ConsumerLoop {
         );
 
         loop {
+            if *shutdown.borrow() {
+                info!(buffered = self.buffered, "shutdown: draining");
+                return self.flush_with_budget().await;
+            }
             // A paused consumer can still yield prefetched records. If the
             // uncommitted batch reaches its byte/record budget during a
             // downstream outage, exit and let the supervisor restart from
@@ -349,35 +382,26 @@ impl ConsumerLoop {
             // the stream consumer gets a chance to poll and heartbeat.
             tokio::select! {
 
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        info!(buffered = self.buffered, "shutdown: draining");
-                        // Best effort. If this fails we simply do not commit,
-                        // and the next owner replays. No data is lost either way.
-                        if let Err(e) = self.flush_all().await {
-                            warn!(error = %e, "drain flush failed; offsets not committed");
-                        }
-                        return Ok(());
+                changed = shutdown.changed() => {
+                    if changed.is_err() {
+                        return self.flush_with_budget().await;
                     }
+                    // The top of the loop checks shutdown before touching Kafka.
                 }
 
                 _ = ticker.tick() => {
                     self.observe_owned();
-                    if self.buffered > 0 {
-                        match self.flush_all().await {
-                            Ok(()) => {
-                                if flush_blocked {
-                                    self.resume_assigned();
-                                }
-                                flush_blocked = false;
-                            }
-                            Err(e) => {
-                                self.pause_assigned();
-                                flush_blocked = true;
-                                error!(error = %e, "timed flush failed; partitions paused while polling continues");
-                            }
-                        }
+                    self.sample_pressure();
+                    // Reapply pause to the current assignment after rebalances.
+                    if flush_blocked || self.memory_pressure() {
+                        self.set_paused(true, &mut paused)?;
                     }
+                    if self.buffered > 0 {
+                        flush_blocked = !self.flush_observed().await;
+                    } else {
+                        flush_blocked = false;
+                    }
+                    self.update_pause(flush_blocked, &mut paused)?;
                 }
 
                 // Continue receiving while partitions are paused. This keeps
@@ -387,32 +411,50 @@ impl ConsumerLoop {
                 msg = messages.next() => {
                     match msg {
                         Some(Ok(m)) => {
-                            let owned = m.detach();
-                            let mut detached_bytes = Bytes::new();
-                            if let Some(payload) = owned.payload() { detached_bytes.add(payload.len()); }
-                            if let Some(key) = owned.key() { detached_bytes.add(key.len()); }
-                            if let Some(headers) = owned.headers() {
-                                for header in headers.iter() {
-                                    detached_bytes.add(header.key.len());
-                                    if let Some(value) = header.value { detached_bytes.add(value.len()); }
+                            // Separate buffered work from any newly assigned
+                            // delivery before accounting its offset.
+                            if self.consumer.context().has_revoked() {
+                                self.release_unowned()?;
+                            }
+                            if self.adaptive.is_some() {
+                                let size = m.payload().map_or(0, |payload| payload.len());
+                                let cap = self.config.batch_max_bytes;
+                                if requires_admission_flush(self.buffered_bytes, size, cap) {
+                                    let epoch = self.consumer.context().revoke_epoch.load(Ordering::SeqCst);
+                                    // Do not skip this delivered record if the prior batch
+                                    // cannot be drained. Restart from committed offsets.
+                                    anyhow::ensure!(!flush_blocked && self.flush_observed().await,
+                                        "cannot admit record within uncommitted byte budget");
+                                    anyhow::ensure!(epoch == self.consumer.context().revoke_epoch.load(Ordering::SeqCst),
+                                        "assignment revoked while admitting a fetched record");
+                                    self.update_pause(false, &mut paused)?;
                                 }
                             }
-                            let _detached = resource_accounting::TemporaryEstimate::new("detached_message", detached_bytes.value());
-                            self.handle(&owned).await?;
-                            if !flush_blocked && (self.buffered >= self.config.batch_size || self.buffered_bytes >= self.config.batch_max_bytes) {
-                                match self.flush_all().await {
-                                    Ok(()) => {
-                                        if flush_blocked {
-                                            self.resume_assigned();
-                                        }
-                                        flush_blocked = false;
-                                    }
-                                    Err(e) => {
-                                        self.pause_assigned();
-                                        flush_blocked = true;
-                                        error!(error = %e, "size flush failed; partitions paused while polling continues");
+                            if self.oversized_payload(m.payload()) {
+                                // Send directly from the broker-owned message.
+                                // Do not allocate a second oversized payload.
+                                self.handle(&m).await?;
+                            } else {
+                                let owned = m.detach();
+                                let mut detached_bytes = Bytes::new();
+                                if let Some(payload) = owned.payload() { detached_bytes.add(payload.len()); }
+                                if let Some(key) = owned.key() { detached_bytes.add(key.len()); }
+                                if let Some(headers) = owned.headers() {
+                                    for header in headers.iter() {
+                                        detached_bytes.add(header.key.len());
+                                        if let Some(value) = header.value { detached_bytes.add(value.len()); }
                                     }
                                 }
+                                let _detached = resource_accounting::TemporaryEstimate::new("detached_message", detached_bytes.value());
+                                self.handle(&owned).await?;
+                                drop(owned);
+                                drop(_detached);
+                            }
+                            if !flush_blocked && (self.buffered >= self.batch_target()
+                                || self.buffered_bytes >= self.config.batch_max_bytes)
+                            {
+                                flush_blocked = !self.flush_observed().await;
+                                self.update_pause(flush_blocked, &mut paused)?;
                             }
                         }
                         Some(Err(e)) => {
@@ -426,33 +468,110 @@ impl ConsumerLoop {
         }
     }
 
-    fn pause_assigned(&self) {
-        match self.consumer.assignment() {
-            Ok(partitions) => {
-                if let Err(e) = self.consumer.pause(&partitions) {
-                    warn!(error = %e, "failed to pause assigned partitions");
-                }
+    fn batch_target(&self) -> usize {
+        self.adaptive.as_ref().map_or(self.config.batch_size, |policy| policy.target())
+    }
+
+    fn memory_pressure(&self) -> bool {
+        self.adaptive.as_ref().is_some_and(|policy| policy.pressure())
+    }
+
+    fn sample_pressure(&mut self) {
+        if let Some(policy) = &mut self.adaptive {
+            let rss = crate::adaptive::resident_bytes();
+            crate::metrics::RSS_AVAILABLE.set(if rss.is_some() { 1.0 } else { 0.0 });
+            if let Some(bytes) = rss {
+                crate::metrics::RSS_BYTES.set(bytes as f64);
+                crate::metrics::RSS_SAMPLE_TIMESTAMP.set(resource_accounting::unix_seconds() as f64);
             }
-            Err(e) => warn!(error = %e, "failed to obtain assigned partitions for pause"),
+            policy.sample(rss);
+        }
+        crate::metrics::BATCH_TARGET.set(self.batch_target() as f64);
+        crate::metrics::MEMORY_PRESSURE.set(if self.memory_pressure() { 1.0 } else { 0.0 });
+    }
+
+    async fn flush_with_budget(&mut self) -> Result<()> {
+        if self.adaptive.is_none() {
+            return self.flush_all().await;
+        }
+        // Bound the combined async write path and retry sleeps, leaving poll
+        // interval headroom. Kafka's synchronous commit has its own timeout.
+        // If an INSERT succeeded before cancellation, a retry may add another
+        // physical attempt. Keep the batch and replay through the same barrier.
+        match tokio::time::timeout(Duration::from_secs(120), self.flush_all()).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                crate::metrics::FLUSH_DEADLINES.inc();
+                Err(anyhow::anyhow!("adaptive flush exceeded its deadline"))
+            }
         }
     }
 
-    fn resume_assigned(&self) {
-        match self.consumer.assignment() {
-            Ok(partitions) => {
-                if let Err(e) = self.consumer.resume(&partitions) {
-                    warn!(error = %e, "failed to resume assigned partitions");
-                }
-            }
-            Err(e) => warn!(error = %e, "failed to obtain assigned partitions for resume"),
+    async fn flush_observed(&mut self) -> bool {
+        let records = self.buffered;
+        let byte_pressure = self.buffered_bytes >= self.config.batch_max_bytes / 2;
+        let started = Instant::now();
+        let retries_before = crate::metrics::CLICKHOUSE_WRITE_RETRIES.get();
+        // Obtain a fresh RSS observation after the operation for the next
+        // batch. Missing RSS forces the minimum target.
+        let outcome = self.flush_with_budget().await;
+        let elapsed = started.elapsed();
+        self.sample_pressure();
+        if let Some(policy) = &mut self.adaptive {
+            let no_retry = crate::metrics::CLICKHOUSE_WRITE_RETRIES.get() == retries_before;
+            policy.flush(records, elapsed, outcome.is_ok() && no_retry, byte_pressure);
         }
+        crate::metrics::BATCH_TARGET.set(self.batch_target() as f64);
+        if outcome.is_err() {
+            crate::metrics::FLUSH_FAILURES.inc();
+            warn!(records, "flush failed; uncommitted records retained for retry");
+        }
+        outcome.is_ok()
     }
 
-    async fn handle(&mut self, msg: &rdkafka::message::OwnedMessage) -> Result<()> {
+    fn update_pause(&self, flush_blocked: bool, paused: &mut bool) -> Result<()> {
+        let desired = flush_blocked || self.memory_pressure();
+        if desired != *paused {
+            self.set_paused(desired, paused)?;
+        }
+        Ok(())
+    }
+
+    fn set_paused(&self, desired: bool, paused: &mut bool) -> Result<()> {
+        let assignment = self.consumer.assignment()?;
+        if assignment.count() != 0 {
+            if desired {
+                self.consumer.pause(&assignment)?;
+            } else {
+                self.consumer.resume(&assignment)?;
+            }
+        }
+        if desired != *paused {
+            let action = if desired { "pause" } else { "resume" };
+            crate::metrics::BACKPRESSURE_TRANSITIONS.with_label_values(&[action]).inc();
+            info!(action, partitions = assignment.count(), "consumer backpressure changed");
+        }
+        *paused = desired;
+        crate::metrics::BACKPRESSURE_ACTIVE.set(if desired { 1.0 } else { 0.0 });
+        Ok(())
+    }
+
+    fn oversized_payload(&self, payload: Option<&[u8]>) -> bool {
+        (self.config.event_ledger_v2 || self.adaptive.is_some())
+            && payload.is_some_and(|body| record_exceeds_budget(body.len(), self.config.batch_max_bytes))
+    }
+
+    async fn handle(&mut self, msg: &impl Message) -> Result<()> {
         let start = Instant::now();
         let partition = msg.partition();
         let offset = msg.offset();
-        let created_ms = msg.timestamp().to_millis();
+        anyhow::ensure!(offset >= 0 && self.batches.get(&partition)
+            .is_none_or(|batch| offset > batch.last_offset),
+            "non-increasing source offset within an uncommitted partition batch");
+        let created_ms = match msg.timestamp() {
+            rdkafka::Timestamp::CreateTime(ms) => Some(ms),
+            _ => None,
+        };
 
         let payload = match msg.payload() {
             Some(p) => p,
@@ -466,9 +585,7 @@ impl ConsumerLoop {
             }
         };
 
-        if self.config.event_ledger_v2
-            && record_exceeds_budget(payload.len(), self.config.batch_max_bytes)
-        {
+        if self.oversized_payload(Some(payload)) {
             // Do not clone an unbounded single record into the attempt and
             // original-byte buffers. If the DLQ rejects its size, leave the
             // source offset uncommitted for operator intervention.
@@ -611,9 +728,8 @@ impl ConsumerLoop {
             alert_row = Some(AlertRow::from_alert(&alert, partition, offset));
 
             info!(
-                metric = %raw.name,
-                host = %raw.host,
-                value = raw.value,
+                partition,
+                offset,
                 score = verdict.score,
                 "Anomaly detected"
             );
@@ -630,7 +746,8 @@ impl ConsumerLoop {
 
         crate::metrics::PROCESSING_LATENCY.observe(start.elapsed().as_secs_f64());
         debug!(
-            metric = %raw.name,
+            partition,
+            offset,
             latency_us = start.elapsed().as_micros(),
             "processed"
         );
@@ -718,7 +835,7 @@ impl ConsumerLoop {
             // so their offsets remain uncommitted for retry.
             if let Err(error) = self.writer.write_metrics(&rows).await {
                 if is_permanent_clickhouse_error(&error) {
-                    warn!(error = %error, rows = rows.len(), "isolating permanent ClickHouse row rejection");
+                    warn!(exception_code = ?backend_exception(&error), rows = rows.len(), "isolating permanent ClickHouse row rejection");
                     self.bisect_metrics_or_send_to_dlq().await?;
                 } else {
                     return Err(error);
@@ -730,7 +847,7 @@ impl ConsumerLoop {
             // Alert audit rows share the source offset durability boundary.
             if let Err(error) = self.writer.write_alerts(&alert_rows).await {
                 if is_permanent_clickhouse_error(&error) {
-                    warn!(error = %error, rows = alert_rows.len(), "isolating permanent ClickHouse alert rejection");
+                    warn!(exception_code = ?backend_exception(&error), rows = alert_rows.len(), "isolating permanent ClickHouse alert rejection");
                     self.bisect_alerts_or_send_to_dlq().await?;
                 } else {
                     return Err(error);
@@ -793,12 +910,19 @@ impl ConsumerLoop {
 
         // Sync commit: we want to know it landed.
         if tpl.count() != 0 {
-            self.consumer.commit(&tpl, CommitMode::Sync)?;
+            if let Err(error) = self.consumer.commit(&tpl, CommitMode::Sync) {
+                crate::metrics::OFFSET_COMMIT_FAILURES.inc();
+                return Err(error.into());
+            }
         }
 
         let committed_rows: usize = self.batches.values().map(|b| b.rows.len()).sum();
         crate::metrics::ROWS_COMMITTED.inc_by(committed_rows as f64);
-        self.observe_freshness();
+        if tpl.count() != 0 {
+            crate::metrics::SOURCE_RECORDS_COMMITTED.inc_by(self.buffered as f64);
+            crate::metrics::COMMITTED_BATCH_RECORDS.observe(self.buffered as f64);
+            self.observe_freshness();
+        }
         self.batches.clear();
         self.buffered = 0;
         self.buffered_bytes = 0;
@@ -837,18 +961,24 @@ impl ConsumerLoop {
         Ok(())
     }
 
-    /// Record ingest-to-durable latency for every record just committed.
+    /// Observe eligible Kafka CreateTime timestamps after offset commit.
     fn observe_freshness(&self) {
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let missing: usize = self.batches.values().map(|b| b.records - b.created_ms.len()).sum();
+        crate::metrics::DISPOSITION_TIMESTAMP_EXCLUDED.inc_by(missing as f64);
         let mut oldest: Option<i64> = None;
         for ts in self.batches.values().flat_map(|b| b.created_ms.iter()) {
-            let lag_s = (now_ms - ts).max(0) as f64 / 1000.0;
+            if *ts <= 0 || *ts > now_ms {
+                crate::metrics::DISPOSITION_TIMESTAMP_EXCLUDED.inc();
+                continue;
+            }
+            let lag_s = (now_ms - *ts) as f64 / 1000.0;
             crate::metrics::END_TO_END_LAG.observe(lag_s);
             oldest = Some(oldest.map_or(*ts, |o: i64| o.min(*ts)));
         }
-        if let Some(ts) = oldest {
-            crate::metrics::OLDEST_COMMITTED_AGE.set((now_ms - ts).max(0) as f64 / 1000.0);
-        }
+        crate::metrics::OLDEST_COMMITTED_AGE.set(
+            oldest.map_or(f64::NAN, |ts| (now_ms - ts) as f64 / 1000.0),
+        );
         crate::metrics::LAST_COMMIT_TIMESTAMP.set(now_ms as f64 / 1000.0);
     }
 
@@ -886,7 +1016,7 @@ impl ConsumerLoop {
                     self.dlq
                         .send_with_context(
                             &evidence.payload,
-                            DlqReason::ClickHousePermanent(error.to_string()),
+                            DlqReason::ClickHousePermanent(format!("exception_code={:?}", backend_exception(&error))),
                             *partition,
                             row.kafka_offset as i64,
                             evidence.tenant_id.as_deref(),
@@ -944,7 +1074,7 @@ impl ConsumerLoop {
                     self.dlq
                         .send_with_context(
                             &evidence.payload,
-                            DlqReason::ClickHousePermanent(error.to_string()),
+                            DlqReason::ClickHousePermanent(format!("exception_code={:?}", backend_exception(&error))),
                             *partition,
                             row.kafka_offset as i64,
                             evidence.tenant_id.as_deref(),
@@ -968,6 +1098,13 @@ impl ConsumerLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_flushes_only_when_next_record_would_cross_the_cap() {
+        assert!(!requires_admission_flush(40, 60, 100));
+        assert!(requires_admission_flush(40, 61, 100));
+        assert!(!requires_admission_flush(40, usize::MAX, 100));
+    }
 
     #[test]
     fn empty_assignment_and_revoke_lists_never_touch_rdkafka_elements() {

@@ -158,7 +158,10 @@ impl DlqProducer {
         self.producer
             .send(record, Duration::from_secs(30))
             .await
-            .map_err(|(e, _)| e)
+            .map_err(|(error, _)| {
+                crate::metrics::DLQ_SEND_FAILURES.inc();
+                error
+            })
             .context("DLQ send failed")?;
 
         crate::metrics::DLQ_MESSAGES

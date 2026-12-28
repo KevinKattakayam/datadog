@@ -143,12 +143,12 @@ pub static CLICKHOUSE_TIMEOUTS: Lazy<Counter> = Lazy::new(|| {
 
 /// Ingest-to-durable freshness. Measured from the Kafka record's CreateTime
 /// (stamped by the ingestor's producer when it accepted the request) to the
-/// moment the covering offset commit succeeded. This is the latency a
-/// customer experiences between a 202 and the row being queryable.
+/// moment the covering offset commit succeeded. This measures the
+/// commit boundary for each eligible disposition, including acknowledged DLQ.
 pub static END_TO_END_LAG: Lazy<Histogram> = Lazy::new(|| {
     register_histogram!(
         "pipeline_end_to_end_lag_seconds",
-        "Seconds from ingestor acceptance (Kafka CreateTime) to durable ClickHouse write and offset commit",
+        "Seconds from Kafka record timestamp to successful commit after durable storage or DLQ acknowledgement",
         vec![0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 900.0, 3600.0]
     )
     .unwrap()
@@ -266,6 +266,27 @@ pub static CLICKHOUSE_REQUEST_FAILURES: Lazy<Counter> = Lazy::new(|| register_co
 
 /// Initialize all metrics (force lazy static evaluation).
 pub fn init() {
+    Lazy::force(&RSS_SAMPLE_TIMESTAMP);
+    Lazy::force(&DISPOSITION_TIMESTAMP_EXCLUDED);
+    Lazy::force(&FLUSH_DEADLINES);
+    Lazy::force(&LEDGER_WRITE_DURATION);
+    Lazy::force(&DLQ_SEND_FAILURES);
+    Lazy::force(&KAFKA_GROUP_READY);
+    Lazy::force(&OFFSET_COMMIT_FAILURES);
+    Lazy::force(&SOURCE_RECORDS_COMMITTED);
+    Lazy::force(&COMMITTED_BATCH_RECORDS);
+    Lazy::force(&BUFFERED_RECORDS);
+    Lazy::force(&RSS_AVAILABLE);
+    Lazy::force(&RSS_BYTES);
+    Lazy::force(&MEMORY_PRESSURE);
+    Lazy::force(&BACKPRESSURE_ACTIVE);
+    Lazy::force(&FLUSH_FAILURES);
+    Lazy::force(&CONSUMER_LAG);
+    Lazy::force(&CONSUMER_LAG_AVAILABLE);
+    Lazy::force(&CLICKHOUSE_WRITE_RETRIES);
+    for action in ["pause", "resume"] {
+        BACKPRESSURE_TRANSITIONS.with_label_values(&[action]);
+    }
     Lazy::force(&MESSAGES_CONSUMED);
     Lazy::force(&ANOMALIES_DETECTED);
     Lazy::force(&PROCESSING_LATENCY);
@@ -313,3 +334,78 @@ pub fn init() {
         NATIVE_QUEUE_AVAILABLE.with_label_values(&[role]).set(0.0);
     }
 }
+
+pub static SOURCE_RECORDS_COMMITTED: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_source_records_committed_total", "Kafka records covered by successful commits after durable disposition"
+).unwrap());
+pub static COMMITTED_BATCH_RECORDS: Lazy<Histogram> = Lazy::new(|| register_histogram!(
+    "processor_committed_batch_records", "Source records per successfully committed batch",
+    vec![1.0, 8.0, 32.0, 128.0, 512.0, 1024.0, 4096.0, 16384.0, 65536.0]
+).unwrap());
+pub static BUFFERED_RECORDS: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_buffered_records", "Buffered uncommitted Kafka source records"
+).unwrap());
+pub static ADAPTIVE_ENABLED: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_adaptive_enabled", "Whether adaptive batching is enabled"
+).unwrap());
+pub static BATCH_TARGET: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_batch_target_records", "Current record count that triggers a flush"
+).unwrap());
+pub static RSS_AVAILABLE: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_rss_sample_available", "Whether the latest adaptive Linux RSS observation is available"
+).unwrap());
+pub static RSS_BYTES: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_sampled_rss_bytes", "Most recent available adaptive process RSS sample"
+).unwrap());
+pub static MEMORY_PRESSURE: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_memory_pressure", "Adaptive RSS pressure latch"
+).unwrap());
+pub static BACKPRESSURE_ACTIVE: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_backpressure_active", "Pause requested for the consumer assignment"
+).unwrap());
+pub static BACKPRESSURE_TRANSITIONS: Lazy<CounterVec> = Lazy::new(|| register_counter_vec!(
+    "processor_backpressure_transitions_total", "Consumer assignment pause or resume transitions", &["action"]
+).unwrap());
+pub static FLUSH_FAILURES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_flush_failures_total", "Flush attempts failing before successful offset commit"
+).unwrap());
+
+pub static CONSUMER_LAG: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_consumer_lag_records", "Committed-offset lag across active local fetch partitions"
+).unwrap());
+pub static CONSUMER_LAG_AVAILABLE: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_consumer_lag_available", "Whether all active local fetch partitions reported committed-offset lag"
+).unwrap());
+pub static CLICKHOUSE_WRITE_RETRIES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_clickhouse_write_retries_total", "ClickHouse write retries scheduled after a failed request"
+).unwrap());
+
+pub static KAFKA_GROUP_READY: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_kafka_group_ready", "Kafka group assignment observed since startup or last rebalance error"
+).unwrap());
+pub static OFFSET_COMMIT_FAILURES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_offset_commit_failures_total", "Kafka synchronous offset commit errors after durable writes"
+).unwrap());
+
+pub static DLQ_SEND_FAILURES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_dlq_send_failures_total", "DLQ Kafka delivery failures that leave offsets uncommitted"
+).unwrap());
+
+pub static LEDGER_WRITE_DURATION: Lazy<Histogram> = Lazy::new(|| register_histogram!(
+    "processor_ledger_write_duration_seconds", "Successful V2 attempt ledger INSERT round-trip duration",
+    vec![0.005, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0]
+).unwrap());
+
+pub static FLUSH_DEADLINES: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_adaptive_flush_deadlines_total", "Adaptive flushes cancelled after the asynchronous write deadline"
+).unwrap());
+
+
+pub static DISPOSITION_TIMESTAMP_EXCLUDED: Lazy<Counter> = Lazy::new(|| register_counter!(
+    "processor_disposition_timestamp_excluded_total", "Committed dispositions excluded from freshness because their timestamp is invalid or in the future"
+).unwrap());
+
+
+pub static RSS_SAMPLE_TIMESTAMP: Lazy<Gauge> = Lazy::new(|| register_gauge!(
+    "processor_rss_sample_timestamp_seconds", "Unix time of the most recent valid adaptive process RSS sample"
+).unwrap());

@@ -28,8 +28,17 @@ def series(lines):
         if not match:
             raise ValueError('malformed resource metric line')
         name, labels, raw = match.groups()
-        if labels is not None and not re.fullmatch(r'(role|category)="[a-z_]+"', labels):
-            raise ValueError('unexpected resource metric labels')
+        if labels is not None:
+            patterns = {
+                "processor_backpressure_transitions_total": r'action="(?:pause|resume)"',
+                "processor_dlq_messages_total": r'reason="[a-z_]+"',
+                "processor_clickhouse_write_duration_seconds_bucket": r'le="(?:[0-9]+(?:\.[0-9]+)?|\+Inf)"',
+                "processor_committed_batch_records_bucket": r'le="(?:[0-9]+(?:\.[0-9]+)?|\+Inf)"',
+                "processor_ledger_write_duration_seconds_bucket": r'le="(?:[0-9]+(?:\.[0-9]+)?|\+Inf)"',
+                "pipeline_end_to_end_lag_seconds_bucket": r'le="(?:[0-9]+(?:\.[0-9]+)?|\+Inf)"',
+            }
+            if not re.fullmatch(patterns.get(name, r'(role|category)="[a-z_]+"'), labels):
+                raise ValueError('unexpected resource metric labels')
         key = (name, labels or '')
         if key in result:
             raise ValueError(f'duplicate resource metric {key}')

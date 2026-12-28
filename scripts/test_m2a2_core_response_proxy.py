@@ -1,3 +1,4 @@
+from dataclasses import replace
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -106,6 +107,44 @@ class CoreResponseProxyTests(unittest.TestCase):
         self.assertNotIn("private-test-token", json.dumps(receipt))
         self.assertGreaterEqual(receipt["hold_completed_monotonic_ns"] - receipt["hold_started_monotonic_ns"],
                                 30_000_000)
+
+    def test_body_bytes_cannot_nominate_unrelated_insert_for_ack_loss(self):
+        self.server.config = replace(self.server.config, drop_ack=True)
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        try:
+            connection.request("POST", "/?query=INSERT%20INTO%20observability.metrics",
+                               b"contains INSERT and metric_event_attempts_v2")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            response.read()
+        finally:
+            connection.close()
+        receipt = json.loads(self._wait_for_receipts(1)[0])
+        self.assertFalse(receipt["hold_eligible"])
+        self.assertEqual(receipt["result"], "forwarded")
+
+    def test_chunked_insert_reaches_upstream_before_ack_is_dropped(self):
+        self.server.config = replace(self.server.config, drop_ack=True)
+        target = "/?query=INSERT%20INTO%20observability.metric_event_attempts_v2"
+        for attempt in range(2):
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+            try:
+                connection.request("POST", target, iter((b"insert", b"-payload")), encode_chunked=True)
+                if attempt == 0:
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        connection.getresponse()
+                else:
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
+            finally:
+                connection.close()
+        rows = [json.loads(line) for line in self._wait_for_receipts(2)]
+        self.assertEqual([row["result"] for row in rows], ["ack_dropped", "forwarded"])
+        self.assertEqual([row["upstream_status"] for row in rows], [200, 200])
+        self.assertEqual(rows[0]["request_sha256"], rows[1]["request_sha256"])
+        self.assertEqual([request[2] for request in UpstreamHandler.received],
+                         [b"insert-payload", b"insert-payload"])
 
     def test_client_cancellation_during_hold_is_recorded(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)

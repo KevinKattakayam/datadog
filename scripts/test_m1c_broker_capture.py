@@ -42,12 +42,17 @@ def frontier(generation='g1', commit=0, end=2):
 
 
 class BrokerCaptureTests(unittest.TestCase):
-    def test_task_namespace_adds_only_registered_c1_modes(self):
+    def test_task_namespace_allows_only_registered_capture_modes(self):
         for task in ("m1c-c5-ci.Abc123", "m2a2-s0-ci.Abc123", "m2a2-s1-ci.Abc123",
-                     "m2a2-c1-steady-ci.Abc123", "m2a2-c1-burst-ci.XyZ789"):
+                     "m2a2-c1-steady-ci.Abc123", "m2a2-c1-burst-ci.XyZ789",
+                     "m2a2-core-c2a-ci.Abc123", "m2a2-core-c2b-ci.XyZ789",
+                     "m2a2-core-c3-ci.Ab12Cd", "m2a2-core-c4-ci.Z9x7Qw"):
             self.assertIsNotNone(TASK.fullmatch(task), task)
         for task in ("m2a2-c1-other-ci.Abc123", "m2a2-c1-steady-ci.Abc12/",
-                     "m2a2-c1-steady-ci.Abc123-extra"):
+                     "m2a2-c1-steady-ci.Abc123-extra", "m2a2-core-c5-ci.Abc123",
+                     "m2a2-core-c2d-ci.Abc123", "m2a2-core-c2a-ci.Abc12",
+                     "m2a2-core-c2a-ci.Abc1234", "m2a2-core-c2a-prod.Abc123",
+                     "m2a2-core-c2a-ci.Abc12/"):
             self.assertIsNone(TASK.fullmatch(task), task)
 
     def test_authenticated_offset_and_log_end_require_exact_evidence(self):

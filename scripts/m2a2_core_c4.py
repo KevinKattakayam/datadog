@@ -134,7 +134,7 @@ def prepare_trigger(manifest, offer_receipts, broker_rows, durable_sources, fron
     for ident, row in broker.items():
         observed_durable = ident in durable
         offset_is_committed = row["offset"] < committed
-        if observed_durable != offset_is_committed:
+        if offset_is_committed and not observed_durable:
             raise C4EvidenceError("ledger_membership_contradicts_committed_offset_frontier")
     for ident, source in durable.items():
         coord = broker[ident]
@@ -157,6 +157,8 @@ def prepare_trigger(manifest, offer_receipts, broker_rows, durable_sources, fron
             "acknowledged_event_ids": sorted(acked),
             "broker_coordinates": {ident: broker[ident] for ident in sorted(broker)},
             "durable_event_ids": sorted(durable), "outstanding_event_ids": outstanding,
+            "durable_uncommitted_event_ids": sorted(
+                ident for ident in durable if broker[ident]["offset"] >= committed),
             "outstanding_membership_rule": "acknowledged-minus-durable-at-trigger-v1"}
 
 
@@ -165,13 +167,17 @@ def verify_outage_and_recovery(trigger, outage_receipt, during_frontiers, final_
     if trigger.get("task_id") != task_id or trigger.get("status") != "REHEARSAL_TRIGGER_READY":
         raise C4EvidenceError("trigger_receipt_invalid")
     if (not isinstance(outage_receipt, dict) or outage_receipt.get("task_id") != task_id or
+            outage_receipt.get("status") != "OUTAGE_CAPTURED" or
             not CONTAINER_ID.fullmatch(str(outage_receipt.get("container_id", ""))) or
+            outage_receipt.get("frontier_sample_interval_ms") !=
+                manifest["parameters"]["frontier_sample_interval_ms"] or
             outage_receipt.get("removed") is not False or
             outage_receipt.get("same_container_restarted") is not True or
             type(outage_receipt.get("outage_started_monotonic_ns")) is not int or
             type(outage_receipt.get("outage_ended_monotonic_ns")) is not int or
             type(outage_receipt.get("restart_started_unix_ns")) is not int or
             type(outage_receipt.get("restart_ready_unix_ns")) is not int or
+            outage_receipt["restart_ready_unix_ns"] < outage_receipt["restart_started_unix_ns"] or
             outage_receipt["outage_ended_monotonic_ns"] - outage_receipt["outage_started_monotonic_ns"] < 10_000_000_000):
         raise C4EvidenceError("outage_container_identity_or_duration_invalid")
     if not isinstance(during_frontiers, list) or len(during_frontiers) < 2:
@@ -210,7 +216,9 @@ def verify_outage_and_recovery(trigger, outage_receipt, during_frontiers, final_
     if set(coordinates) != expected_all:
         raise C4EvidenceError("final_broker_membership_incomplete")
     attempts_by_id = {}
-    restart_floor_ms = outage_receipt["restart_started_unix_ns"] // 1_000_000 - 2000
+    # ClickHouse and the controller share the host clock. Allow only the
+    # truncation inherent in the ledger's DateTime64(3) precision.
+    restart_floor_ms = outage_receipt["restart_started_unix_ns"] // 1_000_000
     for row in physical_attempts:
         ident = row.get("event_id") if isinstance(row, dict) else None
         if ident not in expected_all:
@@ -240,9 +248,13 @@ def verify_outage_and_recovery(trigger, outage_receipt, during_frontiers, final_
         raise C4EvidenceError("recovery_frontier_not_fully_drained")
     return {"version": 1, "task_id": task_id, "status": "REPLAY_MEMBERSHIP_PASS",
             "outage_duration_ns": outage_end - outage_start,
+            "restart_readiness_ns": (outage_receipt["restart_ready_unix_ns"] -
+                                     outage_receipt["restart_started_unix_ns"]),
+            "backlog_sources_at_last_stopped_sample": previous_log_end - trigger["committed_next_offset"],
             "outage_observations": len(observed), "durable_sources_before": len(expected_durable),
             "replayed_outstanding_sources": len(replay_required),
             "durable_sources_after": len(final_ids),
-            "physical_attempt_count_after_restart": len(physical_attempts),
+            "physical_attempt_count_after_restart": sum(attempts_by_id.values()),
+            "physical_attempt_count_total": len(physical_attempts),
             "physical_attempts_per_source": attempts_by_id,
             "final_frontier": final}

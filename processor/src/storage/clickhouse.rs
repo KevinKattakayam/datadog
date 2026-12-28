@@ -59,6 +59,13 @@ pub fn is_permanent_clickhouse_error(error: &anyhow::Error) -> bool {
     }
 }
 
+pub fn backend_exception(error: &anyhow::Error) -> Option<u32> {
+    match error.downcast_ref::<ChError>() {
+        Some(ChError::BadResponse(message)) => exception_code(message),
+        _ => None,
+    }
+}
+
 /// Extract `N` from ClickHouse's `Code: N. DB::Exception: ...` body.
 pub fn exception_code(message: &str) -> Option<u32> {
     let start = message.find("Code: ")? + "Code: ".len();
@@ -240,6 +247,7 @@ impl ClickHouseWriter {
                 }
                 continue;
             }
+            let started = Instant::now();
             let result = self
                 .bounded("metric_event_attempts_v2", async {
                     let mut insert = self.client.insert("metric_event_attempts_v2")?;
@@ -253,6 +261,7 @@ impl ClickHouseWriter {
             match result {
                 Ok(()) => {
                     self.circuit_breaker.record_success();
+                    crate::metrics::LEDGER_WRITE_DURATION.observe(started.elapsed().as_secs_f64());
                     return Ok(());
                 }
                 Err(error) => {
@@ -260,6 +269,7 @@ impl ClickHouseWriter {
                     if attempt == self.max_attempts {
                         return Err(error);
                     }
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
                     let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
                     tokio::time::sleep(Duration::from_millis(fastrand::u64(0..=ceiling.max(1))))
                         .await;
@@ -277,6 +287,13 @@ impl ClickHouseWriter {
         max_attempts: u32,
         request_timeout: Duration,
     ) -> Result<Self> {
+        let endpoint = url.parse::<hyper::Uri>().map_err(|_| anyhow!("invalid ClickHouse endpoint"))?;
+        anyhow::ensure!(
+            endpoint.scheme_str() == Some("http") && endpoint.path() == "/"
+                && endpoint.query().is_none()
+                && endpoint.authority().is_some_and(|authority| !authority.as_str().contains('@')),
+            "ClickHouse endpoint must be a base HTTP URL without embedded credentials"
+        );
         let client = Client::default()
             .with_url(url)
             .with_database(database)
@@ -291,7 +308,6 @@ impl ClickHouseWriter {
         );
 
         info!(
-            url = url,
             database = database,
             "ClickHouse writer initialized with circuit breaker"
         );
@@ -343,7 +359,7 @@ impl ClickHouseWriter {
 
                     if attempt >= self.max_attempts {
                         error!(
-                            error = %e,
+                            exception_code = ?backend_exception(&e),
                             rows = rows.len(),
                             attempt,
                             "write failed permanently — offsets NOT committed"
@@ -352,9 +368,10 @@ impl ClickHouseWriter {
                     }
 
                     // Exponential backoff with full jitter.
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
                     let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
                     let delay = fastrand::u64(0..=ceiling.max(1));
-                    warn!(error = %e, attempt, delay_ms = delay, "write failed — retrying");
+                    warn!(exception_code = ?backend_exception(&e), attempt, delay_ms = delay, "write failed — retrying");
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
             }
@@ -389,12 +406,13 @@ impl ClickHouseWriter {
                 Err(e) => {
                     self.circuit_breaker.record_failure();
                     if attempt >= self.max_attempts {
-                        error!(error = %e, "alert write failed permanently");
+                        error!(exception_code = ?backend_exception(&e), "alert write failed permanently");
                         return Err(e);
                     }
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
                     let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
                     let delay = fastrand::u64(0..=ceiling.max(1));
-                    warn!(error = %e, attempt, delay_ms = delay, "alert write failed — retrying");
+                    warn!(exception_code = ?backend_exception(&e), attempt, delay_ms = delay, "alert write failed — retrying");
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
             }

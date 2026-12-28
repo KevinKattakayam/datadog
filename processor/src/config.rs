@@ -24,6 +24,7 @@ pub struct Config {
     // Processor
     pub metrics_port: u16,
     pub batch_size: usize,
+    pub adaptive: Option<crate::adaptive::Limits>,
     pub batch_max_bytes: usize,
     pub flush_interval_ms: u64,
 
@@ -68,6 +69,18 @@ impl Config {
                 || env::var("PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED").as_deref() == Ok("true"),
             "V2 ledger requires operator verification of the raw-topic writer ACL"
         );
+        let batch_size = parse_or("PROCESSOR_BATCH_SIZE", 1000usize).clamp(1, 100_000);
+        let adaptive = match env_or("PROCESSOR_BATCH_POLICY", "fixed").as_str() {
+            "fixed" => None,
+            "adaptive" => Some(crate::adaptive::Limits {
+                min: strict("PROCESSOR_ADAPTIVE_MIN_RECORDS", 32),
+                initial: strict("PROCESSOR_ADAPTIVE_INITIAL_RECORDS", 128),
+                max: strict("PROCESSOR_ADAPTIVE_MAX_RECORDS", batch_size),
+                rss_low: strict("PROCESSOR_ADAPTIVE_RSS_LOW_BYTES", 160 * 1024 * 1024),
+                rss_high: strict("PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES", 220 * 1024 * 1024),
+            }.validate(batch_size).unwrap_or_else(|error| panic!("{error}"))),
+            _ => panic!("PROCESSOR_BATCH_POLICY must be fixed or adaptive"),
+        };
         Config {
             kafka_brokers: env_or("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
             kafka_topic_raw: env_or("KAFKA_TOPIC_RAW", "metrics.raw"),
@@ -90,9 +103,10 @@ impl Config {
                 }),
             clickhouse_url: env_or("CLICKHOUSE_URL", "http://localhost:8123"),
             clickhouse_user: env_or("CLICKHOUSE_USER", "default"),
-            clickhouse_password: env_or("CLICKHOUSE_PASSWORD", ""),
+            clickhouse_password: clickhouse_password(),
             metrics_port: parse_or("PROCESSOR_METRICS_PORT", 9091u16).max(1),
-            batch_size: parse_or("PROCESSOR_BATCH_SIZE", 1000usize).clamp(1, 100_000),
+            batch_size,
+            adaptive,
             batch_max_bytes: parse_or("PROCESSOR_BATCH_MAX_BYTES", 8_388_608usize)
                 .clamp(65_536, 67_108_864),
             flush_interval_ms: parse_or("PROCESSOR_FLUSH_INTERVAL_MS", 500u64).clamp(50, 60_000),
@@ -126,4 +140,32 @@ fn parse_or<T: std::str::FromStr>(key: &str, default: T) -> T {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
+}
+
+fn strict<T: std::str::FromStr>(key: &str, default: T) -> T {
+    match env::var(key) {
+        Ok(value) => value.parse().unwrap_or_else(|_| panic!("invalid {key}")),
+        Err(env::VarError::NotPresent) => default,
+        Err(_) => panic!("invalid {key}"),
+    }
+}
+
+fn clickhouse_password() -> String {
+    let inline = env::var_os("CLICKHOUSE_PASSWORD");
+    match env::var_os("CLICKHOUSE_PASSWORD_FILE") {
+        None => inline.map_or_else(String::new, |value| {
+            value.into_string().unwrap_or_else(|_| panic!("CLICKHOUSE_PASSWORD must be UTF-8"))
+        }),
+        Some(path) => {
+            use std::io::Read;
+            assert!(inline.is_none(), "configure only one ClickHouse password source");
+            let file = std::fs::File::open(path).expect("cannot open ClickHouse password file");
+            let mut value = String::new();
+            file.take(4097).read_to_string(&mut value).expect("cannot read ClickHouse password file");
+            let password = value.trim_end_matches(['\n', '\r']);
+            assert!(!password.is_empty() && value.len() <= 4096 && !password.contains(['\n', '\r']),
+                    "invalid ClickHouse password file");
+            password.to_owned()
+        }
+    }
 }

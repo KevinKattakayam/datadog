@@ -20,7 +20,7 @@ import sys
 from m1c_snapshot_export import CaptureError, DockerScanner, capture, run_checked
 
 
-TASK = re.compile(r"(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst))-ci\.[A-Za-z0-9]{6}\Z")
+TASK = re.compile(r"(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst)|m2a2-core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\Z")
 GENERATION = re.compile(r"kafka-id:[0-9a-f]{32}\Z")
 
 
@@ -31,7 +31,7 @@ def stopped_status(path: Path, expected_pid: int | None = None) -> dict:
         state = json.loads(path.read_bytes())
     except (ValueError, OSError) as exc:
         raise CaptureError("malformed processor lifecycle status") from exc
-    if (type(state.get("monitor_pid")) is not int or type(state.get("group_id")) is not int
+    if (not isinstance(state, dict) or type(state.get("monitor_pid")) is not int or type(state.get("group_id")) is not int
             or state.get("group_stopped") is not True or state["monitor_pid"] <= 0
             or state["group_id"] <= 0):
         raise CaptureError("processor process group has not been verified stopped")
@@ -92,7 +92,10 @@ class BrokerQuietGuard:
                 or kafka != self.task_id + "-kafka" or not topic.startswith(self.task_id + ".")
                 or not group.startswith(self.task_id + ".") or not statuses
                 or task.is_symlink() or not task.is_dir() or task.stat().st_uid != os.getuid()
-                or any(not path.is_relative_to(task) for path in statuses)):
+                or task.resolve() != task.absolute()
+                or len(set(statuses)) != len(statuses)
+                or any(path.resolve() != path.absolute() or not path.resolve().is_relative_to(task.resolve())
+                       for path in statuses)):
             raise CaptureError("unowned broker capture task or incomplete processor inventory")
 
     def _inspect(self, name: str, volume: str) -> dict:
@@ -157,7 +160,7 @@ class BrokerQuietGuard:
         return result.stdout
 
     def frontiers(self) -> list[dict]:
-        self.verify()
+        boundary = self.verify()
         raw_id = self._observed([str(self.topicid), "localhost:29096", self.topic], "ingestor")
         generation = raw_id.decode().strip()
         if not GENERATION.fullmatch(generation):
@@ -175,8 +178,8 @@ class BrokerQuietGuard:
             frontiers.append({"source_topic": self.topic, "source_generation": generation,
                               "generation_known": 1, "source_partition": partition,
                               "committed_next_offset": offset, "log_end_next_offset": end})
-        if self.verify()["stopped_processors"] == []:
-            raise CaptureError("processor quiet point disappeared")
+        if self.verify() != boundary:
+            raise CaptureError("task ownership or processor quiet point changed during frontier capture")
         return frontiers
 
     @contextmanager

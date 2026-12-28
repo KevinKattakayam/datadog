@@ -271,7 +271,7 @@ def reconcile(manifest_path: Path, registration_path: Path, offer_path: Path,
                 "runtime_provenance_sha256": runtime_sha,
                 "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
                 "source_membership_sha256": hashlib.sha256(json.dumps(
-                    sorted(expected), separators=(",", ":")).encode()).hexdigest(),
+                    sorted(source_by_id), separators=(",", ":")).encode()).hexdigest(),
                 "schedule_sha256": hashlib.sha256(json.dumps(
                     [row["scheduled_offset_ns"] for row in manifest["records"]],
                     separators=(",", ":")).encode()).hexdigest(),

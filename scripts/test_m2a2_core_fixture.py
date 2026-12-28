@@ -256,6 +256,30 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(ops.calls, [])
 
+    def test_fault_review_content_must_match_registration(self):
+        registration = self.base / "fault.json"
+        record = registration.with_suffix(".json.rehearsal.json")
+        raw = b'{"reviewed":true}'
+        registration.write_text(json.dumps({"rehearsal_sha256": hashlib.sha256(raw).hexdigest()}))
+        with self.assertRaisesRegex(fixture.CoreFixtureError, "missing_or_unsafe"):
+            fixture.reviewed_fault_record(registration)
+        record.write_bytes(raw)
+        self.assertEqual(fixture.reviewed_fault_record(registration), raw)
+        record.write_bytes(b'{}')
+        with self.assertRaisesRegex(fixture.CoreFixtureError, "digest_mismatch"):
+            fixture.reviewed_fault_record(registration)
+
+    def test_adapter_routes_registered_c4_lifecycle_functions(self):
+        adapter = fixture.CoreProductionAdapter(object(), "m2a2-core-c4-ci.Z9x7Qw",
+                                                self.evidence, self.limits)
+        process = mock.Mock(returncode=0)
+        process.communicate.return_value = ("{}\n", "")
+        with mock.patch.object(fixture.subprocess, "Popen", return_value=process):
+            for operation in ("core_c4_raw_frontier", "core_capture_c4_trigger", "core_c4_run_outage"):
+                self.assertEqual(adapter.call(operation), "{}")
+            with self.assertRaisesRegex(fixture.CoreFixtureError, "invalid_core_lifecycle_operation"):
+                adapter.call("core_c4_raw_frontier; false")
+
     def test_cleanup_failure_still_redacts_credentials_from_diagnostics(self):
         task_id = "m2a2-core-c2b-ci.Z9x7Qw"
         adapter = fixture.CoreProductionAdapter(object(), task_id, self.evidence, self.limits)
@@ -272,6 +296,73 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
         self.assertNotIn("CorrectHorseBatteryStaple", diagnostic)
         receipt = json.loads((self.evidence / "core-credential-redaction.json").read_text())
         self.assertEqual(receipt["status"], "PASS")
+        self.assertTrue(adapter.created)
+
+    def test_cleanup_redaction_allows_owned_directories_created_by_frontier_capture(self):
+        task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        adapter = fixture.CoreProductionAdapter(object(), task_id, self.evidence, self.limits)
+        adapter.root = self.base / "cleanup-root"
+        adapter.root.mkdir(mode=0o700)
+        adapter.created = True
+        (adapter.root / "admin.password").write_text("secret-value\n")
+        (self.evidence / "frontiers").mkdir(mode=0o700)
+        (self.evidence / "frontiers" / "receipt.txt").write_text("frontier retained\n")
+        def remove_root(_operation, *_args):
+            (adapter.root / "admin.password").unlink()
+            adapter.root.rmdir()
+        with mock.patch.object(adapter, "call", side_effect=remove_root):
+            adapter.cleanup()
+        receipt = json.loads((self.evidence / "core-credential-redaction.json").read_text())
+        self.assertEqual(receipt["status"], "PASS")
+        self.assertFalse(adapter.created)
+
+    def test_cleanup_redacts_json_password_not_in_credential_files(self):
+        task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        adapter = fixture.CoreProductionAdapter(object(), task_id, self.evidence, self.limits)
+        adapter.root = self.base / "cleanup-root"
+        adapter.root.mkdir(mode=0o700)
+        adapter.created = True
+        diagnostic = self.evidence / "diagnostic.json"
+        diagnostic.write_text(json.dumps({"password": 'unlisted"secret', "other": 1}))
+        with mock.patch.object(adapter, "call"):
+            adapter.cleanup()
+        self.assertEqual(json.loads(diagnostic.read_text()),
+                         {"password": "[REDACTED]", "other": 1})
+
+    def test_unreadable_credential_inventory_still_releases_resources(self):
+        adapter = fixture.CoreProductionAdapter(object(), "m2a2-core-c2b-ci.Z9x7Qw",
+                                                self.evidence, self.limits)
+        adapter.root = self.base / "cleanup-root"
+        adapter.root.mkdir(mode=0o700)
+        adapter.created = True
+        (adapter.root / "admin.password").symlink_to(self.base / "missing")
+        with mock.patch.object(adapter, "call") as cleanup:
+            with self.assertRaisesRegex(fixture.CoreFixtureError, "task_credential_inventory_unverified"):
+                adapter.cleanup()
+        cleanup.assert_called_once_with("core_cleanup", adapter.task_id, self.evidence)
+        receipt = json.loads((self.evidence / "core-credential-redaction.json").read_text())
+        self.assertEqual(receipt["status"], "FAIL")
+
+    def test_cleanup_redaction_failure_retains_bounded_sanitized_reason(self):
+        task_id = "m2a2-core-c2b-ci.Z9x7Qw"
+        adapter = fixture.CoreProductionAdapter(object(), task_id, self.evidence, self.limits)
+        adapter.root = self.base / "cleanup-root"
+        adapter.root.mkdir(mode=0o700)
+        adapter.created = True
+        (adapter.root / "admin.password").write_text("NeverPublishThisSecret\n")
+        target = self.base / "secret-target.txt"
+        target.write_text("NeverPublishThisSecret\n")
+        (self.evidence / "linked.txt").symlink_to(target)
+        with mock.patch.object(adapter, "call"):
+            with self.assertRaisesRegex(fixture.CoreFixtureError,
+                                        "linked_cleanup_evidence_refused"):
+                adapter.cleanup()
+        receipt = json.loads((self.evidence / "core-credential-redaction.json").read_text())
+        self.assertEqual(receipt["status"], "FAIL")
+        self.assertEqual(receipt["credential_values_found_after_redaction"], "unknown")
+        self.assertEqual(receipt["failure_reason"], "linked_cleanup_evidence_refused")
+        self.assertLessEqual(len(receipt["failure_reason"]), 80)
+        self.assertNotIn("NeverPublishThisSecret", json.dumps(receipt))
         self.assertTrue(adapter.created)
 
 

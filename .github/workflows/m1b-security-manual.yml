@@ -2,7 +2,7 @@ name: M1B focused security acceptance (candidate branch)
 
 on:
   push:
-    branches: [validation/m1b-security]
+    branches: [validation/m1b-security, validation/m2a2-core-harness-prep]
 
 permissions:
   contents: read

@@ -2,20 +2,23 @@
 """Validate and sequentially execute an explicitly approved C2a/C2b rehearsal plan.
 
 The plan is a task manifest, not approval authority by itself: each condition
-also requires its separately bound registration and limits file. No C3/C4 task
-is accepted here.
+also requires its separately bound registration and limits file. The default
+plan accepts only C2a/C2b. Explicit fault and comparison modes are separate.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
+
+from m2_resource_evidence import series
 
 import m2a2_core_fixture as fixture
 import m2a2_core_manifest as manifests
@@ -212,9 +215,145 @@ def stage_private_manifest(source: Path, evidence: Path) -> Path:
     return target
 
 
+def validate_comparison(path: Path, source_revision: str, *, fault=False) -> dict:
+    """Validate an explicitly supplied pair or single fault task before admission."""
+    if _contains_symlink(path):
+        raise PlanError("linked_comparison_plan")
+    pair = _json(path)
+    if not isinstance(pair, dict):
+        raise PlanError("invalid_comparison_plan")
+    if pair.get("version") != 1 or pair.get("source_revision") != source_revision:
+        raise PlanError("comparison_revision_mismatch")
+    tasks = pair.get("tasks")
+    if not isinstance(tasks, list) or len(tasks) != (1 if fault else 2):
+        raise PlanError("invalid_explicit_task_count")
+    workload = []
+    fault_records = []
+    limits = []
+    evidence_root = path.resolve().parent / "tasks"
+    for task, policy in zip(tasks, ("fixed", "adaptive")):
+        fields = FIELDS if fault else FIELDS | {"comparison_policy"}
+        if not isinstance(task, dict) or set(task) != fields or task.get("source_revision") != source_revision:
+            raise PlanError("invalid_explicit_task_fields")
+        scenario, condition = task["scenario"], task["condition"]
+        if (not fixture.TASK_RE.fullmatch(task["task_id"])
+                or not task["task_id"].startswith(f"m2a2-core-{scenario}-ci.")):
+            raise PlanError("invalid_explicit_task_identity")
+        if fault:
+            if scenario not in ("c3", "c4"):
+                raise PlanError("explicit_fault_task_requires_c3_or_c4")
+        elif task["comparison_policy"] != policy or (
+                (scenario, condition) != ("c2b", "keys-256") and scenario != "c4"):
+            raise PlanError("invalid_comparison_arm")
+        evidence = Path(task["evidence"])
+        if _contains_symlink(evidence) or evidence.resolve() != evidence_root / task["task_id"]:
+            raise PlanError("comparison_evidence_path_mismatch")
+        for key in ("registration", "limits", "manifest"):
+            item = Path(task[key])
+            if _contains_symlink(item) or not item.resolve().is_relative_to(path.resolve().parent):
+                raise PlanError("comparison_input_outside_registration")
+        manifest = _json(Path(task["manifest"]))
+        fixture.validate(manifest, Path(task["registration"]))
+        if any(manifest.get(key) != task[key] for key in ("scenario", "condition", "run", "source_revision")):
+            raise PlanError("comparison_manifest_arm_mismatch")
+        if (fault or task["scenario"] == "c4") and manifest["parameters"]["apply_fault"] is not True:
+            raise PlanError("recovery_comparison_requires_registered_outage")
+        fixture.validate_limits(Path(task["limits"]), manifest)
+        if scenario in ("c3", "c4"):
+            fault_records.append(fixture.reviewed_fault_record(Path(task["registration"])))
+        runtime = manifest["runtime_provenance"].copy()
+        config_hash = runtime.pop("processor_config_sha256")
+        workload.append(({key: value for key, value in manifest.items()
+                          if key not in ("runtime_provenance", "approval_record_sha256",
+                                         "registration_sha256")}, runtime, config_hash))
+        limits.append(Path(task["limits"]).read_bytes())
+    if not fault and (workload[0][:2] != workload[1][:2] or workload[0][2] == workload[1][2]
+                      or limits[0] != limits[1] or tasks[0]["task_id"] == tasks[1]["task_id"]
+                      or (fault_records and fault_records[0] != fault_records[1])):
+        raise PlanError("comparison_workload_or_runtime_mismatch")
+    return pair
+
+
+def summarize_comparison(results):
+    arms = []
+    for result, policy in zip(results, ("fixed", "adaptive")):
+        evidence = Path(result["evidence"])
+        offers = _json(evidence / "offer-receipts.json")
+        correctness = _json(evidence / "correctness.json")
+        drain = _json(evidence / "drain-result.json")
+        outcome = _json(evidence / "outcome.json")
+        durations = sorted(row["request_duration_seconds"] for row in offers["receipts"])
+        population = correctness["acknowledged_sources"]
+        if len(durations) != population or not population or correctness["durable_sources"] != population:
+            raise PlanError("comparison_membership_or_latency_sample_incomplete")
+        send_seconds = (offers["receipts"][-1]["completed_monotonic"] -
+                        offers["schedule_start_monotonic"])
+        drain_seconds = (drain["completed_unix_ns"] - offers["schedule_start_unix_ns"]) / 1e9
+        if not 0 < send_seconds <= drain_seconds:
+            raise PlanError("invalid_comparison_observation_boundaries")
+        rows = [json.loads(line) for line in (evidence / "resource-samples.jsonl").read_text().splitlines()]
+        samples = [(row["metrics_scrape_unix_ns"], series(row["metrics"])) for row in rows
+                   if row.get("status") == "observed" and isinstance(row.get("metrics"), list)]
+        if not samples:
+            raise PlanError("comparison_processor_samples_missing")
+        targets = []
+        lag = []
+        peaks = {}
+        latest = {}
+        for scrape_time, values in samples:
+            target = values.get(("processor_batch_target_records", ""))
+            if target is not None and (not targets or target != targets[-1]["records"]):
+                targets.append({"scrape_unix_ns": scrape_time, "records": target})
+            generation = values.get(("processor_native_queue_sample_unix_seconds", 'role="consumer"'))
+            if (generation is not None and 0 <= scrape_time / 1e9 - generation <= 30 and
+                    values.get(("processor_consumer_lag_available", "")) == 1):
+                lag.append(values[("processor_consumer_lag_records", "")])
+            for name in ("processor_buffered_records", "processor_logical_buffered_payload_bytes"):
+                if (name, "") in values:
+                    peaks[name] = max(peaks.get(name, 0), values[(name, "")])
+            latest = values
+        if latest.get(("processor_adaptive_enabled", "")) != (policy == "adaptive"):
+            raise PlanError("sampled_processor_policy_mismatch")
+        counters = ("processor_clickhouse_write_retries_total", "processor_flush_failures_total",
+                    "processor_offset_commit_failures_total")
+        arms.append({
+            "policy": policy, "task_id": result["task_id"],
+            "ingress_ack_records_per_second": population / send_seconds,
+            "durable_drain_records_per_second": population / drain_seconds,
+            "schedule_to_verified_drain_seconds": drain_seconds,
+            "request_latency_seconds": {str(q): durations[math.ceil(len(durations) * q) - 1]
+                                        for q in (0.5, 0.95, 0.99)},
+            "max_sampled_committed_lag": max(lag, default=None),
+            "sampled_buffer_peaks": peaks, "sampled_batch_target_changes": targets,
+            "resources": outcome["resources"],
+            "latest_observed_counters": {name: latest.get((name, "")) for name in counters},
+            "latest_observed_backpressure_transitions": {
+                action: latest.get(("processor_backpressure_transitions_total", f'action="{action}"'))
+                for action in ("pause", "resume")},
+            "durable_sources": correctness["durable_sources"],
+            "physical_rows": correctness["physical_ledger_rows"],
+            "membership_sha256": correctness["source_membership_sha256"],
+            "reducer_sha256": correctness["reducer_semantic_sha256"],
+        })
+        if result["scenario"] == "c4":
+            recovery = _json(evidence / "c4-recovery-evaluation.json")
+            arms[-1]["recovery"] = {
+                "status": recovery["status"],
+                "outstanding_sources_recovered": recovery["replayed_outstanding_sources"],
+                "restart_readiness_seconds": recovery["restart_readiness_ns"] / 1e9,
+                "readiness_to_verified_drain_seconds": recovery["readiness_to_verified_drain_ns"] / 1e9,
+                "reprocessed_sources_per_second_restart_to_verified_drain":
+                    recovery["reprocessed_sources_per_second_restart_to_verified_drain"],
+            }
+    if any(arms[0][key] != arms[1][key] for key in ("membership_sha256", "reducer_sha256")):
+        raise PlanError("comparison_authoritative_results_differ")
+    return arms
+
+
 def execute(plan_path: Path, binary_paths: dict[str, Path], source_revision: str,
-            *, evidence_root: Path | None = None) -> dict:
-    plan = validate_plan(plan_path, source_revision, evidence_root=evidence_root)
+            *, evidence_root: Path | None = None, comparison=False, fault=False) -> dict:
+    plan = (validate_comparison(plan_path, source_revision, fault=fault) if comparison or fault else
+            validate_plan(plan_path, source_revision, evidence_root=evidence_root))
     normalized_binaries = {}
     for name, value in binary_paths.items():
         candidate = Path(value)
@@ -237,6 +376,8 @@ def execute(plan_path: Path, binary_paths: dict[str, Path], source_revision: str
                    "--task-id", task["task_id"], "--registration", task["registration"],
                    "--limits", task["limits"], "--manifest", str(private_manifest),
                    "--evidence", str(evidence), "--source-revision", source_revision]
+        if comparison:
+            command.extend(("--comparison-policy", task["comparison_policy"]))
         for name in ("ingestor", "processor", "kafkaready", "topicid", "groupoffset", "rawobserver", "reducer"):
             command.extend(("--" + name, str(binary_paths[name])))
         task_limits = _json(Path(task["limits"]))
@@ -313,7 +454,20 @@ def execute(plan_path: Path, binary_paths: dict[str, Path], source_revision: str
     if artifact_bytes > MAX_REHEARSAL_ARTIFACT_BYTES:
         result["status"] = "FAIL"
         result["artifact_error"] = "aggregate_rehearsal_evidence_cap_exceeded"
-    if all_tasks_passed:
+    if comparison:
+        result["classification"] = "representative_batch_comparison"
+        result["recovery_workloads"] = ("registered C4 database outage"
+                                        if plan["tasks"][0]["scenario"] == "c4" else
+                                        "separate C3/C4 fault and processor crash fixtures")
+        if all_tasks_passed:
+            try:
+                result["comparison"] = summarize_comparison(results)
+            except (PlanError, OSError, ValueError, KeyError, TypeError) as exc:
+                result["status"] = "FAIL"
+                result["comparison_error"] = str(exc)[:200]
+    if fault:
+        result["classification"] = "registered_fault_rehearsal"
+    if all_tasks_passed and not (comparison or fault):
         try:
             result["pair_evaluation"] = evaluate_pairs(plan)
         except (oracle.CoreOracleError, PlanError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -331,6 +485,9 @@ def main(argv=None):
     parser.add_argument("--outcome", type=Path, required=True)
     for name in ("ingestor", "processor", "kafkaready", "topicid", "groupoffset", "rawobserver", "reducer"):
         parser.add_argument("--" + name, type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--comparison", action="store_true")
+    mode.add_argument("--fault", action="store_true")
     args = parser.parse_args(argv)
     def terminate(_signum, _frame):
         raise PlanError("rehearsal_orchestration_interrupted")
@@ -339,7 +496,8 @@ def main(argv=None):
                 ("ingestor", "processor", "kafkaready", "topicid", "groupoffset", "rawobserver", "reducer")}
     try:
         result = execute(args.plan, binaries, args.source_revision,
-                         evidence_root=Path("core-artifacts/rehearsal/tasks"))
+                         evidence_root=Path("core-artifacts/rehearsal/tasks"), comparison=args.comparison,
+                         fault=args.fault)
     except (PlanError, fixture.CoreFixtureError, OSError, ValueError) as exc:
         result = {"classification": "rehearsal_only", "status": "REJECTED", "reason": str(exc)[:300]}
     args.outcome.parent.mkdir(parents=True, exist_ok=True)

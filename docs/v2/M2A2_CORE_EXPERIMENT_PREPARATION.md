@@ -1,6 +1,18 @@
 # M2A-2 C2a–C4 experiment preparation
 
-Status: **two five-task C2a/C2b rehearsals have failed at distinct first-task stages**. Run 50507408014 failed readiness before workload submission; run 50518858593 reached and acknowledged the complete C2a size-0 workload, then failed detector measurement and cleanup. Neither run executed the remaining four conditions. M2A-2 remains **NOT ACCEPTED**. C1 feasibility and its artifact are recorded in [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). The V2 ledger remains disabled.
+Status: **three five-task C2a/C2b rehearsals have failed at distinct first-task stages**. Run 50525832832 reached and acknowledged the complete C2a size-0 workload, then failed broker-backed snapshot capture; its task-level cleanup receipt also reports FAIL. Run 50507408014 failed readiness before workload submission; run 50518858593 reached and acknowledged the complete C2a size-0 workload, then failed detector measurement and cleanup. None of these runs executed the remaining four conditions. M2A-2 remains **NOT ACCEPTED**. C1 feasibility and its artifact are recorded in [M2A2_C1_HOSTED_VALIDATION.md](M2A2_C1_HOSTED_VALIDATION.md). The V2 ledger remains disabled.
+
+## Third hosted C2 rehearsal failure — run 50525832832
+
+The rehearsal artifact (`m2a2-core-rehearsal`, artifact `17325107301`) was downloaded to `/tmp/m2a2-core-rehearsal-50525832832.zip` and its SHA-256 `62ee798116e64b8bf2a332d2de27677d8736952e7fd7cfbff864a38942a56a90` matched GitHub's digest. The host/compatibility job passed. The rehearsal plan ran only C2a size-0 (`m2a2-core-c2a-ci.f856ad`) and failed; the other four conditions were **NOT RUN**.
+
+Fresh admission, service readiness, all 1,024 HTTP acknowledgements, actual raw broker capture, and drain/frontier checks passed. The 1,024 decoded broker event IDs exactly matched receipt IDs; all occupied raw-topic coordinates were partition 0 offsets 0–1023. Drain evidence reported 1,024 physical attempts and distinct ledger sources, with committed and log-end next offsets both 1,024. These are partial correctness inputs, not independent correctness acceptance. Snapshot capture then failed with `M1C_BROKER_CAPTURE_REJECTED: unowned broker capture task or incomplete processor inventory`. Source inspection confirmed that `scripts/m1c_broker_capture.py`'s task allowlist omitted the registered `m2a2-core-(c2a|c2b|c3|c4)-ci.<six characters>` namespaces. No sealed snapshot, reducer result, independent oracle, or final measurement verdict was produced.
+
+The sampler retained `processor_detector_series_capacity` and `processor_detector_evictions_total` in 33 scrapes (100,000 capacity and zero evictions); detector state reported one expected/tracked key. The sampler status recorded 47 samples and clean stop-file termination. Kafka and ClickHouse container memory peaks were 446,218,240 and 191,287,296 bytes respectively; both were configured at 768 MiB/256 PIDs and recorded zero memory/OOM events. Those measurements do not repair the failed snapshot or establish task measurement acceptance.
+
+Cleanup records are inconsistent: `core-resource-cleanup.json` reports successful removal of the task network and volumes, and `host-process-cleanup.json` reports verified stopped groups. However, top-level `outcome.json` records `cleanup: FAIL` and `cleanup_error: CoreFixtureError`; `core-credential-redaction.json` records FAIL with an unknown reason. The original code discarded the redaction exception. Source review identified a confirmed cause: frontier capture creates an ordinary `evidence/frontiers` directory, while cleanup's recursive redaction scan treated every non-file entry as a linked-evidence violation. This local candidate skips ordinary directories while continuing to reject symlinks and unsupported entries, and writes only a bounded allowlisted failure reason on redaction errors. This diagnosis does not retroactively turn this run's cleanup into PASS; its task cleanup remains **FAIL / NOT ACCEPTED** because the outcome records the failure and its specific runtime cause was not retained.
+
+The local candidate also extends the broker snapshot task allowlist to exactly the existing C5, S0/S1, C1 and registered C2a/C2b/C3/C4 namespaces. Broker ownership, exact task names, stopped-processor checks and complete process-inventory checks remain unchanged. Focused regression sources cover allowed/rejected task IDs, ordinary evidence directories, symlink rejection, and bounded credential-safe failure reasons. Fresh static admission was denied (exit 2): more than 1 GiB of swap was occupied, with 4,964,704,256 bytes effective headroom. No executable tests or validation commands were run after denial; the new regressions remain unverified locally. No source was committed or pushed, no rehearsal was rerun, and new rehearsal execution requires separate authorization.
 
 ## Second hosted C2 rehearsal failure — run 50518858593
 
@@ -108,3 +120,40 @@ The hosted profile must be separately admitted for the actual population, and mu
 Fresh static admission was denied because more than 1 GiB of swap was occupied (approximately 704 MiB free of 2 GiB); no local tests, compilation or distributed service workload were run after denial. The 2 GiB reserve was preserved. The latest C4 live-trigger correction and integration suite must pass hosted pre-execution gates before any task runs. No local Docker, Kafka or ClickHouse workload was launched.
 
 Publication is the next boundary: review and authorize one commit/push to the isolated `validation/m2a2-core-harness-prep` branch. Its automatic gates include host, Go/Rust/reducer, production build and C5/S0/S1 compatibility. The five-task execution is a separate workflow dispatch after publication and gate success. C3/C4 still need distributed rehearsals and fault registrations. The original formal campaign and extra formal C1 repetitions are excluded from the reduced-scope release; this does not change the historical M2A-2 acceptance record or enable the V2 ledger.
+
+### Development candidate after run 50525832832
+
+The C3 treatment now forwards bounded fixed-length and chunked ClickHouse
+requests, then drops one selected ledger acknowledgement after observing a
+successful upstream response. Its evaluator requires a later successful
+request with the same ledger request digest. Ingress acknowledgements and
+independent final source and reducer checks remain separate gates.
+
+C4 now binds the captured broker prefix to completed sender receipts by event
+ID, distinguishes durable uncommitted attempts from missing durability, and
+uses an authenticated raw-partition observation during the stopped interval.
+The controller records restart and readiness separately. A moving commit
+frontier during trigger capture remains a failed precondition. Run processor
+crash and restart checks through the existing bounded M1B recovery fixture, which
+can now explicitly select either batch policy. C3 and C4 still require
+reviewed registrations and fresh admitted fault evidence. C4 registrations now bind `frontier_sample_interval_ms` (250–1,000 ms) to the
+fixture observer and its outage receipt. This is a target sampling cadence.
+Production ClickHouse retries retain their existing jitter.
+
+For an isolated fault run, prepare one C3 or C4 treatment registration with its
+existing approval sidecar and the reviewed fault record at
+`<registration>.rehearsal.json`, whose bytes match `rehearsal_sha256`. Generate
+the manifest with `m2a2_core_manifest.py`. The existing plan runner accepts
+`--fault` with a version-one plan containing that single task and stages its
+manifest before execution. Use a distinct task ID and a plan-local
+`tasks/<task-id>` evidence directory. The fixed/adaptive outage comparison
+uses `--comparison` with two C4 treatment registrations for the same fault
+record and workload. This source work supplies no approved fault registration
+or executable result.
+
+The lifecycle adapter accepts the registered C4 helper names and the shell
+drain permits the registered C3 and C4 windows. Snapshot capture rechecks
+container and processor identities around broker observation. Evidence
+publication requires a successful credential-redaction receipt for runtime
+artifacts. Run 50525832832 and its cleanup remain **FAIL**. Formal M2A-2
+acceptance remains pending. This candidate has source review only.

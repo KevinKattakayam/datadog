@@ -63,6 +63,17 @@ def _json(path: Path):
         raise CoreFixtureError("task_evidence_malformed:" + path.name) from exc
 
 
+def reviewed_fault_record(registration: Path) -> bytes:
+    """Verify the bytes referenced by the registration's existing rehearsal digest."""
+    record = registration.with_suffix(registration.suffix + ".rehearsal.json")
+    if record.is_symlink() or not record.is_file() or not 0 < record.stat().st_size <= 65536:
+        raise CoreFixtureError("reviewed_fault_record_missing_or_unsafe")
+    raw = record.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != _json(registration).get("rehearsal_sha256"):
+        raise CoreFixtureError("reviewed_fault_record_digest_mismatch")
+    return raw
+
+
 def _tree_bytes(root: Path) -> int:
     total = 0
     for path in root.rglob("*"):
@@ -70,6 +81,8 @@ def _tree_bytes(root: Path) -> int:
             raise CoreFixtureError("linked_task_evidence_refused")
         if path.is_file():
             total += path.stat().st_size
+        elif not path.is_dir():
+            raise CoreFixtureError("unsupported_task_evidence_entry")
     return total
 
 
@@ -285,7 +298,7 @@ class CoreProductionAdapter:
         return max(1, int(remaining))
 
     def call(self, function: str, *values):
-        if not re.fullmatch(r"core_[a-z_]+", function):
+        if not re.fullmatch(r"core_(?:(?:c[34]_)?[a-z_]+|capture_c4_trigger)", function):
             raise CoreFixtureError("invalid_core_lifecycle_operation")
         proc = subprocess.Popen(["bash", "-c", 'source scripts/m2a2_core_infra.sh; ' + function + ' "$@"',
                                  "core-adapter", *map(str, values)], cwd=ROOT,
@@ -379,6 +392,10 @@ class CoreProductionAdapter:
             "clickhouse_max_inflight_requests": 1, "batch_size_records": 1000,
             "batch_max_bytes": 8388608, "flush_interval_ms": 500, "metrics_port": 19194,
             "clickhouse_timeout_ms": manifest["parameters"].get("clickhouse_timeout_ms", 30000)}
+        if getattr(self.args, "comparison_policy", "fixed") == "adaptive":
+            processor_config.update(batch_policy="adaptive", adaptive_min_records=4,
+                                    adaptive_initial_records=8, adaptive_max_records=1000,
+                                    adaptive_rss_low_bytes=167772160, adaptive_rss_high_bytes=230686720)
         if manifest["scenario"] == "c3" and manifest["parameters"]["apply_fault"]:
             processor_config["clickhouse_url"] = "http://127.0.0.1:18127"
         kafka_config = {"version": "7.6.0", "heap_mib": 256, "network_threads": 1,
@@ -409,6 +426,12 @@ class CoreProductionAdapter:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        if manifest["scenario"] in ("c3", "c4"):
+            record = reviewed_fault_record(registration)
+            fd = os.open(self.evidence / "fault-review.json",
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(record)
         for source in (registration, registration.with_suffix(registration.suffix + ".approval.json"), limits_path):
             if source.is_symlink() or not source.is_file():
                 raise CoreFixtureError("registration_or_rehearsal_provenance_file_missing")
@@ -427,7 +450,8 @@ class CoreProductionAdapter:
                   self.scenario, int(self.parameters.get("apply_fault", False)),
                   self.parameters.get("response_hold_ms", 0),
                   self.parameters.get("hold_after_request_count", 1),
-                  self.parameters.get("clickhouse_timeout_ms", 30000))
+                  self.parameters.get("clickhouse_timeout_ms", 30000),
+                  getattr(self.args, "comparison_policy", "fixed"))
 
     def start_sampler(self):
         self.call("core_start_sampler", self.task_id, self.root, self.evidence,
@@ -493,10 +517,23 @@ class CoreProductionAdapter:
             self.sender_progress.append(dict(receipt))
 
     def capture_c4_trigger(self, manifest):
-        with self.progress_lock:
-            progress = list(self.sender_progress)
-        if not progress:
-            raise CoreFixtureError("C4 trigger reached before any completed sender disposition")
+        self.call("core_capture_c4_trigger", self.task_id, self.root, self.evidence,
+                  self.args.rawobserver, self.args.topicid, self.args.groupoffset)
+        with (self.evidence / "c4-broker-before.jsonl").open() as stream:
+            broker = c4._broker_members(manifest, [json.loads(line) for line in stream],
+                                        self.task_id, require_complete=False)
+        # An ACK can arrive after the broker observation. Join only the
+        # captured prefix to completed receipts. Later offers stay in the
+        # final sender report and are never inferred to be in this prefix.
+        deadline = time.monotonic() + min(2.0, self.remaining())
+        while True:
+            with self.progress_lock:
+                progress = [row for row in self.sender_progress if row["event_id"] in broker]
+            if {row["event_id"] for row in progress} == broker.keys():
+                break
+            if time.monotonic() >= deadline:
+                raise CoreFixtureError("C4 broker prefix acknowledgement evidence incomplete")
+            time.sleep(0.01)
         receipt_path = self.root / "c4-offers-at-trigger.jsonl"
         raw = b"".join((json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n").encode()
                         for row in progress)
@@ -509,8 +546,6 @@ class CoreProductionAdapter:
         fd = os.open(retained, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as stream:
             stream.write(raw); stream.flush(); os.fsync(stream.fileno())
-        self.call("core_capture_c4_trigger", self.task_id, self.root, self.evidence,
-                  self.args.rawobserver, self.args.topicid, self.args.groupoffset)
         # This helper independently verifies actual broker payloads, HTTP ACKs,
         # ledger identities and the committed frontier before stopping storage.
         self.call("core_c4_run_outage", self.task_id, self.root, self.evidence,
@@ -528,17 +563,13 @@ class CoreProductionAdapter:
             if type(count) is not int:
                 raise CoreFixtureError("C4 live durable-source observation malformed")
             if count >= threshold:
-                self.call("core_frontiers", self.task_id, self.root, self.evidence,
-                          self.args.topicid, self.args.groupoffset)
-                frontier = _json(self.evidence / "frontier-current.json")
+                frontier = json.loads(self.call("core_c4_raw_frontier", self.task_id, self.root,
+                                               self.args.topicid, self.args.groupoffset))
                 rows = [row for row in frontier.get("frontiers", [])
                         if isinstance(row, dict) and row.get("topic") == self.task_id + ".raw"]
                 if len(rows) != 1 or type(rows[0].get("committed_next_offset")) is not int:
                     raise CoreFixtureError("C4 live committed-frontier observation malformed")
                 if rows[0]["committed_next_offset"] >= threshold:
-                    # Let any in-flight authenticated ACK become part of the
-                    # exact trigger-time receipt set before capturing the prefix.
-                    time.sleep(0.1)
                     self.capture_c4_trigger(manifest)
                     return
             if sender_finished.is_set():
@@ -560,7 +591,8 @@ class CoreProductionAdapter:
             return c3.verify_proxy_run(rows, sender_report, self.task_id,
                 hold_ms=manifest["parameters"]["response_hold_ms"],
                 hold_after=manifest["parameters"]["hold_after_request_count"],
-                request_timeout_ms=manifest["parameters"]["clickhouse_timeout_ms"])
+                request_timeout_ms=manifest["parameters"]["clickhouse_timeout_ms"],
+                require_retry=True)
         return c3.verify_proxy_run([], sender_report, self.task_id, hold_ms=0,
             hold_after=manifest["parameters"]["hold_after_request_count"],
             request_timeout_ms=manifest["parameters"]["clickhouse_timeout_ms"])
@@ -582,7 +614,19 @@ class CoreProductionAdapter:
         report = c4.verify_outage_and_recovery(trigger, outage, during, final_sources,
             final_frontier, [json.loads(line) for line in
                 (self.evidence / "broker-records.jsonl").read_text().splitlines()], physical,
-            self.task_id, _json(self.evidence / "manifest-input.json"))
+            self.task_id, manifest)
+        drain = _json(self.evidence / "drain-result.json")
+        if (drain.get("task_id") != self.task_id or drain.get("drained") is not True or
+                type(drain.get("completed_unix_ns")) is not int or
+                drain["completed_unix_ns"] < outage["restart_ready_unix_ns"]):
+            raise CoreFixtureError("C4 verified drain is missing or predates restart readiness")
+        restart_to_drain_ns = drain["completed_unix_ns"] - outage["restart_started_unix_ns"]
+        if restart_to_drain_ns <= 0:
+            raise CoreFixtureError("C4 restart-to-verified-drain observation is empty")
+        report["readiness_to_verified_drain_ns"] = (drain["completed_unix_ns"] -
+                                                    outage["restart_ready_unix_ns"])
+        report["reprocessed_sources_per_second_restart_to_verified_drain"] = (
+            report["replayed_outstanding_sources"] * 1e9 / restart_to_drain_ns)
         path = self.evidence / "c4-recovery-evaluation.json"
         path.write_text(json.dumps(report, sort_keys=True, separators=(",", ":")) + "\n")
         path.chmod(0o600)
@@ -591,10 +635,13 @@ class CoreProductionAdapter:
     def cleanup(self):
         if self.created and self.root.exists():
             secrets = []
-            for path in self.root.rglob("*"):
-                if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
-                    continue
-                if path.suffix in (".password", ".properties", ".conf", ".env") or path.name == "api.header":
+            collection_failed = False
+            try:
+                for path in self.root.rglob("*"):
+                    if path.suffix not in (".password", ".properties", ".conf", ".env") and path.name != "api.header":
+                        continue
+                    if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+                        raise CoreFixtureError("unsafe_task_credential_input")
                     raw = path.read_bytes()
                     for value in re.findall(rb"(?i)(?:password|Bearer)\s*[=: ]\s*([^\s;\"']+)", raw):
                         if value:
@@ -603,6 +650,10 @@ class CoreProductionAdapter:
                         token = raw.strip()
                         if token:
                             secrets.append(token)
+            except (OSError, CoreFixtureError):
+                # Resource release must still be attempted when a credential
+                # file has disappeared or cannot safely be inspected.
+                collection_failed = True
             cleanup_error = None
             try:
                 self.call("core_cleanup", self.task_id, self.evidence)
@@ -612,28 +663,56 @@ class CoreProductionAdapter:
                 cleanup_error = exc
             try:
                 for path in self.evidence.rglob("*"):
-                    if path.is_symlink() or not path.is_file():
+                    if path.is_symlink():
                         raise CoreFixtureError("linked_cleanup_evidence_refused")
+                    if path.is_dir():
+                        continue
+                    if not path.is_file():
+                        raise CoreFixtureError("unsupported_cleanup_evidence_entry")
                     if path.stat().st_size > self.limits["evidence_cap_bytes"]:
                         raise CoreFixtureError("cleanup_evidence_file_cap_exceeded")
                     raw = path.read_bytes()
                     for secret in secrets:
                         raw = raw.replace(secret, b"[REDACTED]")
+                    # JSON diagnostics may contain credentials that were not
+                    # present in the task's credential files. Preserve valid
+                    # JSON while masking escaped string values as well.
+                    raw = re.sub(rb'(?i)("password"\s*:\s*)"(?:\\.|[^"\\])*"',
+                                 rb'\1"[REDACTED]"', raw)
                     raw = re.sub(rb"(?i)(password\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s;]+)",
                                  rb"\1[REDACTED]", raw)
                     if raw != path.read_bytes():
                         path.write_bytes(raw); path.chmod(0o600)
                     if any(secret in raw for secret in secrets):
                         raise CoreFixtureError("credential_value_retained_in_evidence")
+                if collection_failed:
+                    raise CoreFixtureError("task_credential_inventory_unverified")
                 self.evidence.joinpath("core-credential-redaction.json").write_text(
                     json.dumps({"version": 1, "task_id": self.task_id, "status": "PASS",
                                 "credential_values_found_after_redaction": 0}, sort_keys=True) + "\n")
                 self.evidence.joinpath("core-credential-redaction.json").chmod(0o600)
-            except Exception:
+            except Exception as exc:
+                # Never retain exception text here: filesystem errors can include
+                # paths or credential material. Keep only bounded allowlisted
+                # failure categories so the next artifact is diagnostic and safe.
+                reason = "cleanup_evidence_processing_failed"
+                if isinstance(exc, CoreFixtureError):
+                    allowed_reasons = {
+                        "linked_cleanup_evidence_refused",
+                        "task_credential_inventory_unverified",
+                        "unsupported_cleanup_evidence_entry",
+                        "cleanup_evidence_file_cap_exceeded",
+                        "credential_value_retained_in_evidence",
+                    }
+                    if str(exc) in allowed_reasons:
+                        reason = str(exc)
+                elif isinstance(exc, OSError):
+                    reason = "cleanup_evidence_io_failed"
                 try:
                     self.evidence.joinpath("core-credential-redaction.json").write_text(
                         json.dumps({"version": 1, "task_id": self.task_id, "status": "FAIL",
-                                    "credential_values_found_after_redaction": "unknown"},
+                                    "credential_values_found_after_redaction": "unknown",
+                                    "failure_reason": reason},
                                    sort_keys=True) + "\n")
                     self.evidence.joinpath("core-credential-redaction.json").chmod(0o600)
                 except OSError:
@@ -815,7 +894,8 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
         outcome["status"] = "FAIL"
         outcome["failed_stage"] = outcome.pop("active_stage", "validation")
         outcome["error_type"] = type(exc).__name__
-        outcome["reason"] = str(exc)[:400]
+        outcome["reason"] = (str(exc)[:400] if isinstance(exc, CoreFixtureError)
+                             else "task_operation_failed")
     finally:
         if created:
             try:
@@ -837,11 +917,14 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
                 outcome["cleanup_error"] = str(exc)[:200]
                 outcome["status"] = "FAIL"
         try:
+            evidence_cap = (getattr(ops, "limits", {}) or {}).get("evidence_cap_bytes", MAX_TASK_EVIDENCE)
+            if _tree_bytes(evidence) > evidence_cap:
+                raise CoreFixtureError("registered_task_evidence_cap_exceeded")
             inventory = []
             for item in sorted(evidence.rglob("*")):
                 if item.is_symlink():
                     raise CoreFixtureError("linked_task_evidence_refused")
-                if item.is_file() and item.name != "evidence-inventory.json":
+                if item.is_file() and item != evidence / "evidence-inventory.json":
                     inventory.append({"path": item.relative_to(evidence).as_posix(),
                                       "bytes": item.stat().st_size,
                                       "sha256": hashlib.sha256(item.read_bytes()).hexdigest()})
@@ -872,13 +955,15 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
                        "status": "FAIL", "reason": "bounded_outcome_exceeded"}
             encoded = (json.dumps(outcome, sort_keys=True, separators=(",", ":")) + "\n").encode()
         cap = (getattr(ops, "limits", {}) or {}).get("evidence_cap_bytes", MAX_TASK_EVIDENCE)
-        if _tree_bytes(evidence) + len(encoded) > cap:
+        if outcome.get("retained_evidence_bytes_before_outcome", cap) + len(encoded) > cap:
             outcome = {"version": 1, "task_id": task_id, "classification": "rehearsal_only",
                        "status": "FAIL", "reason": "registered_task_evidence_cap_exceeded_including_outcome",
                        "cleanup": outcome.get("cleanup")}
             encoded = (json.dumps(outcome, sort_keys=True, separators=(",", ":")) + "\n").encode()
         path = evidence / "outcome.json"
-        path.write_bytes(encoded); path.chmod(0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
     return outcome
 
 
@@ -891,6 +976,7 @@ def main(argv=None):
                         help="unique isolated task ID; separate from matched source run ID")
     parser.add_argument("--registration", type=Path, required=True)
     parser.add_argument("--limits", type=Path, required=True)
+    parser.add_argument("--comparison-policy", choices=("fixed", "adaptive"), default="fixed")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--source-revision", required=True)
@@ -911,12 +997,17 @@ def main(argv=None):
         path = getattr(args, name)
         if not path.is_absolute() or path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
             parser.error("unsafe or missing production binary: " + name)
+    if args.comparison_policy == "adaptive" and not (
+            (args.scenario, args.condition) == ("c2b", "keys-256") or args.scenario == "c4"):
+        parser.error("adaptive comparison requires the representative keys-256 workload or registered C4 recovery")
     manifest = _json(args.manifest)
     if (manifest.get("scenario") != args.scenario or manifest.get("condition") != args.condition or
             manifest.get("run") != args.run or manifest.get("source_revision") != args.source_revision):
         parser.error("manifest task/scenario/source binding mismatch")
     ops = CoreProductionAdapter(args, args.task_id, args.evidence, {})
     try:
+        if args.scenario in ("c3", "c4"):
+            reviewed_fault_record(args.registration)
         ops.limits = validate_limits(args.limits, manifest)
         result = run_task(manifest, args.registration, args.limits, args.evidence, ops,
                           task_id=args.task_id)

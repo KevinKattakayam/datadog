@@ -2,9 +2,15 @@
 # Sourced only after m1b_ci_offset_commit.sh has created a secured task broker,
 # ClickHouse schema, ACLs and one acknowledged source record.
 ulimit -c 0
+recovery_policy=${M1B_RECOVERY_BATCH_POLICY:-fixed}
+[[ "$recovery_policy" == fixed || "$recovery_policy" == adaptive ]] || exit 2
+printf '%s\n' "$recovery_policy" > "$evidence_dir/recovery-batch-policy.txt"
 start_recovery_processor() {
   local label=$1 clickhouse_port=$2 failpoint=${3:-}
-  env KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$clickhouse_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_FAILPOINT="$failpoint" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 75 --address-gib 2 --reserve-gib 2 --rss-mib 256 --status-file "$evidence_dir/processor-$label-status.json" -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
+  env PROCESSOR_BATCH_POLICY="$recovery_policy" PROCESSOR_ADAPTIVE_MIN_RECORDS=1 \
+    PROCESSOR_ADAPTIVE_INITIAL_RECORDS=1 PROCESSOR_ADAPTIVE_MAX_RECORDS=1 \
+    PROCESSOR_ADAPTIVE_RSS_LOW_BYTES=167772160 PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES=230686720 \
+    KAFKA_BOOTSTRAP_SERVERS="localhost:$kafka_port" KAFKA_TOPIC_RAW="$topic" KAFKA_TOPIC_ALERTS="$alerts" KAFKA_TOPIC_DLQ="$dlq" KAFKA_CONSUMER_GROUP="$group" CLICKHOUSE_URL="http://127.0.0.1:$clickhouse_port" CLICKHOUSE_USER=m1b CLICKHOUSE_PASSWORD=m1b_local_only PROCESSOR_EVENT_LEDGER_V2=true PROCESSOR_TRUSTED_WRITER_ACL_VERIFIED=true PROCESSOR_FAILPOINT="$failpoint" PROCESSOR_METRICS_PORT=19194 PROCESSOR_BATCH_SIZE=1 PROCESSOR_FLUSH_INTERVAL_MS=200 RUST_LOG=info python3 scripts/run_bounded.py --timeout 75 --address-gib 2 --reserve-gib 2 --rss-mib 256 --status-file "$evidence_dir/processor-$label-status.json" -- "$processor_bin" > "$evidence_dir/processor-$label.txt" 2>&1 &
   processor_pid=$!
   m1b_register_runner "$processor_pid" "$evidence_dir/processor-$label-status.json"
   # The crash failpoint may abort immediately after a durable write. Its

@@ -10,6 +10,10 @@ on:
         required: true
         type: boolean
         default: false
+      expected_revision:
+        description: Full SHA from the successful compatibility run for C2a/C2b
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -45,7 +49,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libcurl4-openssl-dev libsasl2-dev
           pkg-config --exists openssl libcurl libsasl2
       - name: Static admission and source provenance
+        env:
+          EXECUTE_REHEARSALS: ${{ github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
         run: |
+          set -euo pipefail
+          if [ "$EXECUTE_REHEARSALS" = true ]; then
+            test "$GITHUB_SHA" = "$EXPECTED_REVISION"
+          fi
           mkdir -p core-artifacts/{metadata,tests,build,compatibility,rehearsal}
           git rev-parse HEAD > core-artifacts/metadata/source-revision.txt
           git status --porcelain=v1 > core-artifacts/metadata/source-status.txt
@@ -68,6 +79,7 @@ jobs:
             .github/workflows/m2a2-core-rehearsal.yml > core-artifacts/metadata/harness-sha256.txt
           python3 scripts/resource_preflight.py static > core-artifacts/metadata/static-admission.json
           cat core-artifacts/metadata/static-admission.json
+          python3 scripts/m1c_benchmark_integrity.py core-artifacts/metadata/historical-benchmarks.json
       - name: Host-only core, sampler, C1 and accepted compatibility regressions
         id: host
         timeout-minutes: 25
@@ -115,22 +127,31 @@ jobs:
             scripts.test_m1b_process_lifecycle scripts.test_m1b_security
             scripts.test_m2a2_smoke scripts.test_docker_admission_probe
           )
-          python3 -m unittest -v "${modules[@]}" > core-artifacts/tests/host-tests.txt 2>&1
-          cat core-artifacts/tests/host-tests.txt
-          bash -n scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh \
+          python3 -m unittest -v "${modules[@]}" 2>&1 | tee core-artifacts/tests/host-tests.txt
+          for file in scripts/m1b_ci_cleanup.sh scripts/m1b_ci_kafka_auth.sh \
             scripts/m2a2_c1_infra.sh scripts/m2a2_core_infra.sh \
-            scripts/m2a2_ci_smoke.sh scripts/m1c_ci_broker_rollup.sh
+            scripts/m2a2_ci_smoke.sh scripts/m1c_ci_broker_rollup.sh; do
+            bash -n "$file"
+          done
       - name: Admitted Go and Rust unit suites and reducer build
         id: units
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          python3 scripts/resource_preflight.py go > core-artifacts/tests/go-admission.json
-          (cd ingestor && go test -p 1 -count=1 ./...)
-          (cd sdk/go && go test -p 1 -count=1 ./...)
-          (cd tools/m1c-reducer && go test -p 1 -count=1 ./...)
+          failed=0
+          for module in ingestor sdk/go tools/m1c-reducer; do
+            label=${module//\//-}
+            if python3 scripts/resource_preflight.py go > "core-artifacts/tests/go-$label-admission.json"; then
+              (cd "$module" && go test -mod=readonly -p 1 -count=1 -json ./...) 2>&1 \
+                | tee "core-artifacts/tests/go-$label.jsonl" || failed=1
+            else
+              failed=1
+            fi
+          done
           python3 scripts/resource_preflight.py rust-full > core-artifacts/tests/rust-admission.json
-          (cd processor && cargo test --locked -j 1 -- --test-threads=1)
+          (cd processor && cargo test --locked -j 1 -- --test-threads=1) 2>&1 \
+            | tee core-artifacts/tests/rust-tests.txt
+          exit "$failed"
       - name: Build production and evidence binaries once
         id: build
         timeout-minutes: 45
@@ -164,7 +185,6 @@ jobs:
           M1C_REDUCER_BIN: ${{ github.workspace }}/core-build/reducer
         run: |
           set -euo pipefail
-          mkdir -p core-artifacts/compatibility/c5
           mkdir -p core-artifacts/compatibility/c5
           bash scripts/m1c_ci_broker_rollup.sh \
             "$GITHUB_WORKSPACE/core-build/processor" "$GITHUB_WORKSPACE/core-build/ingestor" \
@@ -237,8 +257,63 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  package-validation:
+    if: ${{ github.ref == 'refs/heads/validation/m2a2-core-harness-prep' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.2
+      - name: Validate deployment configuration and monitoring rules
+        run: |
+          set -euo pipefail
+          mkdir -p package-artifacts "$RUNNER_TEMP/core-promtool"
+          git rev-parse HEAD > package-artifacts/source-revision.txt
+          python3 scripts/resource_preflight.py static > package-artifacts/static-admission.json
+          make helm-lint
+          helm template obs helm/observability-pipeline > package-artifacts/helm-default.yaml
+          helm template obs helm/observability-pipeline --set processor.config.batchPolicy=adaptive \
+            > package-artifacts/helm-adaptive.yaml
+          docker compose --env-file /dev/null config --quiet
+          python3 -m json.tool infra/grafana/dashboards/pipeline.json >/dev/null
+          archive=prometheus-2.51.0.linux-amd64
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v2.51.0/$archive.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/core-promtool" "$archive/promtool"
+          PATH="$RUNNER_TEMP/core-promtool:$PATH" make rules-test | tee package-artifacts/prometheus-rules.txt
+      - name: Build and identify both application images
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          mkdir -p package-artifacts
+          failed=0
+          for service in ingestor processor; do
+            tag="replaylens-$service:$GITHUB_SHA"
+            if python3 scripts/resource_preflight.py stack > "package-artifacts/$service-image-admission.json"; then
+              if docker build --iidfile "package-artifacts/$service-image-id.txt" -t "$tag" "$service" 2>&1 \
+                  | tee "package-artifacts/$service-image-build.txt"; then
+                docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag"
+              else
+                failed=1
+              fi
+            else
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m2a2-core-packages-${{ github.run_id }}
+          path: package-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
   rehearsal:
-    needs: host-and-compatibility
+    needs: [host-and-compatibility, package-validation]
     if: ${{ github.ref == 'refs/heads/validation/m2a2-core-harness-prep' && github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
     runs-on: ubuntu-24.04
     timeout-minutes: 220
@@ -303,12 +378,28 @@ jobs:
             --groupoffset core-build/groupoffset --rawobserver core-build/rawobserver \
             --reducer core-build/reducer
       - name: Retain bounded rehearsal artifacts on success or failure
+        id: artifact-safety
         if: always()
         run: |
           set -euo pipefail
           python3 - core-artifacts/rehearsal 352 <<'PY'
-          import pathlib, sys
+          import json, pathlib, sys
           root = pathlib.Path(sys.argv[1]); cap = int(sys.argv[2]) * 1024 * 1024
+          for task in (root / 'tasks').glob('*'):
+              if not task.is_dir() or task.is_symlink():
+                  raise SystemExit('invalid rehearsal task directory')
+              # Only a task that never reached service startup emits no
+              # credential-bearing runtime diagnostics.
+              nonruntime = {'manifest.json', 'manifest-input.json', 'outcome.json', 'evidence-inventory.json'}
+              if any(item.name not in nonruntime for item in task.iterdir()):
+                  receipt = task / 'core-credential-redaction.json'
+                  if (receipt.is_symlink() or not receipt.is_file()
+                      or receipt.stat().st_size > 8192):
+                      raise SystemExit('missing credential redaction receipt')
+                  data = json.loads(receipt.read_bytes())
+                  if (data.get('status') != 'PASS' or data.get('task_id') != task.name
+                      or data.get('credential_values_found_after_redaction') != 0):
+                      raise SystemExit('credential redaction gate failed')
           total = 0
           for path in root.rglob('*'):
               if path.is_symlink(): raise SystemExit('linked rehearsal artifact refused')
@@ -317,7 +408,7 @@ jobs:
           print(f'rehearsal_artifact_bytes={total} cap_bytes={cap}')
           PY
       - name: Upload bounded rehearsal artifacts on success or failure
-        if: always()
+        if: always() && steps.artifact-safety.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: m2a2-core-rehearsal-${{ github.run_id }}

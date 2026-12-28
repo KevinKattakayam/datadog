@@ -21,7 +21,7 @@ class C4MembershipTests(unittest.TestCase):
                      "value": 1, "tags": {"shape": "fixed"}}]
         params = {"outage_seconds": 10, "durable_source_count": 512,
                   "outstanding_membership_rule": "acknowledged-minus-durable-at-trigger-v1",
-                  "retry_delays_ms": [100, 500], "apply_fault": True,
+                  "frontier_sample_interval_ms": 500, "apply_fault": True,
                   "payload_templates": payloads, "payload_template_indices": [0] * 1024}
         reg = {"status": "registered", "approval_status": "approved",
                "approval_record_sha256": "0" * 64, "manifest_format": manifests.MANIFEST_FORMAT,
@@ -95,6 +95,13 @@ class C4MembershipTests(unittest.TestCase):
         self.assertEqual(self.trigger["log_end_next_offset"], self.trigger_end)
         self.assertNotEqual(expected, {row["event_id"] for row in self.records[512:self.trigger_end]})
 
+    def test_durable_uncommitted_attempt_is_distinct_from_missing_durability(self):
+        ident = next(ident for ident, offset in self.offset_by_id.items() if offset == 512)
+        trigger = c4.prepare_trigger(self.manifest, self.receipts, self.broker[:self.trigger_end],
+                                     self.durable + [self._ledger_row(ident, 512)], self.frontier, TASK)
+        self.assertEqual(trigger["durable_uncommitted_event_ids"], [ident])
+        self.assertNotIn(ident, trigger["outstanding_event_ids"])
+
     def test_trigger_rejects_wrong_frontier_or_incomplete_prefix(self):
         bad = json.loads(json.dumps(self.frontier))
         bad["frontiers"][0]["committed_next_offset"] = 513
@@ -117,8 +124,8 @@ class C4MembershipTests(unittest.TestCase):
     def test_outage_allows_log_end_growth_but_not_commit_advance_and_replays_exact_membership(self):
         start, end = 1_000_000_000, 11_000_000_000
         restart_started = 2_000_000_000_000
-        outage = {"task_id": TASK, "container_id": "f" * 64,
-                  "removed": False, "same_container_restarted": True,
+        outage = {"task_id": TASK, "container_id": "f" * 64, "status": "OUTAGE_CAPTURED",
+                  "removed": False, "same_container_restarted": True, "frontier_sample_interval_ms": 500,
                   "outage_started_monotonic_ns": start, "outage_ended_monotonic_ns": end,
                   "restart_started_unix_ns": restart_started,
                   "restart_ready_unix_ns": restart_started + 1_000_000_000}
@@ -140,9 +147,16 @@ class C4MembershipTests(unittest.TestCase):
             final_frontier, self.broker, physical_attempts, TASK, self.manifest)
         self.assertEqual(report["status"], "REPLAY_MEMBERSHIP_PASS")
         self.assertEqual(report["replayed_outstanding_sources"], 512)
+        self.assertEqual(report["restart_readiness_ns"], 1_000_000_000)
+        self.assertEqual(report["backlog_sources_at_last_stopped_sample"], 288)
         with self.assertRaises(c4.C4EvidenceError):
             c4.verify_outage_and_recovery(self.trigger, outage, during, final_durable[:-1],
                 final_frontier, self.broker, physical_attempts, TASK, self.manifest)
+        pre_restart = [dict(row, written_at_ms=restart_started // 1_000_000 - 1)
+                       for row in physical_attempts]
+        with self.assertRaisesRegex(c4.C4EvidenceError, "not_reprocessed_after_restart"):
+            c4.verify_outage_and_recovery(self.trigger, outage, during, final_durable,
+                final_frontier, self.broker, pre_restart, TASK, self.manifest)
 
 
 if __name__ == "__main__":

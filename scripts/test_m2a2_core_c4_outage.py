@@ -56,6 +56,20 @@ class C4OutageControllerTests(unittest.TestCase):
         self.assertEqual(commands.count(["docker", "stop", "--time", "1", ident]), 1)
         self.assertEqual(commands.count(["docker", "start", ident]), 1)
 
+    def test_readiness_delay_does_not_extend_stopped_interval(self):
+        task, ident, _state, _commands, clock, frontier, run, observe = self.setup_controller()
+
+        def slow_ready(*_):
+            clock.sleep(7)
+            return True
+
+        report = outage.run_outage(task, ident, frontier, observe, wait_ready=slow_ready,
+                                   run=run, clock=clock, sleep=clock.sleep, sample_interval_seconds=0.5)
+        self.assertEqual(report["frontier_sample_interval_ms"], 500)
+        self.assertEqual(report["outage_ended_monotonic_ns"] -
+                         report["outage_started_monotonic_ns"], 10_000_000_000)
+        self.assertEqual(clock() - report["outage_ended_monotonic_ns"], 7_000_000_000)
+
     def test_frontier_change_fails_but_still_restarts_container(self):
         task, ident, state, _commands, clock, frontier, run, observe = self.setup_controller(changed=True)
         with self.assertRaises(outage.OutageError) as caught:

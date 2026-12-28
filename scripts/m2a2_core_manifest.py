@@ -163,25 +163,24 @@ def _read_registration(path: Path, scenario: str, condition: str) -> tuple[dict,
                 type(p["clickhouse_timeout_ms"]) is not int or
                 p["clickhouse_timeout_ms"] != 30_000 or
                 p["clickhouse_timeout_ms"] <= p["response_hold_ms"] or
-                type(p["hold_after_request_count"]) is not int or p["hold_after_request_count"] < 1 or
+                type(p["hold_after_request_count"]) is not int or
+                not 1 <= p["hold_after_request_count"] <= 4096 or
                 type(p["apply_fault"]) is not bool or
                 not _valid_payload_templates(p["payload_templates"], p["payload_template_indices"], n)):
             raise RegistrationError("C3 requires a rehearsed response hold below the real client timeout")
     elif scenario == "c4":
         p = registration["parameters"]
         expected = {"outage_seconds", "durable_source_count", "outstanding_membership_rule",
-                    "retry_delays_ms", "apply_fault", "payload_templates", "payload_template_indices"}
+                    "frontier_sample_interval_ms", "apply_fault", "payload_templates", "payload_template_indices"}
         if (set(p) != expected or
                 p["outage_seconds"] != 10 or type(p["durable_source_count"]) is not int or
                 p["durable_source_count"] != 512 or
                 p["outstanding_membership_rule"] != "acknowledged-minus-durable-at-trigger-v1" or
-                not isinstance(p["retry_delays_ms"], list) or not p["retry_delays_ms"] or
-                len(p["retry_delays_ms"]) > 32 or
-                any(type(v) is not int or not 0 <= v <= 120_000 for v in p["retry_delays_ms"]) or
-                p["retry_delays_ms"] != sorted(p["retry_delays_ms"]) or
+                type(p["frontier_sample_interval_ms"]) is not int or
+                not 250 <= p["frontier_sample_interval_ms"] <= 1000 or
                 type(p["apply_fault"]) is not bool or
                 not _valid_payload_templates(p["payload_templates"], p["payload_template_indices"], n)):
-            raise RegistrationError("C4 requires the rehearsed outage, durable-count trigger, retry schedule and membership rule")
+            raise RegistrationError("C4 requires the rehearsed outage, durable-count trigger, sampling interval and membership rule")
     return registration, digest
 
 

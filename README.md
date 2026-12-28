@@ -169,3 +169,80 @@ See [Architecture](docs/ARCHITECTURE.md), [Failure Modes](docs/FAILURE_MODES.md)
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## V2 candidate operation
+
+The default processor policy is `fixed`. To try adaptive batching in an admitted
+development environment, set `PROCESSOR_BATCH_POLICY=adaptive` in the Compose
+environment. Direct launches use the same environment variable. Existing Helm
+deployments can use `processor.config.batchPolicy`. The minimum, initial, and
+maximum record targets default to 32, 128, and 1,000. Set
+`PROCESSOR_ADAPTIVE_MIN_RECORDS`, `PROCESSOR_ADAPTIVE_INITIAL_RECORDS`, and
+`PROCESSOR_ADAPTIVE_MAX_RECORDS` to tune them. The maximum must fit within
+`PROCESSOR_BATCH_SIZE`. The existing byte cap and timer still trigger flushes.
+
+Adaptive mode reduces its target after a slow write, retry, failure, or high
+batch byte occupancy. Four consecutive fast, full flushes allow a limited
+increase. The Linux RSS pause and resume watermarks default to 220 and 160 MiB
+and can be set with `PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES` and
+`PROCESSOR_ADAPTIVE_RSS_LOW_BYTES`. An unavailable sample selects the minimum
+batch and preserves any active pressure pause. Native Kafka queue settings
+are fetch targets. The container memory limit bounds total memory. If pressure
+persists after draining, inspect detector occupancy, the RSS sample, and
+ClickHouse status before tuning or restarting.
+
+The processor readiness endpoint requires a Kafka group assignment, access
+to ClickHouse, and a closed write circuit. Shutdown withdraws readiness and
+attempts a final flush and offset commit. After a failed drain, restart with the
+same group, topic, and persistent volumes so uncommitted offsets replay. Use
+the same procedure to return to `fixed`. For database changes, back up
+ClickHouse data and access metadata, retain the additive tables during binary
+rollback, and reconcile the last committed frontier and authoritative source
+membership before declaring recovery. [Ledger migration and rollback details](docs/v2/M1B_LEDGER.md)
+
+For credentialed launches, mount the ingestor key inventory and Kafka principal
+files read-only. The processor accepts `CLICKHOUSE_PASSWORD_FILE` in place of
+`CLICKHOUSE_PASSWORD`. Direct ingestor launches can set
+`INGESTOR_TLS_CERT_FILE` and `INGESTOR_TLS_KEY_FILE` to serve HTTPS with API-key
+authentication. Use separate Kafka principals and the existing SASL_SSL
+configuration for protected topics. The bundled ClickHouse client uses HTTP.
+Compose binds published ClickHouse ports to loopback but services on its bridge
+can still reach ClickHouse. In Helm, configure processor egress and restrict
+ingress on the ClickHouse deployment itself. The processor chart does not
+manage that database's ingress. Keep ClickHouse traffic private and restrict Grafana and
+operator ledger access to authorized operators. Tenant-facing database access
+requires separate server-side row policies. [Operational validation gates](docs/v2/CONSOLIDATED_VALIDATION_CHECKLIST.md)
+
+### OTLP gauge ingestion
+
+Send an OTLP/HTTP JSON `ExportMetricsServiceRequest` to `POST /v1/metrics` with
+the same Bearer credential as scalar ingestion. This adapter accepts scalar
+Gauge data points with finite doubles or integers within the exact binary64
+range and string, boolean, or integer attributes. It accepts uncompressed
+JSON and up to 1,000 points per request. Histograms, sums, protobuf, and gRPC
+are outside this adapter's supported subset. Existing scalar name, timestamp,
+and attribute limits apply. The authenticated tenant controls routing.
+
+Gauge identity uses the resource, scope, metric stream, and full OTLP
+timestamp within the tenant. Stored scalar timestamps retain second precision.
+A resend of the same point keeps its ID. Different values at the same stream
+and timestamp are conflicting attempts under the V2 ledger contract. HTTP
+200 means Kafka acknowledged all points in the export. A transient failure
+returns 503 so the client can retry the export. Physical duplicates remain
+possible. [Scalar event and durability contract](docs/v2/EVENT_CONTRACT.md)
+
+### Operational signals
+
+The Pipeline dashboard distinguishes Kafka-acknowledged records from committed
+dispositions and shows batch targets, buffered records, memory pressure, Kafka
+lag, retries, and DLQ traffic. The proposed disposition freshness objective is
+99% within five seconds over 30 days, measured from Kafka CreateTime to
+successful offset commit. The denominator includes committed DLQ dispositions with valid CreateTime
+timestamps. Missing, broker LogAppendTime, nonpositive, and future timestamps
+are excluded and counted separately. Records with no successful offset commit
+have no completed freshness sample. The recording rule has no ratio when the
+eligible denominator is zero. Use the DLQ and stalled-commit alerts alongside
+it. During replay, compare the group's
+committed-offset lag and commit rate with the expected source set. Those
+metrics describe progress, and the reconciliation evidence establishes
+correctness. [Freshness runbook](docs/runbooks/freshness.md)

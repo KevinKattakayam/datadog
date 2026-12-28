@@ -84,6 +84,19 @@ def evidence(root, rows=None):
 
 
 class ResourceSamplerTests(unittest.TestCase):
+    def test_comparison_histograms_and_transition_labels_are_valid_resource_series(self):
+        from m2_resource_evidence import series
+
+        values = series([
+            'processor_committed_batch_records_bucket{le="+Inf"} 4',
+            'processor_ledger_write_duration_seconds_bucket{le="0.25"} 3',
+            'processor_backpressure_transitions_total{action="pause"} 1',
+            'processor_dlq_messages_total{reason="oversized_payload"} 0',
+        ])
+        self.assertEqual(values[("processor_backpressure_transitions_total", 'action="pause"')], 1)
+        with self.assertRaisesRegex(ValueError, "unexpected resource metric labels"):
+            series(['processor_backpressure_transitions_total{action="unexpected"} 1'])
+
     def test_core_experiment_task_namespace_uses_existing_sampler(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'task-id.txt'

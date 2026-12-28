@@ -218,7 +218,7 @@ class CoreManifestTests(unittest.TestCase):
                     "value": 1, "tags": {"shape": "registered"}}]
         params = {"outage_seconds": 10, "durable_source_count": 512,
                   "outstanding_membership_rule": "acknowledged-minus-durable-at-trigger-v1",
-                  "retry_delays_ms": [100, 500], "payload_templates": payload,
+                  "frontier_sample_interval_ms": 500, "payload_templates": payload,
                   "payload_template_indices": [0] * 1024}
         c4 = self.generate("c4", "control", registration("c4", "control", params, apply_fault=False))
         c4["fault_schedule"] = {}
@@ -261,21 +261,21 @@ class CoreManifestTests(unittest.TestCase):
     def test_c4_binds_frontier_outstanding_set_and_ten_second_outage(self):
         params = {"outage_seconds": 10, "durable_source_count": 512,
                   "outstanding_membership_rule": "acknowledged-minus-durable-at-trigger-v1",
-                  "retry_delays_ms": [100, 500],
+                  "frontier_sample_interval_ms": 500,
                   "payload_templates": [{"name": "m2a2.core.scalar", "host": "m2-core-host",
                                          "unit": "count", "value": 1, "tags": {"shape": "registered"}}],
                   "payload_template_indices": [0] * 1024}
         control = self.generate("c4", "control", registration("c4", "control", params, apply_fault=False))
         treatment = self.generate("c4", "treatment", registration("c4", "treatment", params, apply_fault=True))
         self.assertTrue(core.validate_matched(control, treatment, self.registration_paths[("c4", "control")], self.registration_paths[("c4", "treatment")]))
-        bad = dict(params, retry_delays_ms=[500, 100])
+        bad = dict(params, frontier_sample_interval_ms=2000)
         with self.assertRaises(core.RegistrationError):
             self.generate("c4", "treatment", registration("c4", "treatment", bad, apply_fault=True))
 
     def test_c4_rejects_non_ten_second_outage(self):
         params = {"outage_seconds": 9, "durable_source_count": 512,
                   "outstanding_membership_rule": "acknowledged-minus-durable-at-trigger-v1",
-                  "retry_delays_ms": [100, 500],
+                  "frontier_sample_interval_ms": 500,
                   "payload_templates": [{"name": "m2a2.core.scalar", "host": "m2-core-host",
                                          "unit": "count", "value": 1, "tags": {"shape": "registered"}}],
                   "payload_template_indices": [0] * 1024}

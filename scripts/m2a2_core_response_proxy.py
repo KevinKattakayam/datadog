@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Bounded task-owned HTTP response hold for C3 storage-delay rehearsals.
+"""Bounded task-owned HTTP response fault for C3 rehearsals.
 
 This proxy forwards each request once and preserves the complete upstream
 status, end-to-end headers and body. A configured response delay begins only
 after the upstream has completed. It does not retry writes or synthesize a
-ClickHouse response.
+ClickHouse response. In acknowledgement-loss mode it closes the selected
+connection after the upstream confirms success.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import socket
 from socketserver import ThreadingMixIn
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 TASK = re.compile(r"m2a2-core-(?:c2a|c2b|c3|c4)-ci\.[A-Za-z0-9]{6}\Z")
 MAX_REQUEST = 4 << 20
@@ -31,7 +32,7 @@ MAX_RESPONSE = 8 << 20
 MAX_RECEIPTS = 1 << 20
 MAX_REQUESTS = 4096
 WORKERS = 4
-HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+HOP = {"connection", "expect", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade"}
 
 
@@ -49,6 +50,7 @@ class Config:
     hold_after: int
     timeout_ms: int
     receipts: Path
+    drop_ack: bool = False
 
 
 class CoreResponseProxy(ThreadingMixIn, HTTPServer):
@@ -88,13 +90,13 @@ class CoreResponseProxy(ThreadingMixIn, HTTPServer):
                 raise ProxyError("request_count_cap")
             return self.sequence
 
-    def next_eligible_sequence(self, target: str, body: bytes):
-        # Do not spend the registered fault on readiness SELECTs or unrelated
-        # ClickHouse calls. Only the processor's real durable ledger INSERT is
-        # eligible for a response hold.
-        from urllib.parse import unquote
-        probe = (unquote(target).lower().encode("utf-8", "replace") + b"\n" + body.lower())
-        if b"insert" not in probe or b"metric_event_attempts_v2" not in probe:
+    def next_eligible_sequence(self, target: str):
+        # The pinned ClickHouse client puts the INSERT statement in the query
+        # parameter. Arbitrary bytes in a RowBinary body cannot nominate a fault.
+        queries = parse_qs(urlsplit(target).query).get("query", [])
+        if len(queries) != 1 or not re.match(
+                r"(?i)^\s*INSERT\s+INTO\s+(?:`?observability`?\.)?"
+                r"`?metric_event_attempts_v2`?(?=\s|\(|$)", queries[0]):
             return None
         with self.lock:
             self.eligible_sequence += 1
@@ -135,7 +137,47 @@ class ProxyHandler(BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 
+    def _request_body(self):
+        transfer = self.headers.get_all("Transfer-Encoding", [])
+        lengths = self.headers.get_all("Content-Length", [])
+        if transfer:
+            if lengths or len(transfer) != 1 or transfer[0].lower() != "chunked":
+                raise ProxyError("invalid_request_framing")
+            body = bytearray()
+            while True:
+                line = self.rfile.readline(128)
+                if not re.fullmatch(rb"[0-9a-fA-F]{1,16}\r\n", line):
+                    raise ProxyError("invalid_chunk_size")
+                size = int(line, 16)
+                if size > MAX_REQUEST - len(body):
+                    raise ProxyError("request_size_cap")
+                if size == 0:
+                    if self.rfile.read(2) != b"\r\n":
+                        raise ProxyError("unexpected_chunk_trailers")
+                    return bytes(body)
+                chunk = self.rfile.read(size)
+                if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                    raise ProxyError("incomplete_request_body")
+                body.extend(chunk)
+        if not lengths and self.command == "GET":
+            return b""
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0]):
+            raise ProxyError("invalid_content_length")
+        size = int(lengths[0])
+        if size > MAX_REQUEST:
+            raise ProxyError("request_size_cap")
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ProxyError("incomplete_request_body")
+        return body
+
+    def do_GET(self):
+        self._forward()
+
     def do_POST(self):
+        self._forward()
+
+    def _forward(self):
         cfg = self.server.config
         started = time.monotonic_ns()
         seq = None
@@ -149,16 +191,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         result = "failed"
         try:
             seq = self.server.next_sequence()
-            raw_length = self.headers.get("Content-Length")
-            if raw_length is None or not raw_length.isdigit():
-                raise ProxyError("invalid_content_length")
-            request_size = int(raw_length)
-            if not 0 < request_size <= MAX_REQUEST:
-                raise ProxyError("request_size_cap")
-            request_body = self.rfile.read(request_size)
-            if len(request_body) != request_size:
-                raise ProxyError("incomplete_request_body")
-            eligible_seq = self.server.next_eligible_sequence(self.path, request_body)
+            self.connection.settimeout(cfg.timeout_ms / 1000)
+            request_body = self._request_body()
+            if self.command == "POST":
+                eligible_seq = self.server.next_eligible_sequence(self.path)
             headers = {}
             connection_tokens = {part.strip().lower() for part in
                                  self.headers.get("Connection", "").split(",")}
@@ -175,7 +211,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             upstream_deadline.daemon = True
             upstream_deadline.start()
             try:
-                connection.request("POST", path, body=request_body, headers=headers)
+                connection.request(self.command, path, body=request_body, headers=headers)
                 upstream = connection.getresponse()
                 upstream_status = upstream.status
                 response_headers = upstream.getheaders()
@@ -202,6 +238,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         except (ConnectionResetError, OSError):
                             raise ProxyError("client_cancelled")
                 hold_finished = time.monotonic_ns()
+                if cfg.drop_ack and upstream_status == 200:
+                    result = "ack_dropped"
+                    return
             self.send_response(upstream_status)
             blocked = {part.strip().lower() for key, value in response_headers
                        if key.lower() == "connection" for part in value.split(",")}
@@ -232,6 +271,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                        "hold_completed_monotonic_ns": hold_finished,
                        "response_completed_monotonic_ns": completed,
                        "request_bytes": len(request_body),
+                       "request_target_sha256": hashlib.sha256(self.path.encode()).hexdigest(),
                        "request_sha256": hashlib.sha256(request_body).hexdigest(),
                        "response_bytes": len(response_body),
                        "response_sha256": hashlib.sha256(response_body).hexdigest(),
@@ -248,7 +288,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 
 def load_config(task_id: str, root: Path, upstream: str, hold_ms: int,
-                hold_after: int, timeout_ms: int) -> Config:
+                hold_after: int, timeout_ms: int, drop_ack: bool = False) -> Config:
     if not TASK.fullmatch(task_id) or root != Path("/tmp") / task_id or root.is_symlink() or not root.is_dir():
         raise ProxyError("unsafe_task_identity")
     info = root.stat(follow_symlinks=False)
@@ -275,7 +315,7 @@ def load_config(task_id: str, root: Path, upstream: str, hold_ms: int,
     fd = os.open(receipts, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     return Config(task_id, root, parts.hostname, parts.port or 80,
-                  hold_ms, hold_after, timeout_ms, receipts)
+                  hold_ms, hold_after, timeout_ms, receipts, drop_ack)
 
 
 def main(argv=None):
@@ -286,11 +326,12 @@ def main(argv=None):
     parser.add_argument("--hold-ms", required=True, type=int)
     parser.add_argument("--hold-after", required=True, type=int)
     parser.add_argument("--request-timeout-ms", required=True, type=int)
+    parser.add_argument("--drop-ack", action="store_true")
     parser.add_argument("--listen-port", required=True, type=int)
     args = parser.parse_args(argv)
     try:
         config = load_config(args.task_id, args.task_root, args.upstream,
-                             args.hold_ms, args.hold_after, args.request_timeout_ms)
+                             args.hold_ms, args.hold_after, args.request_timeout_ms, args.drop_ack)
         if not 1 <= args.listen_port <= 65535:
             raise ProxyError("invalid_listen_port")
         server = CoreResponseProxy(("127.0.0.1", args.listen_port), config)

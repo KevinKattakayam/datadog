@@ -205,6 +205,7 @@ pub struct NativeQueueSample {
     pub partitions: u64,
     pub active_fetch_partitions: u64,
     pub max_partition_bytes: u64,
+    pub committed_lag: Option<u64>,
     pub configured_producer_queue_max_bytes: Option<u64>,
     pub generated_unix_seconds: u64,
     pub received_unix_seconds: u64,
@@ -236,26 +237,31 @@ pub fn parse_native_stats(raw: &[u8], role: NativeRole, topic: Option<&str>, now
     if generated == 0 || generated > now { return Err("invalid or future statistics generation time"); }
     let callback_delay = now - generated;
     if callback_delay > 30 { return Err("statistics callback delayed beyond freshness window"); }
-    let (records, bytes, partitions, active_fetch_partitions, max_partition_bytes, limit) = if role == NativeRole::Consumer {
+    let (records, bytes, partitions, active_fetch_partitions, max_partition_bytes, limit, committed_lag) = if role == NativeRole::Consumer {
         if stats.client_type != "consumer" { return Err("wrong statistics client type"); }
         let topic = stats.topics.get(topic.ok_or("missing configured topic")?).ok_or("configured topic absent from statistics")?;
         let mut records = 0u64;
         let mut bytes = 0u64;
         let mut max = 0u64;
         let mut active = 0u64;
+        let mut lag = Some(0u64);
         for part in topic.partitions.values() {
             let count = u64::try_from(part.fetchq_cnt).map_err(|_| "negative fetch queue count")?;
             records = records.checked_add(count).ok_or("fetch queue count overflow")?;
             bytes = bytes.checked_add(part.fetchq_size).ok_or("fetch queue bytes overflow")?;
             max = max.max(part.fetchq_size);
-            if part.fetch_state == "active" { active = active.checked_add(1).ok_or("active partition count overflow")?; }
+            if part.fetch_state == "active" {
+                active = active.checked_add(1).ok_or("active partition count overflow")?;
+                lag = lag.zip(u64::try_from(part.consumer_lag).ok())
+                    .and_then(|(sum, value)| sum.checked_add(value));
+            }
         }
-        (records, bytes, topic.partitions.len() as u64, active, max, None)
+        (records, bytes, topic.partitions.len() as u64, active, max, None, if active > 0 { lag } else { None })
     } else {
         if stats.client_type != "producer" { return Err("wrong statistics client type"); }
-        (stats.msg_cnt, stats.msg_size, 0, 0, 0, Some(stats.msg_size_max))
+        (stats.msg_cnt, stats.msg_size, 0, 0, 0, Some(stats.msg_size_max), None)
     };
-    Ok(NativeQueueSample { records, bytes, partitions, active_fetch_partitions, max_partition_bytes,
+    Ok(NativeQueueSample { records, bytes, partitions, active_fetch_partitions, max_partition_bytes, committed_lag,
         configured_producer_queue_max_bytes: limit, generated_unix_seconds: generated,
         received_unix_seconds: now, callback_delay_seconds: callback_delay })
 }
@@ -285,6 +291,10 @@ impl NativeObserver {
                 crate::metrics::NATIVE_QUEUE_CALLBACK_UNIX_SECONDS.with_label_values(labels).set(sample.received_unix_seconds as f64);
                 crate::metrics::NATIVE_QUEUE_CALLBACK_DELAY_SECONDS.with_label_values(labels).set(sample.callback_delay_seconds as f64);
                 if self.role == NativeRole::Consumer {
+                    crate::metrics::CONSUMER_LAG_AVAILABLE.set(if sample.committed_lag.is_some() { 1.0 } else { 0.0 });
+                    if let Some(lag) = sample.committed_lag {
+                        crate::metrics::CONSUMER_LAG.set(lag as f64);
+                    }
                     crate::metrics::NATIVE_FETCH_PARTITIONS.set(sample.partitions as f64);
                     crate::metrics::NATIVE_ACTIVE_FETCH_PARTITIONS.set(sample.active_fetch_partitions as f64);
                     crate::metrics::NATIVE_MAX_PARTITION_FETCH_BYTES.set(sample.max_partition_bytes as f64);
@@ -294,6 +304,9 @@ impl NativeObserver {
                 crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(labels).set(1.0);
             }
             Err(_) => {
+                if self.role == NativeRole::Consumer {
+                    crate::metrics::CONSUMER_LAG_AVAILABLE.set(0.0);
+                }
                 crate::metrics::NATIVE_QUEUE_AVAILABLE.with_label_values(&[self.role.label()]).set(0.0);
                 crate::metrics::NATIVE_STATS_ERRORS.with_label_values(&[self.role.label()]).inc();
             }
@@ -321,6 +334,26 @@ mod tests {
         let mut tags = Vec::with_capacity(4);
         tags.push((String::from("a"), String::from("b")));
         assert!(string_pairs(&tags).value().unwrap() >= 4 * size_of::<(String, String)>() as u64);
+    }
+
+    #[test]
+    fn committed_lag_requires_all_active_partitions_to_report_offsets() {
+        let mut stats = Statistics { client_type: "consumer".into(), time: 100, ..Default::default() };
+        let mut topic = Topic::default();
+        topic.partitions.insert(0, Partition {
+            fetch_state: "active".into(), consumer_lag: 25, ..Default::default()
+        });
+        topic.partitions.insert(1, Partition {
+            fetch_state: "active".into(), consumer_lag: 5, ..Default::default()
+        });
+        stats.topics.insert("raw".into(), topic);
+        let read = |stats: &Statistics| {
+            parse_native_stats(&serde_json::to_vec(stats).unwrap(),
+                               NativeRole::Consumer, Some("raw"), 100).unwrap()
+        };
+        assert_eq!(read(&stats).committed_lag, Some(30));
+        stats.topics.get_mut("raw").unwrap().partitions.get_mut(&1).unwrap().consumer_lag = -1;
+        assert_eq!(read(&stats).committed_lag, None);
     }
 
     #[test]

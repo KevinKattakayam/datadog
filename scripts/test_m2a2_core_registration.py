@@ -45,6 +45,16 @@ class CoreRegistrationBuilderTests(unittest.TestCase):
             self.assertEqual(manifest["approval_record_sha256"], reg["approval_record_sha256"])
             self.assertTrue(Path(task["registration"]).with_suffix(".json.approval.json").is_file())
 
+    def test_compares_two_registered_policies_on_the_same_offer_schedule(self):
+        with mock.patch.object(registration, "image_id", return_value="a" * 64):
+            path = registration.build(self.root / "comparison", self.binary_dir,
+                                      self.source_revision, "12345", "1", comparison=True)
+        tasks = run_plan.validate_comparison(path, self.source_revision)["tasks"]
+        self.assertEqual([task["comparison_policy"] for task in tasks], ["fixed", "adaptive"])
+        self.assertNotEqual(tasks[0]["task_id"], tasks[1]["task_id"])
+        inputs = [run_plan._json(Path(task["manifest"])) for task in tasks]
+        self.assertEqual(inputs[0]["records"], inputs[1]["records"])
+
     def test_refuses_existing_output_and_missing_binary(self):
         target = self.root / "already-there"
         target.mkdir(mode=0o700)

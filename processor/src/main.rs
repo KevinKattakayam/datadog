@@ -7,6 +7,7 @@
 // in one loop. There is no in-memory queue between "message consumed" and
 // "offset committed", so there is no window in which a crash loses data.
 
+mod adaptive;
 mod config;
 mod consumer;
 mod detector;
@@ -98,8 +99,10 @@ async fn main() -> Result<()> {
     // Spawn Prometheus metrics + health HTTP server
     let metrics_port = config.metrics_port;
     let writer_for_health = ch_writer.clone();
+    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], metrics_port))).await?;
+    let health_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
-        if let Err(e) = serve_metrics(metrics_port, writer_for_health).await {
+        if let Err(e) = serve_metrics(listener, writer_for_health, health_shutdown).await {
             error!(error = %e, "Metrics server failed");
         }
     });
@@ -131,28 +134,36 @@ async fn main() -> Result<()> {
 }
 
 /// Serve Prometheus metrics and health/readiness on HTTP.
-async fn serve_metrics(port: u16, writer: Arc<ClickHouseWriter>) -> Result<()> {
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = TcpListener::bind(addr).await?;
-
-    info!(addr = %addr, "Metrics endpoint listening");
+async fn serve_metrics(
+    listener: TcpListener,
+    writer: Arc<ClickHouseWriter>,
+    shutdown: watch::Receiver<bool>,
+) -> Result<()> {
+    let connections = Arc::new(tokio::sync::Semaphore::new(32));
 
     loop {
         let (stream, _) = listener.accept().await?;
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            continue;
+        };
         let io = TokioIo::new(stream);
         let writer = writer.clone();
+        let shutdown = shutdown.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = hyper::server::conn::http1::Builder::new()
+            let _permit = permit;
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder.keep_alive(false);
+            let serve = builder
                 .serve_connection(
                     io,
                     service_fn(move |req| {
                         let w = writer.clone();
-                        handle_metrics(req, w)
+                        let draining = *shutdown.borrow();
+                        handle_metrics(req, w, draining)
                     }),
-                )
-                .await
-            {
+                );
+            if let Ok(Err(e)) = tokio::time::timeout(std::time::Duration::from_secs(10), serve).await {
                 error!(error = %e, "Metrics connection error");
             }
         });
@@ -163,6 +174,7 @@ async fn serve_metrics(port: u16, writer: Arc<ClickHouseWriter>) -> Result<()> {
 async fn handle_metrics(
     req: Request<hyper::body::Incoming>,
     writer: Arc<ClickHouseWriter>,
+    draining: bool,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     match req.uri().path() {
         "/metrics" => {
@@ -186,11 +198,12 @@ async fn handle_metrics(
         }
         "/ready" => {
             // Readiness: can reach ClickHouse, circuit closed
-            let ch_ok = writer.health_check().await;
+            let ch_ok = !draining && writer.health_check().await;
             let circuit = writer.circuit_state();
             let closed = circuit == "closed";
 
-            if ch_ok && closed {
+            let joined = metrics::KAFKA_GROUP_READY.get() == 1.0;
+            if ch_ok && closed && joined {
                 Ok(Response::builder()
                     .status(200)
                     .header("Content-Type", "application/json")
@@ -198,8 +211,8 @@ async fn handle_metrics(
                     .unwrap())
             } else {
                 let body = format!(
-                    r#"{{"status":"not_ready","clickhouse":{},"circuit":"{}"}}"#,
-                    ch_ok, circuit
+                    r#"{{"status":"not_ready","clickhouse":{},"circuit":"{}","kafka_joined":{},"draining":{}}}"#,
+                    ch_ok, circuit, joined, draining
                 );
                 Ok(Response::builder()
                     .status(503)

@@ -74,7 +74,7 @@ def run_outage(task_id, container_id, initial_frontier, observe_frontier, *,
     if (not TASK.fullmatch(task_id) or not CONTAINER.fullmatch(container_id) or
             type(outage_seconds) is not int or outage_seconds != 10 or
             type(sample_interval_seconds) not in (int, float) or
-            not 0.25 <= sample_interval_seconds <= 2 or
+            not 0.25 <= sample_interval_seconds <= 1 or
             not isinstance(initial_frontier, dict) or not callable(observe_frontier) or
             not callable(wait_ready)):
         raise OutageError("unapproved_or_invalid_rehearsal_parameters")
@@ -149,10 +149,14 @@ def run_outage(task_id, container_id, initial_frontier, observe_frontier, *,
                 current = _inspect(container_id, task_id, run)
                 state = current.get("State") or {}
                 if not state.get("Running"):
+                    if outage_started:
+                        # The stopped interval ends when restart is requested.
+                        # Startup and readiness have separate wall-clock receipts.
+                        end_ns = clock()
+                    restart_started_unix_ns = time.time_ns()
                     start = run(["docker", "start", container_id], capture_output=True,
                                 text=True, timeout=20)
                     if start.returncode == 0:
-                        restart_started_unix_ns = time.time_ns()
                         current = _inspect(container_id, task_id, run)
                         state = current.get("State") or {}
                         ready = (wait_ready(task_id, container_id, 60)
@@ -164,8 +168,6 @@ def run_outage(task_id, container_id, initial_frontier, observe_frontier, *,
                             restart_ready_unix_ns = time.time_ns()
                     if not started_same:
                         error = error or "same_clickhouse_container_restart_failed"
-                    elif outage_started:
-                        end_ns = clock()
                 elif outage_started:
                     error = error or "clickhouse_restarted_outside_task_controller"
             except Exception as exc:
@@ -176,6 +178,7 @@ def run_outage(task_id, container_id, initial_frontier, observe_frontier, *,
               "outage_ended_monotonic_ns": end_ns,
               "restart_started_unix_ns": restart_started_unix_ns,
               "restart_ready_unix_ns": restart_ready_unix_ns,
+              "frontier_sample_interval_ms": round(sample_interval_seconds * 1000),
               "frontiers_during_outage": observations,
               "initial_frontier": initial_frontier,
               "status": "FAIL" if error or interrupted else "OUTAGE_CAPTURED",
@@ -240,13 +243,13 @@ def main(argv=None):
 
         def observe_frontier():
             command = ["bash", "-c",
-                'source scripts/m2a2_core_infra.sh; core_frontiers "$1" "$2" "$3" "$4" "$5"',
-                "c4-frontier", args.task_id, str(args.task_root), str(args.evidence),
+                'source scripts/m2a2_core_infra.sh; core_c4_raw_frontier "$1" "$2" "$3" "$4"',
+                "c4-frontier", args.task_id, str(args.task_root),
                 str(args.frontier_binary), str(args.offset_binary)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=15)
             if result.returncode:
                 raise OutageError("actual_kafka_frontier_observation_failed")
-            current = read_json(args.evidence / "frontier-current.json")
+            current = json.loads(result.stdout)
             rows = [row for row in current.get("frontiers", [])
                     if isinstance(row, dict) and row.get("topic") == args.task_id + ".raw"]
             if len(rows) != 1:
@@ -255,8 +258,8 @@ def main(argv=None):
 
         def wait_ready(task, _container, timeout):
             command = ["bash", "-c",
-                'source scripts/m2a2_core_infra.sh; core_wait_clickhouse "$1" "$2"',
-                "c4-ready", task, str(timeout)]
+                'source scripts/m2a2_core_infra.sh; core_wait_clickhouse "$1" "$2" "$3"',
+                "c4-ready", task, str(timeout), _container]
             try:
                 return subprocess.run(command, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, timeout=timeout + 2).returncode == 0
@@ -264,7 +267,8 @@ def main(argv=None):
                 return False
 
         outage = run_outage(args.task_id, args.container_id, stable, observe_frontier,
-            wait_ready=wait_ready, outage_seconds=manifest["parameters"]["outage_seconds"])
+            wait_ready=wait_ready, outage_seconds=manifest["parameters"]["outage_seconds"],
+            sample_interval_seconds=manifest["parameters"]["frontier_sample_interval_ms"] / 1000)
         retain_receipt(outage, args.task_root, args.task_root / "c4-outage.json")
         _write_evidence(args.evidence / "c4-outage.json", outage)
     except (OutageError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

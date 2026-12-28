@@ -114,15 +114,26 @@ spec:
                 secretKeyRef:
                   name: {{ $v.config.clickhouseCredentialsSecret | quote }}
                   key: username
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $v.config.clickhouseCredentialsSecret | quote }}
-                  key: password
+            - name: CLICKHOUSE_PASSWORD_FILE
+              value: /var/run/clickhouse-auth/password
             - name: PROCESSOR_METRICS_PORT
               value: {{ $v.service.metricsPort | quote }}
             - name: PROCESSOR_BATCH_SIZE
               value: {{ $v.config.batchSize | quote }}
+            - name: PROCESSOR_BATCH_POLICY
+              value: {{ $v.config.batchPolicy | quote }}
+            {{- if eq $v.config.batchPolicy "adaptive" }}
+            - name: PROCESSOR_ADAPTIVE_MIN_RECORDS
+              value: {{ $v.config.adaptiveMinRecords | quote }}
+            - name: PROCESSOR_ADAPTIVE_INITIAL_RECORDS
+              value: {{ $v.config.adaptiveInitialRecords | quote }}
+            - name: PROCESSOR_ADAPTIVE_MAX_RECORDS
+              value: {{ $v.config.adaptiveMaxRecords | quote }}
+            - name: PROCESSOR_ADAPTIVE_RSS_LOW_BYTES
+              value: {{ $v.config.adaptiveRssLowBytes | quote }}
+            - name: PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES
+              value: {{ $v.config.adaptiveRssHighBytes | quote }}
+            {{- end }}
             - name: PROCESSOR_BATCH_MAX_BYTES
               value: {{ $v.config.batchMaxBytes | quote }}
             - name: PROCESSOR_EVENT_LEDGER_V2
@@ -147,8 +158,11 @@ spec:
               value: {{ $v.config.clickhouseTimeoutMs | quote }}
           resources:
             {{- toYaml $v.resources | nindent 12 }}
-          {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
           volumeMounts:
+            - name: clickhouse-auth
+              mountPath: /var/run/clickhouse-auth
+              readOnly: true
+          {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
             - name: kafka-auth
               mountPath: /var/run/kafka-auth
               readOnly: true
@@ -158,8 +172,15 @@ spec:
               readOnly: true
             {{- end }}
           {{- end }}
-      {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
       volumes:
+        - name: clickhouse-auth
+          secret:
+            secretName: {{ $v.config.clickhouseCredentialsSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: password
+                path: password
+      {{- if ne .Values.kafka.security.protocol "PLAINTEXT" }}
         - name: kafka-auth
           secret:
             secretName: {{ .Values.kafka.security.processorPasswordSecret | quote }}

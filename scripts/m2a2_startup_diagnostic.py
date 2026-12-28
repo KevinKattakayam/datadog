@@ -17,6 +17,7 @@ from m2a2_core_oracle import _broker, _durable_source_ids
 from m2a2_c1_schedule import classify_response
 from m2a2_core_fixture import RESOURCE_CAPS
 from m2a2_core_manifest import RUNTIME_DIGESTS, semantic_hash
+from m2a2_diagnostic_process_evidence import ProcessEvidenceError, verify_log
 
 PROTOCOL = "m2a2-startup-diagnostic-v1"
 TRACE_FIELDS = ("auth_accepted_ns", "handler_entered_ns", "validation_complete_ns",
@@ -79,14 +80,15 @@ def validate_registration(registration, approval, expected_revision, *, executio
     return digest
 
 
-def verify_trace(lines, expected_process):
-    """Fail closed until trace-to-process evidence is collected independently.
-
-    The old caller-provided ``verified`` flag was not proof of origin. No
-    caller may treat a trace as authenticated until a lifecycle collector
-    binds it to a live, task-owned process and its log.
-    """
-    raise DiagnosticError("ingestor_process_identity_unverified")
+def verify_trace(task_id, revision=None, binary_sha256=None, config_sha256=None):
+    """Authenticate the live task process and extract its first-request trace."""
+    if not all(isinstance(v, str) for v in (task_id, revision, binary_sha256, config_sha256)):
+        raise DiagnosticError("ingestor_process_identity_unverified")
+    try:
+        lines = verify_log(task_id, revision, binary_sha256, config_sha256)
+    except ProcessEvidenceError as exc:
+        raise DiagnosticError("ingestor_process_identity_unverified") from exc
+    return _check_trace_shape(lines)
 
 
 def _check_trace_shape(lines):

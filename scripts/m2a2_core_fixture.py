@@ -474,6 +474,21 @@ class CoreProductionAdapter:
                   self.parameters.get("clickhouse_timeout_ms", 30000),
                   getattr(self.args, "comparison_policy", "fixed"))
 
+    def capture_diagnostic_ingestor(self, registration):
+        """Bind a diagnostic launch after readiness and before any offers."""
+        from m2a2_diagnostic_process_evidence import capture_launch
+        from m2a2_startup_diagnostic import validate_registration
+
+        if not self.created or registration.get("task_id") != self.task_id:
+            raise CoreFixtureError("diagnostic_task_identity_mismatch")
+        revision = registration.get("source_revision")
+        validate_registration(registration, None, revision)
+        runtime = registration["runtime_provenance"]
+        # Reuse the C2 runtime verifier without changing its population contract.
+        self.verify_runtime({"runtime_provenance": runtime, "scenario": "c2a", "parameters": {}})
+        return capture_launch(self.task_id, revision, runtime["ingestor_binary_sha256"],
+                              runtime["ingestor_config_sha256"])
+
     def start_sampler(self):
         self.call("core_start_sampler", self.task_id, self.root, self.evidence,
                   self.limits["sampler_seconds"])

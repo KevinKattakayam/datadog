@@ -541,6 +541,7 @@ chmod +x "$(command -v docker)"''')
 
     def test_core_over_cap_still_attempts_independent_docker_teardown(self):
         result, calls, _ = self.harness(r'''
+source scripts/m2a2_core_infra.sh
 root=$(mktemp -d /tmp/m2a2-core-c2a-ci.XXXXXX)
 trap 'rmdir "$root" 2>/dev/null || true' EXIT
 id=${root##*/}

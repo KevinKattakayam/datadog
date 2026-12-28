@@ -1,0 +1,34 @@
+name: Publication formatting and dependency patch
+on:
+  push:
+    branches: [publication/replaylens-master]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare bounded patch
+        run: |
+          set -euo pipefail
+          python3 scripts/resource_preflight.py static > "$RUNNER_TEMP/static-admission.json"
+          gofmt -w ingestor/cmd/dlqobserver/main.go ingestor/cmd/kafkafixture/main.go
+          cargo fmt --manifest-path processor/Cargo.toml
+          python3 scripts/resource_preflight.py go > "$RUNNER_TEMP/go-admission.json"
+          (cd ingestor && GOMAXPROCS=2 go get golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2)
+          git diff --binary -- ingestor processor > "$RUNNER_TEMP/publication-fixes.patch"
+          git diff --stat -- ingestor processor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: publication-fixes-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/publication-fixes.patch
+            ${{ runner.temp }}/static-admission.json
+            ${{ runner.temp }}/go-admission.json
+          if-no-files-found: error

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import m2a2_diagnostic_process_evidence as process
@@ -61,6 +62,7 @@ class ProcessEvidenceTests(unittest.TestCase):
         for name, value in [('TASKS', self.tasks), ('PROC', self.proc)]:
             p = patch.object(process, name, value); p.start(); self.addCleanup(p.stop)
         p = patch.object(process, '_revision', return_value=self.revision); p.start(); self.addCleanup(p.stop)
+        p = patch.object(process, '_build_revision', return_value=self.revision); p.start(); self.addCleanup(p.stop)
 
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value) + '\n')
@@ -207,6 +209,20 @@ class ProcessEvidenceTests(unittest.TestCase):
                      (self.task, self.revision, self.binary_hash, 'd' * 64)):
             with self.assertRaises(process.ProcessEvidenceError):
                 process.capture_launch(*args)
+        with patch.object(process, '_build_revision', return_value='c' * 40):
+            with self.assertRaises(process.ProcessEvidenceError):
+                process.capture_launch(*self.args)
+
+
+class BuildProvenanceTests(unittest.TestCase):
+    def test_clean_vcs_revision_and_dirty_or_missing_metadata(self):
+        clean = 'binary: go1.26\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=' + 'a' * 40 + '\n\tbuild\tvcs.modified=false\n'
+        with patch.object(process.subprocess, 'run', return_value=SimpleNamespace(stdout=clean)):
+            self.assertEqual(process._build_revision('/proc/456/exe'), 'a' * 40)
+        for output in (clean.replace('modified=false', 'modified=true'), 'binary: go1.26\n'):
+            with patch.object(process.subprocess, 'run', return_value=SimpleNamespace(stdout=output)):
+                with self.assertRaises(process.ProcessEvidenceError):
+                    process._build_revision('/proc/456/exe')
 
 
 if __name__ == '__main__':

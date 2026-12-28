@@ -89,6 +89,26 @@ def _revision():
                           text=True, check=True, timeout=5).stdout.strip()
 
 
+def _build_revision(executable):
+    """Read Go's embedded VCS provenance; absent or dirty metadata is unusable."""
+    env = dict(os.environ, GOTOOLCHAIN='local')
+    result = subprocess.run(['go', 'version', '-m', str(executable)], cwd=ROOT,
+                            capture_output=True, text=True, check=True, timeout=5, env=env)
+    settings = {}
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith('build\t'):
+            continue
+        key, sep, value = line[6:].partition('=')
+        if sep:
+            if key in settings:
+                raise ProcessEvidenceError('duplicate_go_build_setting')
+            settings[key] = value
+    if settings.get('vcs') != 'git' or settings.get('vcs.modified') != 'false':
+        raise ProcessEvidenceError('binary_source_provenance_unavailable_or_dirty')
+    return settings.get('vcs.revision')
+
+
 def _listener_inodes(pid, port):
     """Return this process's kernel listener sockets on the registered port."""
     sockets = set()
@@ -164,6 +184,8 @@ def _observe(task_id, revision, binary_sha256, config_sha256):
     with exe.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != binary_sha256:
             raise ProcessEvidenceError('ingestor_executable_digest_mismatch')
+    if _build_revision(exe) != revision:
+        raise ProcessEvidenceError('ingestor_binary_source_revision_mismatch')
     environ = (PROC / str(child) / 'environ').read_bytes().split(b'\0')
     _, generation_raw = _owned_file(root / 'topic-generation.txt')
     generation = generation_raw.decode().strip()

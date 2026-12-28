@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOMAXPROCS=2 go build -p 1 -mod=readonly -trimpath 
 # ── Runtime stage ────────────────────────────────────────────
 FROM alpine:3.22
 
-RUN apk add --no-cache ca-certificates wget
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates wget
 
 COPY --from=builder /ingestor /usr/local/bin/ingestor
 

@@ -109,10 +109,8 @@ impl PartitionBatch {
         }
         for evidence in self.originals.values() {
             out.add(evidence.payload.capacity());
-            for field in [&evidence.tenant_id, &evidence.generation] {
-                if let Some(value) = field {
-                    out.add(value.capacity());
-                }
+            for value in [&evidence.tenant_id, &evidence.generation].into_iter().flatten() {
+                out.add(value.capacity());
             }
         }
         out
@@ -1298,8 +1296,7 @@ mod tests {
         assert!(batches.is_empty());
         // Cloning a row retains a distinct string allocation. Accounting
         // observes each retained copy, not only the original payload length.
-        let mut rows = Vec::new();
-        rows.push(MetricRow {
+        let rows = vec![MetricRow {
             ts: 1,
             tenant_id: "t".into(),
             name: "cpu".into(),
@@ -1311,7 +1308,7 @@ mod tests {
             is_anomaly: 0,
             kafka_partition: 0,
             kafka_offset: 5,
-        });
+        }];
         let one = resource_accounting::metric_rows_heap(&rows)
             .value()
             .unwrap();

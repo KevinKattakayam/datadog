@@ -209,7 +209,11 @@ impl Score {
         }
     }
     fn precision(&self) -> Option<f64> {
-        (self.alerts > 0).then(|| self.true_alerts as f64 / self.alerts as f64)
+        if self.alerts > 0 {
+            Some(self.true_alerts as f64 / self.alerts as f64)
+        } else {
+            None
+        }
     }
     fn fp_per_1k(&self) -> f64 {
         self.false_alerts as f64 * 1000.0 / self.normal_points.max(1) as f64

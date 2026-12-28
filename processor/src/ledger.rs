@@ -108,12 +108,13 @@ impl AttemptRow {
 /// Reference oracle for the SQL projection. The source row ordering is stable
 /// even when a ClickHouse response was lost and the same block was retried.
 #[cfg(test)]
-pub fn canonicalize<'a>(
-    rows: &'a [AttemptRow],
-) -> (
-    BTreeMap<(String, String), &'a AttemptRow>,
-    BTreeSet<(String, String)>,
-) {
+type LogicalKey = (String, String);
+
+#[cfg(test)]
+type CanonicalResult<'a> = (BTreeMap<LogicalKey, &'a AttemptRow>, BTreeSet<LogicalKey>);
+
+#[cfg(test)]
+pub fn canonicalize(rows: &[AttemptRow]) -> CanonicalResult<'_> {
     let mut groups: BTreeMap<(String, String), Vec<&AttemptRow>> = BTreeMap::new();
     for row in rows {
         groups

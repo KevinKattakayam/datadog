@@ -132,10 +132,8 @@ pub fn envelope_heap(envelope: &Envelope) -> Bytes {
         &envelope.event_id,
         &envelope.payload_hash,
         &envelope.identity_kind,
-    ] {
-        if let Some(value) = value {
-            out.add(value.capacity());
-        }
+    ].into_iter().flatten() {
+        out.add(value.capacity());
     }
     if let Some(source) = &envelope.source {
         out.add(source.topic.capacity());
@@ -344,6 +342,7 @@ impl NativeRole {
 }
 
 impl NativeQueueSample {
+    #[cfg(test)]
     pub fn fresh_at(&self, now: u64, max_age_seconds: u64) -> bool {
         now >= self.received_unix_seconds
             && now >= self.generated_unix_seconds
@@ -737,7 +736,7 @@ mod tests {
         crate::metrics::init();
         let category = &["flush_clones"];
         let before = crate::metrics::CLICKHOUSE_INFLIGHT_REQUESTS.get();
-        let result: Result<(), ()> = (|| {
+        let result: Result<(), ()> = {
             let _temporary = TemporaryEstimate::new("flush_clones", Some(8192));
             let _request = ClickHouseRequestGuard::new();
             assert_eq!(
@@ -751,7 +750,7 @@ mod tests {
                 before + 1.0
             );
             Err(())
-        })();
+        };
         assert!(result.is_err());
         assert_eq!(
             crate::metrics::OWNED_ESTIMATE_BYTES

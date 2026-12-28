@@ -13,7 +13,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT count() as total FROM observability.metrics",
+        "rawSql": "SELECT count() as total FROM observability.metrics FINAL",
         "format": "table"
       }],
       "fieldConfig": {
@@ -30,7 +30,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT uniq(name) as unique_metrics FROM observability.metrics",
+        "rawSql": "SELECT uniq(name) as unique_metrics FROM observability.metrics FINAL",
         "format": "table"
       }]
     },
@@ -40,7 +40,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT uniq(host) as unique_hosts FROM observability.metrics",
+        "rawSql": "SELECT uniq(host) as unique_hosts FROM observability.metrics FINAL",
         "format": "table"
       }]
     },
@@ -50,7 +50,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT count() as anomalies FROM observability.metrics WHERE is_anomaly = 1",
+        "rawSql": "SELECT count() as anomalies FROM observability.metrics FINAL WHERE is_anomaly = 1",
         "format": "table"
       }],
       "fieldConfig": {
@@ -70,7 +70,7 @@
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 4 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT toStartOfHour(ts) as time, count() as volume FROM observability.metrics WHERE ts >= now() - INTERVAL 90 DAY GROUP BY time ORDER BY time",
+        "rawSql": "SELECT toStartOfHour(ts) as time, count() as volume FROM observability.metrics FINAL WHERE ts >= now() - INTERVAL 90 DAY GROUP BY time ORDER BY time",
         "format": "timeseries"
       }],
       "fieldConfig": {
@@ -92,7 +92,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT toStartOfHour(ts) as time, name, avg(value) as avg_value FROM observability.metrics WHERE ts >= now() - INTERVAL 7 DAY GROUP BY time, name ORDER BY time LIMIT 10 BY name",
+        "rawSql": "SELECT toStartOfHour(ts) as time, name, avg(value) as avg_value FROM observability.metrics FINAL WHERE ts >= now() - INTERVAL 7 DAY GROUP BY time, name ORDER BY time LIMIT 10 BY name",
         "format": "timeseries"
       }],
       "fieldConfig": {
@@ -108,7 +108,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT toStartOfHour(ts) as time, name, quantile(0.99)(value) as p99_value FROM observability.metrics WHERE ts >= now() - INTERVAL 7 DAY GROUP BY time, name ORDER BY time LIMIT 10 BY name",
+        "rawSql": "SELECT toStartOfHour(ts) as time, name, quantile(0.99)(value) as p99_value FROM observability.metrics FINAL WHERE ts >= now() - INTERVAL 7 DAY GROUP BY time, name ORDER BY time LIMIT 10 BY name",
         "format": "timeseries"
       }]
     },
@@ -118,7 +118,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT host, countIf(is_anomaly = 1) as anomalies, count() as total, round(countIf(is_anomaly = 1) / count() * 100, 2) as anomaly_pct FROM observability.metrics WHERE ts >= now() - INTERVAL 7 DAY GROUP BY host ORDER BY anomaly_pct DESC LIMIT 20",
+        "rawSql": "SELECT host, countIf(is_anomaly = 1) as anomalies, count() as total, round(countIf(is_anomaly = 1) / count() * 100, 2) as anomaly_pct FROM observability.metrics FINAL WHERE ts >= now() - INTERVAL 7 DAY GROUP BY host ORDER BY anomaly_pct DESC LIMIT 20",
         "format": "table"
       }]
     },
@@ -128,7 +128,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
       "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
       "targets": [{
-        "rawSql": "SELECT toStartOfHour(timestamp) as time, severity, count() as alert_count FROM observability.alerts WHERE timestamp >= now() - INTERVAL 30 DAY GROUP BY time, severity ORDER BY time",
+        "rawSql": "SELECT toStartOfHour(ts) as time, severity, count() as alert_count FROM observability.alerts FINAL WHERE ts >= now() - INTERVAL 30 DAY GROUP BY time, severity ORDER BY time",
         "format": "timeseries"
       }],
       "fieldConfig": {

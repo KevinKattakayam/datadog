@@ -88,7 +88,7 @@ class SingleRequestTransport:
             finally:
                 write_end.close(); read_end.close()
                 if started:
-                    worker.join(timeout=0.1)
+                    worker.join(timeout=0)
                     if worker.is_alive():
                         worker.terminate(); worker.join(timeout=1)
                     if worker.is_alive():

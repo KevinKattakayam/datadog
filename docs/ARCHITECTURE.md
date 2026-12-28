@@ -4,17 +4,32 @@
 
 The Observability Pipeline is a metrics ingestion and anomaly-detection system designed for at-least-once delivery. The repository contains integration and chaos scripts, but a passing result must be produced in the target environment before describing the guarantee as verified. The pipeline moves data through four stages:
 
-```
-Client → Go Ingestor → Kafka (KRaft) → Rust Processor → ClickHouse
+```mermaid
+flowchart LR
+    Client -->|authenticated HTTP| Ingestor[Go ingestor]
+    Ingestor -->|acknowledged produce| Raw[(Kafka raw)]
+    Raw --> Processor[Rust processor]
+    Processor -->|durable write, then offset commit| ClickHouse[(ClickHouse)]
+    Processor --> DLQ[Kafka DLQ]
+    Processor --> Alerts[Kafka alerts]
+    Ingestor --> Prometheus
+    Processor --> Prometheus
+    Prometheus --> Grafana
 ```
 
 Kafka produce acknowledgements and processor offset commits are used as durability boundaries. A request in flight during an ingestor crash may not have reached Kafka; clients should retry when they did not receive a success response.
+
+The default deployment uses fixed batching and leaves the V2 attempt ledger
+disabled. Compose is a single-broker development environment; the protected
+SASL_SSL and tenant-policy fixtures are separate validation environments.
+Read [the evidence summary](PORTFOLIO_EVIDENCE.md) for the tested revision and
+the difference between isolated fixture results and a live deployment.
 
 ## Design Principles
 
 1. **Kafka retains uncommitted work.** The processor stops consuming after a failed flush and retries the same batch before reading more records.
 2. **Expose operational signals.** Circuit state, write failures, detector evictions, and DLQ counts are exported; consumer lag is available from Kafka tooling/exporter.
-3. **Authenticate tenant identity at ingestion.** API-key hashes resolve the tenant; a per-process rate limiter is applied to ingestion routes. ClickHouse row policies and an enforced series budget are not implemented.
+3. **Authenticate tenant identity at ingestion.** API-key hashes resolve the tenant; a per-process rate limiter is applied to ingestion routes. Tenant-scoped database readers require explicit restrictive policy provisioning; the shared Grafana reader is an operator surface.
 4. **Measure, don't claim.** Run the provided scripts and retain environment details before publishing benchmark results.
 
 ## Component Deep Dive
@@ -80,7 +95,7 @@ Kafka produce acknowledgements and processor offset commits are used as durabili
 
 ### ClickHouse Schema (`infra/clickhouse/schema.sql`)
 
-- **`ReplacingMergeTree`** on `metrics` with `ORDER BY (tenant_id, name, host, ts, kafka_partition, kafka_offset)`. Kafka coordinates in the sort key give deterministic dedup after replays.
+- **`ReplacingMergeTree`** on `metrics` with `ORDER BY (tenant_id, name, host, ts, kafka_partition, kafka_offset)`. `FINAL` collapses repeated physical writes with the same sort key; it does not collapse a client resend at a new Kafka coordinate.
 - **`AggregatingMergeTree`** rollups at hourly and daily granularity. Materialized views process each inserted block, so a replay can contribute twice; treat rollups as at-least-once aggregates until a deduplicated rollup path is implemented.
 - **Tiered retention:** raw 90 days, rollups 13 months.
 - **`by_host` projection** for incident-investigation queries.
@@ -109,7 +124,40 @@ Kafka produce acknowledgements and processor offset commits are used as durabili
 9. Row added to the partition's `PartitionBatch`.
 10. On batch full or timer tick, all rows are written to ClickHouse in one insert.
 11. Write succeeds → offsets committed (sync). Write fails → offsets NOT committed, messages replayed.
-12. `ReplacingMergeTree` collapses any duplicate rows from replays at merge time.
+12. `ReplacingMergeTree` can collapse repeated writes of the same sort key during merges or at query time with `FINAL`. Materialized rollups may already have counted both inserts.
+
+## Replay and recovery boundary
+
+Kafka and ClickHouse do not share a transaction. A write may succeed while its
+acknowledgement or the later offset commit is lost, so a retry can create a
+physical duplicate. The default raw table handles repeated source coordinates
+at query/merge time, but not a client resend at a different coordinate. The
+V2 ledger records append-only attempts and provides a tenant-scoped canonical
+view that excludes conflicting identities; it is disabled by default and its
+broader C2/C3/C4 acceptance is pending. [Ledger contract](v2/M1B_LEDGER.md)
+
+On shutdown the processor attempts to drain and commit accounted records;
+failed or uncommitted records remain eligible for replay. Rebalance and crash
+behaviour have bounded isolated fixture evidence, not a claim that every
+deployment or outage is lossless. Detector state is in memory and is not a
+canonical replay-safe analytical result.
+
+## Security and observability boundary
+
+The bearer key selects the ingestion tenant; a client-provided tenant field
+is not authorization. Compose deliberately uses development credentials and
+plaintext Kafka. Protected Kafka deployments require separate file-backed
+principals, TLS and broker ACLs. ClickHouse uses a private cleartext HTTP
+boundary in this architecture. The local shared Grafana user can read across
+tenants; [tenant-reader provisioning](../infra/clickhouse/provision_tenant_reader.py)
+creates restrictive database policies for supported tables, while ledger and
+DLQ access remain operator-only. Verify actual deployment policy before
+exposing tenant data.
+
+Prometheus scrapes service and broker metrics; Grafana visualizes them. Request
+latency measures the HTTP request, whereas disposition freshness measures a
+different population from Kafka timestamp to successful offset commit. The
+five-second objective is a proposed target, not a measured guarantee.
 
 ## Trade-offs
 
@@ -126,13 +174,13 @@ Kafka produce acknowledgements and processor offset commits are used as durabili
 
 ## Known Limitations
 
-- **No TLS between services.** Kafka is PLAINTEXT, ClickHouse runs without auth in dev. Production requires SASL/SCRAM + TLS.
+- **Development transport and credentials.** Compose uses PLAINTEXT Kafka and development ClickHouse users. The chart supports Kafka SASL_SSL settings, but the broker, ACLs, CA and secrets must be provisioned and verified separately. ClickHouse HTTP stays inside a private network boundary.
 - **No seasonality model.** A predictable weekday morning ramp scores as an anomaly.
 - **Detector state is in-process.** Lost on restart or rebalance; baselines warm up again.
 - **Per-process rate limiter.** Not distributed. N replicas = N × the limit.
-- **No ClickHouse row policy.** Tenant IDs are stored, but query isolation must be provided by a separate access layer.
-- **No sustained-throughput benchmark results are checked in.** Freshness is now measured in production (`pipeline_end_to_end_lag_seconds`) but there is no recorded load-test run.
+- **Tenant access is deployment-specific.** Restrictive tenant-reader provisioning is available and tested in an isolated fixture; the default shared Grafana reader is cross-tenant.
+- **Performance evidence is bounded.** Historical laptop benchmark files exist, but do not establish current-candidate or production capacity. A matched fixed/adaptive comparison remains unrun.
 - **Alert fan-out is at-least-once.** Consumers of `alerts.fired` should deduplicate on the `alert.id` header.
-- **SDK retries are not idempotent.** A client resend after a lost 202 creates a new Kafka record, which ClickHouse does not collapse.
+- **Default raw-table retries are not logically idempotent.** A client resend after a lost 202 can create a new Kafka coordinate, which the default raw table does not collapse.
 - **Rollup replay sensitivity.** The materialized views can count duplicate source replays even when raw table reads use `FINAL`.
-- **No exactly-once.** ClickHouse cannot participate in Kafka transactions. At-least-once + idempotent writes give effectively-once at rest.
+- **No exactly-once claim.** ClickHouse cannot participate in the Kafka offset transaction; physical attempts, logical identity and replay-sensitive views must be distinguished.

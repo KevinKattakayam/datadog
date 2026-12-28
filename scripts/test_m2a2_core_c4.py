@@ -133,8 +133,11 @@ class C4MembershipTests(unittest.TestCase):
                    "frontiers": [{**self.frontier["frontiers"][0], "log_end_next_offset": 700}]},
                   {"task_id": TASK, "observed_monotonic_ns": end - 100_000_000,
                    "frontiers": [{**self.frontier["frontiers"][0], "log_end_next_offset": 800}]}]
-        final_durable = [self._ledger_row(ident, offset)
-                         for ident, offset in self.offset_by_id.items()]
+        final_durable = [
+            {"tenant_id": "tenant-a", "generation_known": 1, "source_topic": TASK + ".raw",
+             "source_generation": GEN, "source_partition": 0, "source_offset": offset}
+            for offset in self.offset_by_id.values()
+        ]
         final_frontier = {"task_id": TASK, "frontiers": [dict(self.frontier["frontiers"][0],
                            committed_next_offset=1024, log_end_next_offset=1024)]}
         physical_attempts = []
@@ -151,6 +154,10 @@ class C4MembershipTests(unittest.TestCase):
         self.assertEqual(report["backlog_sources_at_last_stopped_sample"], 288)
         with self.assertRaises(c4.C4EvidenceError):
             c4.verify_outage_and_recovery(self.trigger, outage, during, final_durable[:-1],
+                final_frontier, self.broker, physical_attempts, TASK, self.manifest)
+        wrong_tenant = [dict(final_durable[0], tenant_id="tenant-other"), *final_durable[1:]]
+        with self.assertRaisesRegex(c4.C4EvidenceError, "recovered_ledger_provenance_invalid"):
+            c4.verify_outage_and_recovery(self.trigger, outage, during, wrong_tenant,
                 final_frontier, self.broker, physical_attempts, TASK, self.manifest)
         pre_restart = [dict(row, written_at_ms=restart_started // 1_000_000 - 1)
                        for row in physical_attempts]

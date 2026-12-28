@@ -96,6 +96,17 @@ class CoreSenderTests(unittest.TestCase):
                          self.manifest["records"][1]["event_id"])
         self.assertEqual(len(report["unfinished_event_ids"]), 1023)
 
+    def test_schedule_wall_clock_anchor_converts_seconds_before_subtraction(self):
+        clock = FakeClock()
+        wall_ns = 1_800_000_000_000_000_000
+        with mock.patch.object(sender.time, "monotonic_ns", side_effect=(10_003_000_000, 10_005_000_000)), \
+             mock.patch.object(sender.time, "time_ns", return_value=wall_ns):
+            report = sender.execute(self.manifest, self.registration, lambda _row: {},
+                                    clock=clock, sleep=clock.sleep)
+        self.assertEqual(report["schedule_start_monotonic"], 10.0)
+        self.assertEqual(report["schedule_start_unix_ns"], wall_ns - 4_000_000)
+        self.assertEqual(report["clock_anchor"]["uncertainty_ns"], 1_000_000)
+
     def test_ambiguous_and_oversized_responses_never_count_as_acknowledged(self):
         clock = FakeClock()
         index = 0

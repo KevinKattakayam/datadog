@@ -45,6 +45,14 @@ def _finite_number(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def broker_scalar_matches(event: dict, submitted: dict) -> bool:
+    # The Go Kafka envelope omits an empty tag map. Explicit null and
+    # missing nonempty tags still fail the registered wire comparison.
+    fields = ("schema_version", "event_id", "name", "host", "unit", "value", "timestamp")
+    return (all(event.get(field) == submitted[field] for field in fields)
+            and event.get("tags", {}) == submitted["tags"])
+
+
 def _pairs(pairs):
     result = {}
     for key, value in pairs:

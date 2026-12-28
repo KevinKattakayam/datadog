@@ -16,6 +16,47 @@ class CoreOracleMembershipTests(unittest.TestCase):
     def tearDown(self):
         self.fixture.tearDown()
 
+    def test_broker_empty_tags_may_be_omitted_but_nonempty_tags_must_match(self):
+        manifest = self.fixture.manifest
+        rows = [dict(row) for row in self.fixture.broker]
+        event = json.loads(base64.b64decode(rows[0]["payload_base64"]))
+        expected = {row["event_id"]: row for row in manifest["records"]}
+        source = expected[event["event_id"]]
+        submitted = json.loads(source["body"])
+        submitted["tags"] = {}
+        rows[0]["payload_base64"] = base64.b64encode(
+            json.dumps({key: value for key, value in event.items() if key != "tags"}).encode()
+        ).decode()
+        with self.assertRaisesRegex(oracle.CoreOracleError, "broker_payload_or_tenant_differs"):
+            oracle._broker(manifest, expected, rows, c4_fixture.TASK + ".raw", c4_fixture.GEN)
+
+        source["body"] = json.dumps(submitted)
+        source["semantic_hash"] = c4_fixture.manifests.semantic_hash(submitted, source["tenant"])
+        event["payload_hash"] = source["semantic_hash"]
+        del event["tags"]
+        rows[0]["payload_base64"] = base64.b64encode(json.dumps(event).encode()).decode()
+        broker, _ = oracle._broker(manifest, expected, rows, c4_fixture.TASK + ".raw", c4_fixture.GEN)
+        self.assertEqual(set(broker), set(expected))
+        event["tags"] = None
+        rows[0]["payload_base64"] = base64.b64encode(json.dumps(event).encode()).decode()
+        with self.assertRaisesRegex(oracle.CoreOracleError, "broker_payload_or_tenant_differs"):
+            oracle._broker(manifest, expected, rows, c4_fixture.TASK + ".raw", c4_fixture.GEN)
+
+    def test_durable_projection_joins_coordinates_without_requiring_wire_fields(self):
+        topic = c4_fixture.TASK + ".raw"
+        generation = c4_fixture.GEN
+        row = {"tenant_id": "tenant-a", "source_topic": topic, "source_generation": generation,
+               "generation_known": 1, "source_partition": 0, "source_offset": 3}
+        expected = {"observed-id": {"tenant": "tenant-a"}}
+        by_offset = {3: "observed-id"}
+        self.assertEqual(oracle._durable_source_ids([row], expected, by_offset, topic, generation),
+                         {"observed-id"})
+        with self.assertRaisesRegex(oracle.CoreOracleError, "missing_or_duplicate"):
+            oracle._durable_source_ids([row, row], expected, by_offset, topic, generation)
+        with self.assertRaisesRegex(oracle.CoreOracleError, "coordinate_or_tenant_mismatch"):
+            oracle._durable_source_ids([dict(row, tenant_id="tenant-other")], expected,
+                                       by_offset, topic, generation)
+
     def test_exact_sender_acknowledgements_join_to_authenticated_broker_membership(self):
         manifest = self.fixture.manifest
         manifest["_retained_sha256"] = "d" * 64

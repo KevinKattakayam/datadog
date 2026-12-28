@@ -510,7 +510,15 @@ class CoreProductionAdapter:
         snapshot = self.call("core_capture", self.task_id, self.root, self.evidence,
             self.args.rawobserver, self.args.topicid, self.args.groupoffset, self.args.reducer,
             manifest["timestamp"], self.args.source_revision)
-        return Path(snapshot)
+        receipt = self.evidence / "reducer-result-path.txt"
+        if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 4096:
+            raise CoreFixtureError("sealed_reducer_output_receipt_missing_or_unsafe")
+        rebuild = Path(receipt.read_text().strip())
+        rebuild_root = self.root / "rebuilds-c1"
+        if (rebuild.parent != rebuild_root or not re.fullmatch(r"rebuild-[0-9a-f]{64}", rebuild.name)
+                or rebuild_root.is_symlink() or rebuild.is_symlink() or not rebuild.is_dir()):
+            raise CoreFixtureError("sealed_reducer_output_missing_or_unsafe")
+        return Path(snapshot), rebuild
 
     def record_sender_progress(self, receipt):
         with self.progress_lock:
@@ -855,7 +863,7 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
         if manifest["scenario"] == "c3":
             outcome["storage_fault_evaluation"] = stage("actual_clickhouse_proxy_evaluation",
                 ops.capture_c3_evaluation, manifest, report)
-        snapshot = stage("raw_broker_snapshot_and_reducer_capture", ops.capture, manifest)
+        snapshot, rebuild = stage("raw_broker_snapshot_and_reducer_capture", ops.capture, manifest)
         if manifest["scenario"] == "c4":
             outcome["fault_recovery_evaluation"] = stage("c4_restart_replay_membership_evaluation",
                 ops.evaluate_c4_recovery, manifest, snapshot)
@@ -874,7 +882,7 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
         correctness = stage("independent_source_ledger_reducer_oracle", checked_oracle,
             ops.root / "manifest.json", registration, report_path,
             ops.evidence / "broker-records.jsonl", snapshot,
-            ops.root / "rebuilds-c1", ops.evidence / "dlq-observation.json", topic,
+            rebuild, ops.evidence / "dlq-observation.json", topic,
             generation, task_id, ops.evidence)
         correctness_path = ops.evidence / "correctness.json"
         correctness_path.write_text(json.dumps(correctness, sort_keys=True, separators=(",", ":")) + "\n")

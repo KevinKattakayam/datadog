@@ -36,6 +36,19 @@ class CoreNativeCoverageTests(unittest.TestCase):
         self.assertEqual(result["windows"][0]["observations"][0]["queue_bytes"], 4096)
         self.assertEqual(result["status"], "NATIVE_COVERAGE_PASS")
 
+    def test_missing_scrapes_do_not_supply_coverage_or_invalidate_fresh_generations(self):
+        missing = {"status": "waiting_for_processor", "observed_unix_ns": 104_000_000_000,
+                   "metrics_scrape_unix_ns": None, "metrics": None}
+        after_stop = dict(missing, observed_unix_ns=123_000_000_000)
+        result = measure.evaluate_native_coverage([sample(102), missing, after_stop], self.windows)
+        self.assertEqual(result["windows"][0]["distinct_generations"], 1)
+        self.assertEqual(result["windows"][0]["invalid_or_unavailable_samples"], 1)
+        with self.assertRaisesRegex(measure.CoreMeasurementError, "native_generation_missing"):
+            measure.evaluate_native_coverage([missing], self.windows)
+        invalid_clock = sample(102, observed=103_000_000_000)
+        with self.assertRaisesRegex(measure.CoreMeasurementError, "resource_sample_clock_invalid"):
+            measure.evaluate_native_coverage([invalid_clock], self.windows)
+
     def test_end_boundary_stale_unavailable_and_missing_generation_fail_coverage(self):
         for row in (sample(110), sample(101, scrape=140_000_000_000,
                         observed=140_100_000_000), sample(101, available=0)):

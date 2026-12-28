@@ -13,6 +13,8 @@ import hashlib
 import json
 import re
 
+from m2a2_core_manifest import broker_scalar_matches
+
 TASK = re.compile(r"m2a2-core-c4-ci\.[A-Za-z0-9]{6}\Z")
 GENERATION = re.compile(r"kafka-id:[0-9a-f]{32}\Z")
 CONTAINER_ID = re.compile(r"[0-9a-f]{64}\Z")
@@ -70,8 +72,7 @@ def _broker_members(manifest, broker_rows, task_id, *, require_complete=True):
                 event.get("tenant_id") != source.get("tenant") or
                 event.get("identity_kind") != "client" or
                 event.get("payload_hash") != source.get("semantic_hash") or
-                any(event.get(key) != source_event.get(key)
-                    for key in {"schema_version", "event_id", "name", "host", "unit", "value", "timestamp", "tags"})):
+                not broker_scalar_matches(event, source_event)):
             raise C4EvidenceError("broker_payload_or_tenant_differs_from_manifest")
         generation = headers["source_topic_generation"]
         if not GENERATION.fullmatch(generation):
@@ -197,16 +198,29 @@ def verify_outage_and_recovery(trigger, outage_receipt, during_frontiers, final_
     if (observed[0]["observed_monotonic_ns"] > outage_start + 1_000_000_000 or
             observed[-1]["observed_monotonic_ns"] < outage_end - 1_000_000_000):
         raise C4EvidenceError("outage_frontiers_do_not_cover_interval_boundaries")
-    final_ids = _ids(final_durable_sources, "final_durable_sources")
     expected_durable = set(trigger["durable_event_ids"])
     expected_all = set(trigger["manifest_event_ids"])
     if expected_all != {row["event_id"] for row in manifest.get("records", [])}:
         raise C4EvidenceError("trigger_manifest_membership_changed")
-    if set(final_ids) != expected_all:
-        raise C4EvidenceError("recovered_durable_membership_lost_or_added_identity")
     final_broker = _broker_members(manifest, broker_rows, task_id, require_complete=True)
     coordinates = {ident: (row["topic"], row["partition"], row["offset"])
                    for ident, row in final_broker.items()}
+    broker_by_coordinate = {coordinate: ident for ident, coordinate in coordinates.items()}
+    final_ids = set()
+    if not isinstance(final_durable_sources, list):
+        raise C4EvidenceError("recovered_durable_source_projection_invalid")
+    for source in final_durable_sources:
+        if (not isinstance(source, dict) or source.get("tenant_id") != "tenant-a" or
+                source.get("generation_known") != 1 or source.get("source_generation") != trigger["topic_generation"]
+                or type(source.get("source_offset")) is not int or type(source.get("source_partition")) is not int):
+            raise C4EvidenceError("recovered_ledger_provenance_invalid")
+        coordinate = (source.get("source_topic"), source["source_partition"], source["source_offset"])
+        ident = broker_by_coordinate.get(coordinate)
+        if ident is None or ident in final_ids:
+            raise C4EvidenceError("recovered_ledger_coordinate_differs_from_broker")
+        final_ids.add(ident)
+    if final_ids != expected_all:
+        raise C4EvidenceError("recovered_durable_membership_lost_or_added_identity")
     for ident, coordinate in trigger["broker_coordinates"].items():
         recovered = final_broker.get(ident)
         if (recovered is None or coordinates[ident] !=
@@ -236,12 +250,6 @@ def verify_outage_and_recovery(trigger, outage_receipt, during_frontiers, final_
                        if coord[2] >= trigger["committed_next_offset"]}
     if not replay_required.issubset(attempts_by_id):
         raise C4EvidenceError("uncommitted_kafka_membership_not_reprocessed_after_restart")
-    for ident, source in final_ids.items():
-        expected = coordinates[ident]
-        if ((source.get("source_topic"), source.get("source_generation"),
-             source.get("source_partition"), source.get("source_offset")) !=
-                (expected[0], trigger["topic_generation"], expected[1], expected[2])):
-            raise C4EvidenceError("recovered_ledger_coordinate_differs_from_broker")
     final = _frontier(final_frontier, task_id, trigger["topic_generation"])
     if (final["committed_next_offset"] != final["log_end_next_offset"] or
             final["log_end_next_offset"] != len(expected_all)):

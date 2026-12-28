@@ -140,7 +140,7 @@ def execute(manifest: dict, registration_path: Path, transport, *, clock=time.mo
             "clock_anchor": {"wall_unix_ns": wall_anchor_ns, "monotonic_ns": mono_anchor_ns,
                              "uncertainty_ns": uncertainty_ns},
             "schedule_start_monotonic": start,
-            "schedule_start_unix_ns": wall_anchor_ns + int((start - mono_anchor_ns) * 1e9),
+            "schedule_start_unix_ns": wall_anchor_ns + (round(start * 1e9) - mono_anchor_ns),
             "receipts": receipts}
 
 

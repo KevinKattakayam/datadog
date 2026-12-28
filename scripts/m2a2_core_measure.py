@@ -44,8 +44,7 @@ def evaluate_native_coverage(samples, windows, *, role="consumer", freshness_sec
         if not isinstance(sample, dict):
             raise CoreMeasurementError("resource_sample_malformed")
         observed_ns = sample.get("observed_unix_ns")
-        scrape_ns = sample.get("metrics_scrape_unix_ns")
-        if type(observed_ns) is not int or type(scrape_ns) is not int or scrape_ns > observed_ns:
+        if type(observed_ns) is not int or observed_ns <= 0:
             raise CoreMeasurementError("resource_sample_clock_invalid")
         window = next((w for w in normalized if w["start_unix_ns"] <= observed_ns <
                        w["end_unix_ns"] + scrape_grace_seconds * 1_000_000_000), None)
@@ -54,6 +53,9 @@ def evaluate_native_coverage(samples, windows, *, role="consumer", freshness_sec
         if sample.get("status") != "observed" or not isinstance(sample.get("metrics"), list):
             invalid[window["name"]] += 1
             continue
+        scrape_ns = sample.get("metrics_scrape_unix_ns")
+        if type(scrape_ns) is not int or not 0 < scrape_ns <= observed_ns:
+            raise CoreMeasurementError("resource_sample_clock_invalid")
         try:
             values = series(sample["metrics"])
             observation = native_observation(values, role, scrape_ns)

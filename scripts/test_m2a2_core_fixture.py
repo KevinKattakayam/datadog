@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -109,7 +110,9 @@ class FakeOps:
         self._call("capture")
         snapshot = self.root / "snapshot"
         snapshot.mkdir()
-        return snapshot
+        rebuild = self.root / "rebuilds-c1" / ("rebuild-" + "e" * 64)
+        rebuild.mkdir(parents=True)
+        return snapshot, rebuild
 
     def call(self, operation, *_args):
         self._call(operation)
@@ -279,6 +282,29 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
                 self.assertEqual(adapter.call(operation), "{}")
             with self.assertRaisesRegex(fixture.CoreFixtureError, "invalid_core_lifecycle_operation"):
                 adapter.call("core_c4_raw_frontier; false")
+
+    def test_capture_passes_the_sealed_reducer_child_and_rejects_links(self):
+        args = SimpleNamespace(rawobserver="rawobserver", topicid="topicid", groupoffset="groupoffset",
+                               reducer="reducer", source_revision="a" * 40)
+        adapter = fixture.CoreProductionAdapter(args, "m2a2-core-c2a-ci.Z9x7Qw",
+                                                self.evidence, self.limits)
+        adapter.root = self.task_root
+        snapshot = self.evidence / "snapshot"
+        rebuild_root = self.task_root / "rebuilds-c1"
+        rebuild = rebuild_root / ("rebuild-" + "e" * 64)
+        rebuild.mkdir(parents=True)
+        receipt = self.evidence / "reducer-result-path.txt"
+        with mock.patch.object(adapter, "call", return_value=str(snapshot)):
+            receipt.write_text(str(rebuild) + "\n")
+            self.assertEqual(adapter.capture(self.manifest), (snapshot, rebuild))
+            receipt.write_text(str(rebuild_root) + "\n")
+            with self.assertRaisesRegex(fixture.CoreFixtureError, "sealed_reducer_output_missing_or_unsafe"):
+                adapter.capture(self.manifest)
+            linked = rebuild_root / ("rebuild-" + "f" * 64)
+            linked.symlink_to(rebuild, target_is_directory=True)
+            receipt.write_text(str(linked) + "\n")
+            with self.assertRaisesRegex(fixture.CoreFixtureError, "sealed_reducer_output_missing_or_unsafe"):
+                adapter.capture(self.manifest)
 
     def test_cleanup_failure_still_redacts_credentials_from_diagnostics(self):
         task_id = "m2a2-core-c2b-ci.Z9x7Qw"

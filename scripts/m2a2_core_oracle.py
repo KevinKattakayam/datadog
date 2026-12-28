@@ -21,7 +21,7 @@ import sys
 from m1c_publication import reference_from_c2, validate_package
 from m1c_snapshot_export import verify as verify_snapshot
 from m2a2_c1_schedule import classify_response
-from m2a2_core_manifest import validate, validate_matched
+from m2a2_core_manifest import broker_scalar_matches, validate, validate_matched
 
 MAX_EVIDENCE = 64 << 20
 GENERATION = re.compile(r"kafka-id:[0-9a-f]{32}\Z")
@@ -160,8 +160,7 @@ def _broker(manifest, expected, rows, topic, generation):
                         "source_topic_generation": generation} or
                 event.get("tenant_id") != source["tenant"] or event.get("identity_kind") != "client" or
                 event.get("payload_hash") != source["semantic_hash"] or
-                any(event.get(key) != submitted.get(key) for key in
-                    ("schema_version", "event_id", "name", "host", "unit", "value", "timestamp", "tags"))):
+                not broker_scalar_matches(event, submitted)):
             raise CoreOracleError("broker_payload_or_tenant_differs_from_manifest")
         if row["offset"] in by_offset:
             raise CoreOracleError("broker_offset_duplicate")
@@ -170,6 +169,23 @@ def _broker(manifest, expected, rows, topic, generation):
     if set(by_id) != set(expected):
         raise CoreOracleError("broker_membership_differs_from_manifest")
     return by_id, by_offset
+
+
+def _durable_source_ids(rows, expected, by_offset, topic, generation):
+    # The snapshot source set carries broker coordinates. The caller checks
+    # exact payload and identity equality against the physical attempts.
+    source_ids = set()
+    for row in rows:
+        offset = row.get("source_offset")
+        ident = by_offset.get(offset) if type(offset) is int else None
+        if ident not in expected or ident in source_ids:
+            raise CoreOracleError("durable_source_identity_missing_or_duplicate")
+        if (row.get("tenant_id") != expected[ident]["tenant"] or
+                row.get("source_topic") != topic or row.get("source_generation") != generation or
+                row.get("generation_known") != 1 or row.get("source_partition") != 0):
+            raise CoreOracleError("durable_source_coordinate_or_tenant_mismatch")
+        source_ids.add(ident)
+    return source_ids
 
 
 def reconcile(manifest_path: Path, registration_path: Path, offer_path: Path,
@@ -200,19 +216,8 @@ def reconcile(manifest_path: Path, registration_path: Path, offer_path: Path,
         sources = _json(snapshot / semantic["sources"]["path"])
         canonical = _json(snapshot / semantic["canonical"]["path"])
         conflicts = _json(snapshot / semantic["conflicts"]["path"])
-        source_by_id = {}
-        for row in sources:
-            ident = row.get("event_id")
-            if ident not in expected or ident in source_by_id:
-                raise CoreOracleError("durable_source_identity_missing_or_duplicate")
-            broker_row, original = kafka[ident]
-            if (row.get("tenant_id") != expected[ident]["tenant"] or
-                    row.get("source_topic") != topic or row.get("source_generation") != generation or
-                    row.get("generation_known") != 1 or row.get("source_partition") != 0 or
-                    row.get("source_offset") != broker_row["offset"] or row.get("payload_hash") != expected[ident]["semantic_hash"]):
-                raise CoreOracleError("durable_source_coordinate_or_payload_mismatch")
-            source_by_id[ident] = row
-        if set(source_by_id) != set(expected) or conflicts:
+        source_ids = _durable_source_ids(sources, expected, by_offset, topic, generation)
+        if source_ids != set(expected) or conflicts:
             raise CoreOracleError("durable_membership_incomplete_or_conflicted")
         physical_ids = set()
         for row in physical:
@@ -271,13 +276,13 @@ def reconcile(manifest_path: Path, registration_path: Path, offer_path: Path,
                 "runtime_provenance_sha256": runtime_sha,
                 "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
                 "source_membership_sha256": hashlib.sha256(json.dumps(
-                    sorted(source_by_id), separators=(",", ":")).encode()).hexdigest(),
+                    sorted(source_ids), separators=(",", ":")).encode()).hexdigest(),
                 "schedule_sha256": hashlib.sha256(json.dumps(
                     [row["scheduled_offset_ns"] for row in manifest["records"]],
                     separators=(",", ":")).encode()).hexdigest(),
                 "evidence_sha256": evidence_sha,
                 "acknowledged_sources": len(offers), "broker_sources": len(kafka),
-                "durable_sources": len(source_by_id), "physical_ledger_rows": len(physical),
+                "durable_sources": len(source_ids), "physical_ledger_rows": len(physical),
                 "canonical_sources": len(canonical), "serialized_payload_bytes": total_payload_bytes,
                 "broker_serialized_payload_bytes": sum(len(raw) for _, raw in kafka.values()),
                 "broker_payload_sizes": [{"event_id": ident, "bytes": len(raw)}
@@ -285,7 +290,7 @@ def reconcile(manifest_path: Path, registration_path: Path, offer_path: Path,
                 "detector_key_count": len({json.loads(row["body"])["name"] for row in manifest["records"]}),
                 "frontier": frontiers[0], "snapshot_id": c2["snapshot_id"],
                 "reducer_semantic_sha256": reducer["semantic_sha256"],
-                "reducer_package": package.get("package_id"), "retained_evidence_bytes": retained_bytes}
+                "reducer_package": package["envelope"]["rebuild_id"], "retained_evidence_bytes": retained_bytes}
     except (CoreOracleError, ValueError, OSError, KeyError, TypeError) as exc:
         return {"version": 1, "status": "FAIL", "reason": str(exc)[:256]}
 

@@ -4,15 +4,18 @@
 
 use std::time::Duration;
 
+use crate::kafka_security::KafkaSecurity;
 use anyhow::{Context, Result};
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use tracing::warn;
+use crate::resource_accounting::{Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate};
 
 #[derive(Debug, Clone)]
 pub enum DlqReason {
     EmptyPayload,
+    OversizedPayload,
     Deserialize(String),
     ValueNotFinite,
     ClickHousePermanent(String),
@@ -22,6 +25,7 @@ impl DlqReason {
     pub fn code(&self) -> &'static str {
         match self {
             DlqReason::EmptyPayload => "empty_payload",
+            DlqReason::OversizedPayload => "oversized_payload",
             DlqReason::Deserialize(_) => "deserialize_error",
             DlqReason::ValueNotFinite => "value_not_finite",
             DlqReason::ClickHousePermanent(_) => "clickhouse_permanent_error",
@@ -39,7 +43,7 @@ impl DlqReason {
 }
 
 pub struct DlqProducer {
-    producer: FutureProducer,
+    producer: FutureProducer<ProducerStatsContext>,
     topic: String,
     /// Recorded in every DLQ header so a replay tool knows where the record
     /// came from even when topics are renamed per environment.
@@ -47,14 +51,22 @@ pub struct DlqProducer {
 }
 
 impl DlqProducer {
-    pub fn new(brokers: &str, topic: &str, source_topic: &str) -> Result<Self> {
-        let producer: FutureProducer = ClientConfig::new()
+    pub fn new(
+        brokers: &str,
+        topic: &str,
+        source_topic: &str,
+        security: &KafkaSecurity,
+    ) -> Result<Self> {
+        let mut client_config = ClientConfig::new();
+        security.apply(&mut client_config);
+        let producer: FutureProducer<ProducerStatsContext> = client_config
             .set("bootstrap.servers", brokers)
             .set("acks", "all")
             .set("enable.idempotence", "true")
             .set("compression.type", "lz4")
             .set("message.timeout.ms", "30000")
-            .create()
+            .set("statistics.interval.ms", "10000")
+            .create_with_context(ProducerStatsContext(NativeObserver::new(NativeRole::Dlq, None)))
             .context("failed to create DLQ producer")?;
         Ok(DlqProducer {
             producer,
@@ -73,12 +85,27 @@ impl DlqProducer {
         source_partition: i32,
         source_offset: i64,
     ) -> Result<()> {
+        self.send_with_context(payload, reason, source_partition, source_offset, None, None)
+            .await
+    }
+
+    /// Context values must come from a validated envelope, never from an
+    /// arbitrary malformed record or a current deployment default.
+    pub async fn send_with_context(
+        &self,
+        payload: &[u8],
+        reason: DlqReason,
+        source_partition: i32,
+        source_offset: i64,
+        tenant_id: Option<&str>,
+        generation: Option<&str>,
+    ) -> Result<()> {
         let detail = reason.detail();
         let part = source_partition.to_string();
         let off = source_offset.to_string();
         let now = chrono::Utc::now().to_rfc3339();
 
-        let headers = OwnedHeaders::new()
+        let mut headers = OwnedHeaders::new()
             .insert(Header {
                 key: "dlq.reason",
                 value: Some(reason.code()),
@@ -104,7 +131,25 @@ impl DlqProducer {
                 value: Some(&now),
             });
 
+        if let Some(tenant) = tenant_id {
+            headers = headers.insert(Header {
+                key: "dlq.tenant_id",
+                value: Some(tenant),
+            });
+        }
+        if let Some(generation) = generation {
+            headers = headers.insert(Header {
+                key: "dlq.source_generation",
+                value: Some(generation),
+            });
+        }
+
         let key = format!("{source_partition}:{source_offset}");
+        // `payload` is borrowed from the detached message or retained batch;
+        // count only new strings here. Native producer copies are separate.
+        let mut owned = Bytes::new();
+        for n in [detail.capacity(), part.capacity(), off.capacity(), now.capacity(), key.capacity()] { owned.add(n); }
+        let _temporary = TemporaryEstimate::new("producer_temp", owned.value());
         let record = FutureRecord::to(&self.topic)
             .key(&key)
             .payload(payload)
@@ -113,7 +158,10 @@ impl DlqProducer {
         self.producer
             .send(record, Duration::from_secs(30))
             .await
-            .map_err(|(e, _)| e)
+            .map_err(|(error, _)| {
+                crate::metrics::DLQ_SEND_FAILURES.inc();
+                error
+            })
             .context("DLQ send failed")?;
 
         crate::metrics::DLQ_MESSAGES

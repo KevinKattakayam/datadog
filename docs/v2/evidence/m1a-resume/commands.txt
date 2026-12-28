@@ -1,0 +1,42 @@
+M1A validation continuation; source HEAD 955b703757c959284e31420b17e734df37bf9753.
+$ python3 scripts/test_cgroup_preflight.py
+exit 0: 6 tests passed (genuine root, inherited CPU, finite memory ancestor, missing child, restricted mount, absent controller).
+$ python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a-resume/preflight-go.json
+exit 0: admitted; effective headroom 5,710,413,824 bytes; no reasons.
+$ (cd ingestor && GOPROXY=off go version)
+exit 0: go1.25.0 (module automatic selection; system go1.22.5).
+$ (cd sdk/go && GOPROXY=off go version)
+exit 0: go1.22.5.
+$ cargo --version; rustc --version; helm version --short
+exit 0: cargo/rustc 1.95.0; Helm v3.16.2+g13654a5 (matches CI pin).
+$ docker info --format '{{.ServerVersion}}'
+exit 1: permission denied on /var/run/docker.sock in this execution environment. No Docker operations attempted.
+$ (cd sdk/go && GOMAXPROCS=2 GOPROXY=off go test -p 1 -count=1 ./...)
+exit 1: default <home>/.cache/go-build is read-only in this environment; no test executed.
+$ (cd sdk/go && GOMAXPROCS=2 GOPROXY=off GOCACHE=/tmp/dop-m1a-go-cache go test -p 1 -count=1 ./...)
+exit 1: TestSendsBearerToken panicked when httptest.NewServer could not bind tcp6 [::1]:0 (operation not permitted). Build succeeded; remaining SDK HTTP tests blocked by sandbox socket restriction.
+$ (cd ingestor && GOMAXPROCS=2 GOPROXY=off GOCACHE=/tmp/dop-m1a-go-cache go test -p 1 -count=1 ./internal/model ./internal/producer ./internal/handler ./internal/validator)
+exit 0: all 4 packages passed (model 0.004s; producer 0.007s; handler 0.144s; validator 0.002s).
+$ (cd sdk/go && GOMAXPROCS=2 GOPROXY=off GOCACHE=/tmp/dop-m1a-go-cache go test -p 1 -count=1 -run '^(TestObservationIdentityAndAttributeSnapshot|TestSDKRejectsInvalidUTF8BeforeJSONReplacement)$' ./...)
+exit 0: 2 selected SDK tests passed; package 0.004s.
+$ python3 scripts/resource_preflight.py rust > docs/v2/evidence/m1a-resume/preflight-rust.json
+exit 2: denied; effective headroom 5,776,482,304 bytes < 6 GiB required. Rust tests not attempted.
+$ python3 scripts/resource_preflight.py static > docs/v2/evidence/m1a-resume/preflight-static.json
+exit 0: admitted.
+$ helm lint helm/observability-pipeline
+exit 0: 1 chart linted, 0 failed (icon recommendation only).
+$ helm template obs helm/observability-pipeline > /tmp/dop-m1a-helm-default.yaml
+exit 0: default render; no KAFKA_TOPIC_GENERATION entry.
+$ helm template obs helm/observability-pipeline --set kafka.rawTopicGeneration=prod-epoch-1 > /tmp/dop-m1a-helm-generation.yaml
+exit 0: configured render includes KAFKA_TOPIC_GENERATION=prod-epoch-1.
+$ git diff --check
+exit 0.
+$ python3 [read-only SHA256 comparison against docs/v2/evidence/tracked-inventory.json]
+exit 0: all 25 tracked bench/results artifacts unchanged.
+
+$ python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a-resume/preflight-go-http.json
+exit 0: SDK profile admitted.
+$ (cd sdk/go && GOMAXPROCS=2 GOPROXY=off GOCACHE=/tmp/dop-m1a-go-cache go test -p 1 -count=1 ./...)
+exit 0: full SDK package passed, 1.644s, including loopback HTTP suite; narrowly scoped approval for local httptest listener.
+$ python3 scripts/resource_preflight.py rust > docs/v2/evidence/m1a-resume/preflight-rust-final.json
+exit 2: effective headroom 4989579264 bytes, requirement 6442450944 bytes; reasons=['insufficient memory including 2 GiB reserve']; Rust compilation/tests not run.

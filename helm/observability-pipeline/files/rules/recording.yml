@@ -106,3 +106,11 @@ groups:
             /
             sum(rate(ingestor_request_duration_seconds_count[1h]))
           )
+
+  - name: pipeline.durable_disposition
+    rules:
+      - record: slo:processor_disposition_within_5s:ratio30d
+        expr: |
+          sum(increase(pipeline_end_to_end_lag_seconds_bucket{le="5"}[30d]))
+          /
+          (sum(increase(pipeline_end_to_end_lag_seconds_count[30d])) > 0)

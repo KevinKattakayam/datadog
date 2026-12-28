@@ -1,0 +1,8 @@
+M1B hosted smoke correction, parent 7f81cd5858cc01ff3eae2d566ff445140a52973d.
+
+Run 48941378628 authenticated readiness and cleanup passed; its root docker-exec shell assertion failed before recording the actual ClickHouse server identity. The corrected fixture records the pinned image ID, entrypoint and default user, then inspects the server process (excluding the entrypoint/watchdog) through /proc. It requires a non-root server UID/GID, checks data-directory access under that identity, and performs authenticated MergeTree create/insert/read/drop. Kafka access checks now report individual named outcomes and non-sensitive metadata.
+
+Local static admission: first check denied at 2,285,182,976 available bytes; after host availability changed, final check admitted at 2,426,351,616 bytes. No threshold was changed or workload started after a denial.
+Executed after admission: python3 -m unittest -v scripts/test_m1b_ci_lifecycle.py (13 passed); bash -n scripts/m1b_ci_smoke_access.sh scripts/m1b_ci_infra_smoke.sh (pass); Python byte compilation (pass); workflow YAML parse and smoke prerequisite (pass); git diff --check (pass); historical benchmark SHA-256 (25/25 match).
+
+The Docker socket is inaccessible from this local execution environment. Actual pinned-image process and authenticated storage evidence must come from the hosted smoke artifact. The dependent build and all nine distributed scenarios remain unexecuted for this source revision; M1B remains disabled and not accepted.

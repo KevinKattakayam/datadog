@@ -1,0 +1,9 @@
+2026.12.11 13:26:53.055992 [ 1 ] {} <Error> Application: Disabling cgroup memory observer because of an error during initialization: Code: 107. DB::Exception: Cannot find cgroups v1 or v2 current memory file. (FILE_DOESNT_EXIST), Stack trace (when copying this message, always include the lines below):
+2. DB::CgroupsMemoryUsageObserver::CgroupsMemoryUsageObserver(std::chrono::duration<long long, std::ratio<1l, 1l>>) @ 0x000000000c9bc419
+2026.12.11 13:26:53.070643 [ 1 ] {} <Fatal> BackgroundSchedulePool/BgSchPool: Couldn't get 512 threads from global thread pool: Not enough threads. Please make sure max_thread_pool_size is considerably bigger than background_schedule_pool_size.
+2026.12.11 13:26:53.070884 [ 58 ] {} <Fatal> BaseDaemon: (version 24.3.18.7 (official build), build id: 01E72825FF490B6562012A8D711A33F324F30420, git hash: 807f69cd6a86b00b05d369a9cd49c4c4e7a87788) (from thread 1) Received signal 6
+2026.12.11 13:26:53.070891 [ 58 ] {} <Fatal> BaseDaemon: Signal description: Aborted
+2026.12.11 13:26:53.205920 [ 58 ] {} <Fatal> BaseDaemon: Integrity check of the executable successfully passed (checksum: 320B53F8BF4FE8E8384861CB571F5F2D)
+2026.12.11 13:26:57.071581 [ 58 ] {} <Fatal> BaseDaemon: (version 24.3.18.7 (official build), build id: 01E72825FF490B6562012A8D711A33F324F30420, git hash: 807f69cd6a86b00b05d369a9cd49c4c4e7a87788) (from thread 1) Received signal 11
+2026.12.11 13:26:57.071592 [ 58 ] {} <Fatal> BaseDaemon: Signal description: Segmentation fault
+2026.12.11 13:26:57.205195 [ 58 ] {} <Fatal> BaseDaemon: Integrity check of the executable successfully passed (checksum: 320B53F8BF4FE8E8384861CB571F5F2D)

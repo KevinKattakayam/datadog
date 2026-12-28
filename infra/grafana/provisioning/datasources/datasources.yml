@@ -24,7 +24,9 @@ datasources:
         - name: traceID
           datasourceUid: tempo
 
-  # ── ClickHouse (long-term historical storage) ──────────────
+  # ── ClickHouse operator-only historical storage ────────────
+  # grafana_ro is cross-tenant and must never be exposed as a tenant-facing
+  # datasource. Tenant SQL uses separately provisioned row-policy identities.
   - name: ClickHouse
     type: grafana-clickhouse-datasource
     uid: clickhouse

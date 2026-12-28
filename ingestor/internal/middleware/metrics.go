@@ -60,7 +60,7 @@ func PrometheusMetrics() gin.HandlerFunc {
 		start := time.Now()
 		path := c.FullPath()
 		if path == "" {
-			path = c.Request.URL.Path
+			path = "unmatched"
 		}
 
 		c.Next()
@@ -68,7 +68,13 @@ func PrometheusMetrics() gin.HandlerFunc {
 		status := strconv.Itoa(c.Writer.Status())
 		duration := time.Since(start).Seconds()
 
-		requestsTotal.WithLabelValues(c.Request.Method, path, status).Inc()
-		requestDuration.WithLabelValues(c.Request.Method, path).Observe(duration)
+		method := c.Request.Method
+		switch method {
+		case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		default:
+			method = "OTHER"
+		}
+		requestsTotal.WithLabelValues(method, path, status).Inc()
+		requestDuration.WithLabelValues(method, path).Observe(duration)
 	}
 }

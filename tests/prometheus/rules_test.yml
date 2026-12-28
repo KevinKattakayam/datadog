@@ -98,3 +98,54 @@ tests:
             exp_annotations:
               summary: "Ingestor cannot reload its API key file"
               description: "The mounted key file is missing, empty or malformed. The ingestor keeps serving the previous keys, so a rotation has NOT taken effect."
+
+  - interval: 1m
+    input_series:
+      - series: 'pipeline_end_to_end_lag_seconds_bucket{le="5",instance="p0"}'
+        values: '0+50x30'
+      - series: 'pipeline_end_to_end_lag_seconds_count{instance="p0"}'
+        values: '0+100x30'
+      - series: 'processor_backpressure_active{instance="p0"}'
+        values: '1+0x30'
+    promql_expr_test:
+      - expr: slo:processor_disposition_within_5s:ratio30d
+        eval_time: 30m
+        exp_samples:
+          - labels: 'slo:processor_disposition_within_5s:ratio30d'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ProcessorBackpressureSustained
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ProcessorBackpressureSustained
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: p0
+            exp_annotations:
+              summary: "Processor has requested a Kafka pause for five minutes"
+              description: "Check the RSS pressure latch, ClickHouse circuit, write retries and Kafka lag."
+      - eval_time: 30m
+        alertname: ProcessorDispositionFreshnessLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Fewer than 99% of committed dispositions completed within five seconds"
+              description: "Compare Kafka lag, ClickHouse retries and processor pause state. This SLI includes records routed to the DLQ."
+
+  - interval: 1m
+    input_series:
+      - series: 'pipeline_end_to_end_lag_seconds_bucket{le="5",instance="p0"}'
+        values: '0+0x30'
+      - series: 'pipeline_end_to_end_lag_seconds_count{instance="p0"}'
+        values: '0+0x30'
+    promql_expr_test:
+      - expr: slo:processor_disposition_within_5s:ratio30d
+        eval_time: 30m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProcessorDispositionFreshnessLow
+        exp_alerts: []

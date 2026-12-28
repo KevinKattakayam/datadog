@@ -1,0 +1,35 @@
+# Focused M1A adversarial review
+
+Decision: **BLOCKED / NOT ACCEPTED**. HEAD `955b703757c959284e31420b17e734df37bf9753`; reviewed the existing working diff and untracked M1A contract/tests before editing. No audit restart or M1B implementation. Research is now present: its identity section at ARCHITECTURE_RESEARCH.md:90–138 supports pre-submission identity and explicit topic incarnation; its ledger remains future work.
+
+## Confirmed findings and minimal corrections
+
+Pre-fix references below identify the reviewed candidate, not a committed revision. Current references identify the corrected working files.
+
+| Severity | Confirmed finding (pre-fix reference) | Correction / regression source |
+| --- | --- | --- |
+| High | `sdk/go/sdk.go:72-80,448-469`: omitted/null accepted/index/retryable decoded to zero/false. For one item, `{"accepted":0,"errors":[{}]}` was considered complete and the observation was permanently rejected. `:429,439` also ignored a response-body transport read error, even with parseable bytes. | Presence-aware pointer decoding, complete/unique item accounting, and whole-batch retry with original IDs for ambiguity/read failure (`sdk.go:442-495`). `TestIncompletePartialAcknowledgementsRetainIdentity`, `TestPartialResponseReadFailureIsAmbiguous`. |
+| Medium | `sdk/go/sdk.go:229-254,401`: snapshot copied arbitrary Go strings, but JSON serialization replaces invalid UTF-8 before ingestion can reject it, changing queued semantic values. | Reject invalid UTF-8 name/host/unit/attribute strings before identity/enqueue (`sdk.go:230-239`); `TestSDKRejectsInvalidUTF8BeforeJSONReplacement`. |
+| Medium | `processor/src/consumer.rs:308-313` selected the first generation header, treated null as absent and never examined conflicting tenant/schema headers. Contradictory transport assertions had no explicit rejection path. | `envelope.rs:45-89` validates all reserved headers: unique, non-null UTF-8, consistent tenant/schema, and valid generation; consumer uses it at `consumer.rs:305`. Missing generation stays unknown. `reserved_headers_cannot_override_or_conflict` tests conflicts and payload-provenance spoofing. |
+| Low | `processor/src/envelope.rs:54-60` rejected unversioned identity fields but accepted `ingested_at_ms`, inconsistent with an unversioned legacy record. | Include ingestion metadata in rejection (`envelope.rs:102-109`); reserved-header regression also covers this case. |
+| Coverage gap | `ingestor/internal/model/envelope_test.go:13-37` already called the **production hasher**, but ignored fixture canonical bytes and bypassed the Kafka serializer. Rust tested deserialization only. This was not an unrelated-reference-only hashing test. | Factor production canonical bytes without changing format; assert fixture bytes and hash, add `TestGoldenVectorsThroughProductionKafkaSerialization`, route Rust shared vectors through `decode_record`. No second production hasher. |
+
+## Other invariants reviewed
+
+- SDK creates random IDs only in RecordMetric before enqueue; send/requeue do not regenerate them. Identical observations get distinct IDs; explicit caller IDs remain unchanged. Added a production send/requeue regression across 503 → partial 207 → 202 that inspects actual request IDs, attribute snapshots and counters.
+- Snapshot copying prevents later caller mutation. Concurrent mutation during the copy remains invalid caller behavior and is now explicit in EVENT_CONTRACT.md. Bounded buffer loss and volatile process lifetime remain unchanged.
+- Hash domain, length framing, sorted attributes, binary64 normalization, integer seconds, exact units, Unicode and empty/missing normalization remain unchanged. Added equivalence tests through PrepareEnvelope. Go fixture tests now inspect production bytes, hashing and serialization; Rust interprets the same golden contract. These source tests have not run.
+- Real producer overwrites tenant/hash/time using the authenticated tenant argument; payload source fields cannot supply coordinates. Existing API-key middleware and durable acknowledgment paths are unchanged. HTTP-supplied malformed hash text is discarded/recomputed by design; consumer malformed hash shape is rejected. A syntactically valid forged Kafka hash is not authenticated: trusted writer ACLs remain necessary.
+- Legacy payloads, timestamp alias and missing generation remain supported. Inconsistent reserved metadata now follows the existing awaited DLQ path. 202 remains status-based acknowledgment; valid 207 error flags remain compatible with existing ingestion responses.
+- No generated-on-restart topic token or deployment-default replay relabelling exists. However, multi-writer configuration mismatch, accidental generation reuse and topic recreation are **not automatically verified**. Operator incarnation registration/coordination remains required before durable provenance claims.
+- Mixed old ingestors discard IDs; older readers discard metadata while still processing scalar telemetry. The readers → all ingestors → SDK rollout requirement remains. No end-to-end identity persistence/deduplication/conflict enforcement exists in M1A.
+
+## Validation and next gate
+
+Exactly one preflight: `python3 scripts/resource_preflight.py go > docs/v2/evidence/m1a-review/preflight-go.json`, exit 2. Available RAM 4,022,890,496 bytes, below 4 GiB including reserve; cgroup controller visibility remains incomplete. No retry, alternate workload, upgrade, Docker or executable validation was attempted. Rust's larger profile was not attempted after the denied workload gate.
+
+Permitted static checks: Go formatting, Rust formatting, whitespace and Prometheus chart-copy parity passed. Fixture JSON/digest consistency passed as a static check, not execution of Go/Rust implementations. All 25 historical benchmark files match M0 inventory SHA256. Exact commands/results: evidence/m1a-review/commands.txt. **Zero executable tests ran.**
+
+Required validation on an admitted host: SDK `GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off go test -p 1 ./...`; ingestor `GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off go test -p 1 ./internal/model ./internal/producer ./internal/handler ./internal/middleware ./internal/validator`; Rust `CARGO_BUILD_JOBS=1 cargo test --locked --offline envelope::tests`. These commands are proposed, **not executed**; ingestor requires installed Go 1.25+. Existing race/vet and remaining compatibility suites plus default/configured Helm rendering remain required before acceptance, with their own admitted resource assessment. Do not begin M1B based on static passes.
+
+M1B prerequisites: accepted M1A tests/rollout and trusted Kafka writer scope; verified operator incarnation registry with unknown/legacy policy; immutable attempt schema/migration preserving original bytes, envelope, hash and broker source; durable attempt-before-offset-commit protocol; deterministic tenant/ID/hash conflicts; exact acknowledged-ID oracle; DLQ lineage/repair and tenant authorization. This review implements none of those storage mechanisms.

@@ -1,77 +1,79 @@
-# Interview and demo notes
+# Interview and portfolio notes
 
-These answers describe the code in this repository. They are not claims of
-production certification or a multi-node benchmark.
+These statements describe a controlled development project, not production
+certification or a current-candidate throughput benchmark. The [evidence
+summary](PORTFOLIO_EVIDENCE.md) identifies the executable revision and runs.
 
-## Resume bullet drafts
+## Two résumé bullets
 
-- Built a Go-to-Kafka ingestion service and Rust processor that writes batches
-  to ClickHouse before synchronously committing source offsets; exercised
-  recovery with the checked-in SIGKILL and ClickHouse outage scripts.
-- Added tenant API-key authentication, per-tenant ingestion rate limits,
-  bounded detector state, a poison-message DLQ, and least-privilege ClickHouse
-  users for the local stack and Helm deployment.
-- Added a report-only cardinality dashboard that attributes host and tag
-  combinations by tenant and metric, with explicit limits on its byte estimate.
+- Built a Go ingestion API and Rust Kafka processor that writes metric batches
+  to ClickHouse before committing offsets, with bounded retries, replay handling
+  and dead-letter dispositions.
+- Implemented tenant API-key authentication, Kafka TLS/ACL configuration and
+  tenant-reader controls; added Prometheus/Grafana observability and validated
+  security and recovery paths in isolated hosted fixtures.
 
-Add measured scale or reliability numbers only with a repeated benchmark and
-its environment/output in `bench/results/`.
+## Thirty-second explanation
 
-## Ten likely questions
+Observability Pipeline / ReplayLens takes metrics over HTTP, validates and
+attributes them in Go, and sends them through Kafka to a Rust processor and
+ClickHouse. I focused on what happens between a broker acknowledgement, a
+database write and an offset commit: failures can cause replays, so the design
+distinguishes physical writes from logical identities and exposes its limits.
+Prometheus and Grafana provide operational visibility; the supplied Compose
+stack is a local development environment.
 
-1. **What happens if the processor is SIGKILLed mid-batch?** The consumer
-   persists the partition batches to ClickHouse and only then synchronously
-   commits the highest covered offsets. If it dies before commit, Kafka replays
-   the messages. The raw `ReplacingMergeTree` can collapse replayed rows by
-   Kafka coordinates when queried with `FINAL`; materialized-view rollups may
-   count a replay twice.
-2. **Why not exactly-once?** Kafka and ClickHouse do not share a transaction.
-   The implementation chooses at-least-once delivery and deterministic raw
-   row identity, and makes the rollup replay limitation explicit.
-3. **Does the circuit breaker drop data?** No. Failed writes leave offsets
-   uncommitted and pause further receives while the buffered batch is retried.
-   Kafka is the backlog. Readiness becomes false when ClickHouse or the
-   breaker is unhealthy.
-4. **What happens if the deployment scales beyond six processor replicas?**
-   The raw topic has six partitions, so at most six consumers can do useful
-   work for that topic. Helm caps optional KEDA scaling to the configured
-   partition limit.
-5. **How is one tenant isolated from another?** Ingestion API-key hashes map
-   credentials to a tenant, and tenant identity is copied into the Kafka key,
-   headers, and ClickHouse rows. The current schema does not create ClickHouse
-   row policies; query access must be scoped by a trusted application or a
-   separately configured database policy.
-6. **Why ClickHouse?** It is the analytical sink for high-volume metric
-   history and rollups. Prometheus provides operational scraping and alerting;
-   it is not the long-retention multi-tenant event store here.
-7. **How do you evolve the event schema?** JSON records carry a schema-version
-   header and are decoded by the processor. The unused Schema Registry/Avro
-   drafts, a TCP server mislabelled as gRPC, and an unwired Redis cache were
-   deleted rather than left to imply capabilities the runtime lacks. A future incompatible payload needs an explicit versioned
-   migration and compatibility policy.
-8. **What does deployment do to in-flight data?** The processor handles
-   shutdown by attempting to flush before exit and leaves offsets uncommitted
-   on failure, allowing replay. The ingestor's readiness/drain path stops
-   accepting new work before shutdown. Recheck the Kubernetes rollout under a
-   load test before claiming zero 5xx or zero loss during rolling restart.
-9. **What does the anomaly detector miss?** EWMA and rolling Z-score do not
-   model daily/weekly seasonality, and all detector state is in process. The
-   bounded registry limits memory but eviction and restarts lose baselines.
-   Precision/recall have not been evaluated against a labelled dataset.
-10. **What is the largest production gap?** The deployment does not configure
-    service-to-service TLS, Kafka SASL/ACLs, or ClickHouse row policies. The
-    Compose environment is explicitly development-only; the Helm chart expects
-    trusted networking and externally managed credentials.
+## Two-minute technical walkthrough
 
-## Five-minute recording outline
+An authenticated key maps the HTTP request to a tenant. The ingestor validates
+the metric, applies per-process limits and waits for Kafka's broker
+acknowledgement before returning success. The Rust consumer batches by
+partition, runs bounded detector state and writes to ClickHouse before
+committing the covered offsets. Failed or ambiguous writes keep offsets
+uncommitted; permanent data errors require a durable Kafka DLQ disposition.
 
-1. Show the data path and state the delivery boundary: ClickHouse write, then
-   Kafka offset commit.
-2. Start `make dev`; show health/readiness and send a uniquely named metric.
-3. Run `make integration-test` and show its ClickHouse row assertions.
-4. Run `SENT=100 RATE=50 KILL_AFTER_SECS=1 make chaos-kill9`; show sent,
-   unique, rows, duplicates, and lag recovery.
-5. Run `WARMUP_SECONDS=2 OUTAGE_DURATION=5 COOLDOWN_SECONDS=2 RATE=50 make
-   chaos-clickhouse`; show accepted count, recovered rows, and recovery time.
-6. End with the limits above. Do not quote the short local smoke runs as a
-   production throughput benchmark.
+The default raw table uses a `ReplacingMergeTree` sort key containing tenant,
+metric dimensions and Kafka coordinates. `FINAL` can collapse a replay of
+the same broker record, while a client retry that produces a new coordinate
+is a different raw record. Insert-triggered rollups can count replayed writes.
+An optional, disabled-by-default attempt ledger adds tenant-scoped logical
+identity and conflict-aware canonical reads. A hosted C5 fixture exercised a
+controlled write/commit crash window, replay, conflict detection and a
+snapshot/reducer publication and rollback; it is isolated development
+evidence, not a claim of exactly-once or completed V2 acceptance.
+
+On the security side, the key inventory binds ingestion to a tenant, Kafka
+TLS and ACLs are configured in a separate protected fixture, and dedicated
+ClickHouse tenant-reader policies have positive and negative tests. The local
+shared Grafana reader remains an operator-wide identity. I would next validate
+the actual deployment's credentials, policies, recovery and observability
+before making a release claim.
+
+## Five interview questions
+
+1. **Why commit after the ClickHouse write?** A successful commit advances the
+   Kafka group. Waiting for the write first prevents a failed write from being
+   deliberately acknowledged as complete. A crash between the two can still
+   cause a replay and a physical duplicate.
+2. **Why is `FINAL` not exactly-once delivery?** It collapses matching raw
+   table sort keys. A client resend can acquire a new Kafka coordinate, and
+   insert-triggered rollups may already have counted both writes.
+3. **What happens during a database outage?** Writes retry and offsets remain
+   uncommitted; backpressure or a bounded shutdown leaves Kafka as the backlog.
+   Exact recovery depends on retention, deployment configuration and the
+   specific failure path, so it must be tested and reconciled.
+4. **How is tenant access controlled?** The API key supplies ingestion identity.
+   Kafka access requires configured principals and ACLs, and tenant database
+   reads require provisioned restrictive policies. A tenant field or a Grafana
+   filter alone is not authorization.
+5. **What is not proven?** The complete C2 rehearsal, C3/C4 fault scenarios,
+   matched adaptive performance, a current live Compose lifecycle and a live
+   Kubernetes deployment remain unverified. Historical laptop benchmarks are
+   not measurements of the current candidate.
+
+## Portfolio website description
+
+Built a Go, Kafka, Rust and ClickHouse metrics pipeline that explores durable
+write-before-commit processing, replay and tenant-aware access. Includes
+Prometheus/Grafana instrumentation and reproducible hosted fixture evidence,
+with experimental features and deployment limits documented explicitly.

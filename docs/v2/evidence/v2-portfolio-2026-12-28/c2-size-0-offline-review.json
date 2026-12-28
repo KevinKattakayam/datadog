@@ -1,0 +1,235 @@
+{
+  "correctness": {
+    "acknowledged_sources": 1024,
+    "broker_serialized_payload_bytes": 336896,
+    "broker_sources": 1024,
+    "canonical_sources": 1024,
+    "condition": "size-0",
+    "detector_key_count": 1,
+    "durable_sources": 1024,
+    "evidence_sha256": "dfd66f0b7ae911629ace1e8191a3669ea05d2f06ecde3950233d918e3554abb0",
+    "frontier": {
+      "committed_next_offset": 1024,
+      "generation_known": 1,
+      "log_end_next_offset": 1024,
+      "source_generation": "kafka-id:26a260e613574efc926bb548de6b22d5",
+      "source_partition": 0,
+      "source_topic": "m2a2-core-c2a-ci.333385.raw"
+    },
+    "manifest_sha256": "912696c3ce3368dc5eb23d28a75bd04dcb1ed6f8829302f3783d4b8cda018f99",
+    "pair_registration_sha256": "ac9399c5e6d8db52261a69c360db1183f92b22da14f6e8965acc3721b06dfcb8",
+    "physical_ledger_rows": 1024,
+    "protocol_revision": "m2a2-core-c2-rehearsal-v1",
+    "reducer_package": "01b84a99114c25f12b631c62cf2fb332d74bf313955358c254836249c3b7f3fe",
+    "reducer_semantic_sha256": "140f6698b027e535738cea7601ac91feecb1f0354d530b80a88b8737ef6ad6da",
+    "registration_sha256": "3f58be8c18b5078fe742fae09f80f36216200862256c279ccea580ad51aaa42b",
+    "retained_evidence_bytes": 4639824,
+    "run_id": "e26d0a",
+    "runtime_provenance_sha256": "1d5155664da244c1f4f2833600528abf34daed1b5e5b6ac24313f2d9b987613c",
+    "scenario": "c2a",
+    "schedule_sha256": "0a21053e23e0e06e012dd1db6583d2472ee6aaa64f17c424a94730aceb91defc",
+    "serialized_payload_bytes": 165888,
+    "snapshot_id": "5f5fb57375b5015896e42ef4cfdede38689681cb739606f31a17dcf8f07b486e",
+    "source_membership_sha256": "6451aa3404a0e31df26e3effea9b16cab197aca7e3ae5c4f390c3b2cb75bf7c9",
+    "status": "SOURCE_CORRECTNESS_PASS",
+    "task_id": "m2a2-core-c2a-ci.333385",
+    "version": 1
+  },
+  "measurements": {
+    "cleanup_evidence": {
+      "containers": {
+        "ch": {
+          "memory_events": {
+            "high": 0,
+            "low": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_group_kill": 0,
+            "oom_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory_peak_bytes": 222371840,
+          "present": true,
+          "removed_verified": true,
+          "swap_current_bytes": 0
+        },
+        "kafka": {
+          "memory_events": {
+            "high": 0,
+            "low": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_group_kill": 0,
+            "oom_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory_peak_bytes": 461893632,
+          "present": true,
+          "removed_verified": true,
+          "swap_current_bytes": 0
+        }
+      },
+      "host_processes": "verified",
+      "startup_log_capture": "captured",
+      "status": "PASS",
+      "task_root_removed": true
+    },
+    "eligible_dispositions": 1024.0,
+    "excluded_timestamps": 0.0,
+    "native_coverage_original_report": {
+      "reason": "sender_wall_clock_anchor_missing",
+      "status": "FAIL"
+    },
+    "native_coverage_with_reconstructed_wall_anchor": {
+      "interpretation": "point observations only; no continuous occupancy inference",
+      "role": "consumer",
+      "status": "NATIVE_COVERAGE_PASS",
+      "windows": [
+        {
+          "distinct_generations": 13,
+          "invalid_or_unavailable_samples": 1,
+          "name": "scheduled",
+          "observations": [
+            {
+              "first_scrape_unix_ns": 1798440147542578384,
+              "generated_unix_seconds": 1798440147,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440149553634852,
+              "generated_unix_seconds": 1798440149,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440151565438117,
+              "generated_unix_seconds": 1798440151,
+              "queue_bytes": 329,
+              "queue_records": 1,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440153576163245,
+              "generated_unix_seconds": 1798440153,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440155588014379,
+              "generated_unix_seconds": 1798440155,
+              "queue_bytes": 329,
+              "queue_records": 1,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440157599448603,
+              "generated_unix_seconds": 1798440157,
+              "queue_bytes": 329,
+              "queue_records": 1,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440159611614022,
+              "generated_unix_seconds": 1798440159,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440161622944754,
+              "generated_unix_seconds": 1798440161,
+              "queue_bytes": 329,
+              "queue_records": 1,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440163634292368,
+              "generated_unix_seconds": 1798440163,
+              "queue_bytes": 329,
+              "queue_records": 1,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440165645898384,
+              "generated_unix_seconds": 1798440165,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440167657526091,
+              "generated_unix_seconds": 1798440167,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440169668839521,
+              "generated_unix_seconds": 1798440169,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            },
+            {
+              "first_scrape_unix_ns": 1798440171682775858,
+              "generated_unix_seconds": 1798440171,
+              "queue_bytes": 0,
+              "queue_records": 0,
+              "scrapes": 2
+            }
+          ]
+        }
+      ]
+    },
+    "request_latency_population": 1024,
+    "request_latency_seconds": {
+      "0.5": 0.001628471999993053,
+      "0.95": 0.0025481410000338656,
+      "0.99": 0.004581852999990588
+    },
+    "resource_accounting": {
+      "logical_payload_peak_bytes": 6909,
+      "native_roles_observed": [
+        "alerts",
+        "consumer",
+        "dlq"
+      ],
+      "observed_cgroup_memory_peak_bytes": 3140173824,
+      "owned_categories_observed": [
+        "batch",
+        "detector",
+        "flush_clones"
+      ],
+      "owned_category_peak_bytes": {
+        "batch": 41993,
+        "detector": 2608,
+        "flush_clones": 25368
+      },
+      "process_group_rss_peak_bytes": 20250624,
+      "processor_metric_samples": 33,
+      "qualified_groups": 33,
+      "sampler_samples": 53,
+      "shared_cgroup_scope": true,
+      "status": "PASS",
+      "storage_concurrency_peak": 1,
+      "storage_request_failures": 0,
+      "storage_requests_started": 104,
+      "task_id": "m2a2-core-c2a-ci.333385"
+    },
+    "wall_clock_anchor_ns": {
+      "reconstructed": 1798440145605024095,
+      "retained": -868692073296904526802
+    },
+    "within_five_seconds": 1024.0
+  },
+  "original_hosted_conclusion": "FAIL",
+  "original_hosted_run_id": 52240237540,
+  "original_hosted_source_revision": "6ae3313034ff8b1eda913324dbfa3fab04f406d5",
+  "scope": "offline_reconciliation_of_retained_size_0_task_only",
+  "verified_artifact_id": 18028147095,
+  "verified_artifact_sha256": "a9e441b0c101fbb371f14849064b7a49d8dddb6cfc589d5e1842f63f2fbce8cd"
+}

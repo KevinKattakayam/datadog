@@ -61,3 +61,19 @@ func IsBodyTooLarge(err error) bool {
 	}
 	return false
 }
+
+// InFlightLimit bounds allocated request bodies across all authenticated tenants.
+func InFlightLimit(capacity int) gin.HandlerFunc {
+	slots := make(chan struct{}, capacity)
+	return func(c *gin.Context) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			c.Next()
+		default:
+			RecordRateLimited("inflight")
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "ingestion busy"})
+		}
+	}
+}

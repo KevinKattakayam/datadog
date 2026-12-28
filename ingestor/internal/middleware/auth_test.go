@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -114,9 +115,87 @@ func TestLoadKeysRejectsMalformedCredentials(t *testing.T) {
 			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := loadKeys(path); err == nil {
+			if _, err := NewAPIKeyAuth(path, false, slog.Default()); err == nil {
 				t.Fatal("expected malformed key file to be rejected")
 			}
 		})
+	}
+}
+
+func TestKeyInventoryRejectsConflictingTenantAssignmentsAndRedactsMalformedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.txt")
+	sum := sha256.Sum256([]byte("test-key"))
+	hash := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(path, []byte(hash+":tenant-a\n"+hash+":tenant-b\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if auth, err := NewAPIKeyAuth(path, true, slog.Default()); err == nil || auth != nil {
+		t.Fatal("accepted one key for two tenants")
+	}
+	const malformed = "accidentally-pasted-plaintext-key"
+	if err := os.WriteFile(path, []byte(malformed+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAPIKeyAuth(path, false, slog.Default()); err == nil || strings.Contains(err.Error(), malformed) {
+		t.Fatal("expected a sanitized configuration rejection")
+	}
+}
+
+func TestKeyInventoryRejectsOversizedReplacementAndKeepsCurrentTenant(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.txt")
+	sum := sha256.Sum256([]byte("valid-key"))
+	hash := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(path, []byte(hash+":tenant-a\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAPIKeyAuth(path, false, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized := hash + ":tenant-b\n" + strings.Repeat("# padding\n", maxInventoryBytes/10+1)
+	if err := os.WriteFile(path, []byte(oversized), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := auth.Reload(); applied || err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("oversized replacement was not refused: applied=%t err=%v", applied, err)
+	}
+	if tenant := (*auth.keys.Load())[hash]; tenant != "tenant-a" {
+		t.Fatalf("refused replacement changed the active tenant to %q", tenant)
+	}
+}
+
+func TestInFlightLimitRejectsWhileBusyAndReusesSlot(t *testing.T) {
+	router := gin.New()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	firstDone := make(chan int, 1)
+	router.POST("/ingest", InFlightLimit(1), func(c *gin.Context) {
+		if c.GetHeader("X-Hold-Test") == "1" {
+			close(entered)
+			<-release
+		}
+		c.Status(http.StatusAccepted)
+	})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/ingest", nil)
+		req.Header.Set("X-Hold-Test", "1")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		firstDone <- w.Code
+	}()
+	<-entered
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/ingest", nil))
+	close(release)
+	if code := <-firstDone; code != http.StatusAccepted {
+		t.Fatalf("original request got status %d", code)
+	}
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("expected a retryable rejection, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/ingest", nil))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("released request slot was not reused: %d", w.Code)
 	}
 }

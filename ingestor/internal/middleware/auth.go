@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -59,8 +60,8 @@ type APIKeyAuth struct {
 func NewAPIKeyAuth(path string, allowInsecureDev bool, logger *slog.Logger) (*APIKeyAuth, error) {
 	a := &APIKeyAuth{logger: logger, path: path, allowInsecureDev: allowInsecureDev}
 
-	keys, err := loadKeys(path)
-	if err != nil && allowInsecureDev {
+	raw, err := readKeyInventory(path)
+	if os.IsNotExist(err) && allowInsecureDev {
 		// Local compose may opt in explicitly; production fails closed.
 		logger.Warn("API key file not found; running in dev mode (all requests are tenant 'default')",
 			"path", path, "error", err)
@@ -71,14 +72,16 @@ func NewAPIKeyAuth(path string, allowInsecureDev bool, logger *slog.Logger) (*AP
 	if err != nil {
 		return nil, fmt.Errorf("load API keys: %w (set AUTH_ALLOW_INSECURE_DEV=true only for local development)", err)
 	}
+	keys, err := parseKeys(bufio.NewScanner(bytes.NewReader(raw)))
+	if err != nil {
+		return nil, fmt.Errorf("parse API keys: %w", err)
+	}
 	if len(keys) == 0 && !allowInsecureDev {
 		return nil, fmt.Errorf("API key file %q is empty", path)
 	}
 
 	a.keys.Store(&keys)
-	if raw, err := os.ReadFile(path); err == nil {
-		a.fingerprint = sha256.Sum256(raw)
-	}
+	a.fingerprint = sha256.Sum256(raw)
 	keysLoaded.Set(float64(len(keys)))
 	logger.Info("loaded API keys", "count", len(keys), "path", path)
 	return a, nil
@@ -94,7 +97,7 @@ func (a *APIKeyAuth) Reload() (bool, error) {
 	a.reloadMu.Lock()
 	defer a.reloadMu.Unlock()
 
-	raw, err := os.ReadFile(a.path)
+	raw, err := readKeyInventory(a.path)
 	if err != nil {
 		keyReloads.WithLabelValues("failed").Inc()
 		return false, fmt.Errorf("read API keys: %w", err)
@@ -144,13 +147,20 @@ func (a *APIKeyAuth) Watch(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func loadKeys(path string) (map[string]string, error) {
+const maxInventoryBytes = 4 << 20
+
+func readKeyInventory(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return parseKeys(bufio.NewScanner(f))
+	// Bound allocations at both startup and reload.
+	raw, err := io.ReadAll(io.LimitReader(f, maxInventoryBytes+1))
+	if len(raw) > maxInventoryBytes {
+		return nil, fmt.Errorf("API key inventory exceeds size limit")
+	}
+	return raw, err
 }
 
 func parseKeys(scanner *bufio.Scanner) (map[string]string, error) {
@@ -162,16 +172,19 @@ func parseKeys(scanner *bufio.Scanner) (map[string]string, error) {
 		}
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid key line (expected hash:tenant): %q", line)
+			return nil, fmt.Errorf("invalid API key entry, expected hash and tenant")
 		}
 		hash := strings.ToLower(parts[0])
 		decoded, err := hex.DecodeString(hash)
 		if err != nil || len(decoded) != sha256.Size {
-			return nil, fmt.Errorf("invalid SHA-256 key hash on line %q", line)
+			return nil, fmt.Errorf("invalid SHA-256 API key hash")
 		}
 		tenant := parts[1]
 		if tenant == "" || len(tenant) > 64 || !validTenantID(tenant) {
-			return nil, fmt.Errorf("invalid tenant ID on line %q", line)
+			return nil, fmt.Errorf("invalid API key tenant ID")
+		}
+		if previous, exists := keys[hash]; exists && previous != tenant {
+			return nil, fmt.Errorf("API key hash is assigned to multiple tenants")
 		}
 		keys[hash] = tenant
 	}
@@ -197,6 +210,7 @@ func (a *APIKeyAuth) Authenticate() gin.HandlerFunc {
 		// Dev mode: no keys loaded, accept everything as "default"
 		if keysPtr == nil || len(*keysPtr) == 0 {
 			c.Set(TenantContextKey, DefaultTenantID)
+			MarkIngestPhase(c.Request.Context(), AuthAccepted)
 			c.Next()
 			return
 		}
@@ -217,6 +231,7 @@ func (a *APIKeyAuth) Authenticate() gin.HandlerFunc {
 		}
 
 		c.Set(TenantContextKey, tenant)
+		MarkIngestPhase(c.Request.Context(), AuthAccepted)
 		c.Next()
 	}
 }

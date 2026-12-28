@@ -1,0 +1,13 @@
+M1B commit/rebalance continuation, HEAD 955b703757c959284e31420b17e734df37bf9753 plus existing uncommitted candidate.
+
+Read current AGENTS.md, HANDOVER.md, VALIDATION_MATRIX.md, M1B_LEDGER.md, m1b-crash-runtime.txt and m1b-ack-runtime.txt. Earlier passing crash and database-response-loss scenarios were not rerun.
+
+Read-only source inspection: processor/src/consumer.rs uses enable.auto.commit=false, cooperative-sticky assignment and a synchronous commit of its accounted TopicPartitionList after release_unowned(). The pinned local librdkafka source constructs OffsetCommit with group generation and member identity. This is protocol implementation evidence; it is not a broker-backed stale-commit or response-loss test. No protocol-aware OffsetCommit proxy or deterministic in-flight rebalance barrier exists in the current runtime fixture.
+
+python3 scripts/resource_preflight.py m1b-distributed-rebalance > docs/v2/evidence/m1b-rebalance-current-preflight.json
+  First automatic approval review timed out without running the command. One exact retry exited 2: effective headroom 4,315,095,040 bytes, below the profile's (2.875 + 2) GiB requirement of 5,234,491,392 bytes; reason: insufficient memory including unchanged 2 GiB reserve. Docker inventory succeeded and listed only unrelated devsync-db-1. No Docker mutation, Kafka/ClickHouse startup, processor, build or integration test followed this denial.
+
+The three OffsetCommit cases (never delivered, broker rejected, broker accepted/reply lost), stale ownership and actual two-processor in-flight rebalance remain unexecuted. A generic TCP disconnect would not prove broker acceptance. No new production defect was confirmed. Historical benchmark files are unchanged.
+
+python3 scripts/resource_preflight.py go > docs/v2/evidence/m1b-generation-config-preflight.json
+  Exit 2: 4,218,761,216 effective bytes below the unchanged 4,294,967,296-byte Go workload-plus-reserve requirement. The independent prebuilt-ingestor generation-configuration check was not started. No repeat admission attempt was made.

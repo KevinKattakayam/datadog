@@ -56,6 +56,7 @@ services:
     entrypoint: ["/bin/bash", "-c"]
     command: |
       "
+      set -e
       echo 'Creating Kafka topics...'
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic metrics.raw --partitions 6 --replication-factor 1
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic alerts.fired --partitions 3 --replication-factor 1
@@ -211,6 +212,7 @@ services:
       context: ./ingestor
       dockerfile: Dockerfile
     container_name: obs-ingestor
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:8080:8080"
     environment:
@@ -226,10 +228,12 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     networks:
       - observability-net
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -244,6 +248,7 @@ services:
       context: ./processor
       dockerfile: Dockerfile
     container_name: obs-processor
+    stop_grace_period: 180s
     ports:
       - "127.0.0.1:9091:9091"
     environment:
@@ -259,9 +264,18 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: processor
       CLICKHOUSE_PASSWORD: processor_dev
-      PROCESSOR_LOG_LEVEL: info
+      RUST_LOG: info
       PROCESSOR_METRICS_PORT: "9091"
+      PROCESSOR_BATCH_POLICY: ${PROCESSOR_BATCH_POLICY:-fixed}
+      PROCESSOR_ADAPTIVE_MIN_RECORDS: ${PROCESSOR_ADAPTIVE_MIN_RECORDS:-32}
+      PROCESSOR_ADAPTIVE_INITIAL_RECORDS: ${PROCESSOR_ADAPTIVE_INITIAL_RECORDS:-128}
+      PROCESSOR_ADAPTIVE_MAX_RECORDS: ${PROCESSOR_ADAPTIVE_MAX_RECORDS:-1000}
+      PROCESSOR_ADAPTIVE_RSS_LOW_BYTES: ${PROCESSOR_ADAPTIVE_RSS_LOW_BYTES:-167772160}
+      PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES: ${PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES:-230686720}
       PROCESSOR_BATCH_SIZE: "1000"
+      PROCESSOR_BATCH_MAX_BYTES: "8388608"
+      PROCESSOR_EVENT_LEDGER_V2: ${PROCESSOR_EVENT_LEDGER_V2:-false}
+      PROCESSOR_EXPECTED_TOPIC_GENERATION: ${PROCESSOR_EXPECTED_TOPIC_GENERATION:-}
       PROCESSOR_FLUSH_INTERVAL_MS: "500"
       PROCESSOR_EWMA_ALPHA: "0.3"
       PROCESSOR_ZSCORE_WINDOW: "300"
@@ -270,10 +284,17 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       clickhouse-bootstrap:
         condition: service_completed_successfully
     networks:
       - observability-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:9091/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     deploy:
       resources:
         limits:

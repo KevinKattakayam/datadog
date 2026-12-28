@@ -48,6 +48,9 @@ var ValidUnits = map[string]bool{
 
 // ValidateMetric checks that a metric conforms to the expected schema.
 func ValidateMetric(m *model.Metric) error {
+	if err := model.ValidateIdentity(m.SchemaVersion, m.EventID); err != nil {
+		return err
+	}
 	// Name must be non-empty and dot-separated
 	if m.Name == "" {
 		return fmt.Errorf("metric name is required")
@@ -56,7 +59,7 @@ func ValidateMetric(m *model.Metric) error {
 		return fmt.Errorf("metric name exceeds max length of %d", MaxNameLength)
 	}
 	if !isValidMetricName(m.Name) {
-		return fmt.Errorf("metric name must be dot-separated alphanumeric: %s", m.Name)
+		return fmt.Errorf("metric name must be dot-separated alphanumeric")
 	}
 
 	// Host is required
@@ -83,7 +86,7 @@ func ValidateMetric(m *model.Metric) error {
 
 	// Unit validation
 	if !ValidUnits[m.Unit] {
-		return fmt.Errorf("invalid unit: %s", m.Unit)
+		return fmt.Errorf("invalid unit")
 	}
 
 	// Tag count limit
@@ -95,13 +98,13 @@ func ValidateMetric(m *model.Metric) error {
 	// tags like request_id or full URLs
 	for k, v := range m.Tags {
 		if len(k) > MaxTagKeyLength || len(v) > MaxTagValueLength {
-			return fmt.Errorf("tag %q exceeds length limits (key max %d, value max %d)", k, MaxTagKeyLength, MaxTagValueLength)
+			return fmt.Errorf("tag exceeds length limits (key max %d, value max %d)", MaxTagKeyLength, MaxTagValueLength)
 		}
 		if !isValidTagKey(k) {
-			return fmt.Errorf("tag key %q must be non-empty and use only letters, digits, '_', '.', '-' or '/'", k)
+			return fmt.Errorf("tag key must be non-empty and use only letters, digits, '_', '.', '-' or '/'")
 		}
 		if !isPrintable(v) {
-			return fmt.Errorf("tag %q value must be printable UTF-8 without control characters", k)
+			return fmt.Errorf("tag value must be printable UTF-8 without control characters")
 		}
 	}
 

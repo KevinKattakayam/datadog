@@ -1,0 +1,146 @@
+{
+  "profile": "go",
+  "incremental_peak_estimate_gib": 2,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 1563844608,
+    "MemAvailable": 4022890496,
+    "Buffers": 111300608,
+    "Cached": 3092578304,
+    "SwapCached": 10227712,
+    "Active": 3022241792,
+    "Inactive": 2338672640,
+    "Active(anon)": 1849192448,
+    "Inactive(anon)": 971640832,
+    "Active(file)": 1173049344,
+    "Inactive(file)": 1367031808,
+    "Unevictable": 223019008,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1997271040,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 13156352,
+    "Writeback": 0,
+    "AnonPages": 2370322432,
+    "Mapped": 959037440,
+    "Shmem": 663793664,
+    "KReclaimable": 293863424,
+    "Slab": 564547584,
+    "SReclaimable": 293863424,
+    "SUnreclaim": 270684160,
+    "KernelStack": 16465920,
+    "PageTables": 48414720,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 15661637632,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 53035008,
+    "VmallocChunk": 0,
+    "Percpu": 8650752,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 551550976,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 204382208,
+    "DirectMap2M": 5863636992,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 4022890496,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "1569718272",
+      "memory.swap.max": "max",
+      "memory.swap.current": "0",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "1593257984",
+      "memory.swap.max": "max",
+      "memory.swap.current": "3203072",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "4598636544",
+      "memory.swap.max": "max",
+      "memory.swap.current": "10145792",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "5444988928",
+      "memory.swap.max": "max",
+      "memory.swap.current": "141189120",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "5448744960",
+      "memory.swap.max": "max",
+      "memory.swap.current": "141189120",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "5490417664",
+      "memory.swap.max": "max",
+      "memory.swap.current": "141516800",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    0.734375,
+    0.822265625,
+    0.9033203125
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54569795584,
+    "/tmp": 33887252480
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "      4 python3         13824 66.6",
+    "      1 codex           12800  0.0",
+    "      5 ps               4224  0.0",
+    "      2 bash             3584  0.0"
+  ],
+  "docker": null,
+  "admitted": false,
+  "reasons": [
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup",
+    "insufficient memory including 2 GiB reserve"
+  ]
+}

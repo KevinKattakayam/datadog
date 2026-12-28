@@ -10,7 +10,8 @@ import m2a2_diagnostic_transport as transport
 
 def _success(pipe, _header, _body, _timeout):
     pipe.send({'status': 202, 'body': b'{"accepted":1,"errors":[]}',
-               'response_complete': True, 'error_type': None})
+               'response_complete': True, 'error_type': None,
+               'completed_monotonic': time.monotonic()})
     pipe.close()
 
 
@@ -41,6 +42,8 @@ class DiagnosticTransportTests(unittest.TestCase):
         self.assertEqual(receipt['acknowledgement'], 'acknowledged')
         self.assertEqual(receipt['http_status'], 202)
         self.assertEqual(receipt['event_id'], self.record['event_id'])
+        self.assertEqual(receipt['timing_boundary'], 'parent_dispatch_to_response_read_or_failure')
+        self.assertGreaterEqual(receipt['completed_monotonic'], receipt['request_started_monotonic'])
         self.assertNotIn('x' * 32, str(receipt))
         with self.assertRaises(transport.DiagnosticTransportError):
             sender.send(self.record)

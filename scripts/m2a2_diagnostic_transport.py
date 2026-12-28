@@ -26,11 +26,12 @@ def _request_worker(pipe, endpoint_header, body, timeout):
         response = connection.getresponse()
         data = response.read(MAX_RESPONSE_BYTES + 1)
         pipe.send({'status': response.status, 'body': data[:MAX_RESPONSE_BYTES],
-                   'response_complete': len(data) <= MAX_RESPONSE_BYTES, 'error_type': None})
+                   'response_complete': len(data) <= MAX_RESPONSE_BYTES, 'error_type': None,
+                   'completed_monotonic': time.monotonic()})
     except Exception as exc:
         try:
             pipe.send({'status': None, 'body': None, 'response_complete': False,
-                       'error_type': type(exc).__name__})
+                       'error_type': type(exc).__name__, 'completed_monotonic': time.monotonic()})
         except (BrokenPipeError, OSError):
             pass
     finally:
@@ -94,13 +95,18 @@ class SingleRequestTransport:
                         worker.kill(); worker.join(timeout=1)
                     if worker.is_alive():
                         raise DiagnosticTransportError('request_worker_cleanup_failed')
-        completed = time.monotonic()
+        observed_completion = time.monotonic()
+        completed = response.get('completed_monotonic')
+        if (type(completed) not in (int, float) or
+                not start <= completed <= observed_completion):
+            completed = observed_completion
         body = response.get('body')
         complete = response.get('response_complete') is True
         disposition = classify_response({'status': response.get('status'), 'body': body}) if complete else 'ambiguous'
         return {'event_id': record['event_id'], 'tenant': record['tenant'],
                 'payload_sha256': record['payload_sha256'], 'request_started_monotonic': start,
                 'completed_monotonic': completed, 'request_duration_seconds': completed - start,
+                'timing_boundary': 'parent_dispatch_to_response_read_or_failure',
                 'http_status': response.get('status'), 'acknowledgement': disposition,
                 'response_complete': complete,
                 'response_body_base64': base64.b64encode(body).decode() if isinstance(body, bytes) else None,

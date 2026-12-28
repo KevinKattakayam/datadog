@@ -17,6 +17,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	"github.com/KevinKattakayam/datadog/ingestor/internal/middleware"
 	"github.com/KevinKattakayam/datadog/ingestor/internal/model"
 )
 
@@ -182,17 +183,27 @@ func (p *KafkaProducer) verifyTopicID(ctx context.Context) error {
 // An error means acknowledgment is unknown or failed; the record may already
 // be in Kafka. The caller must not report success; retries retain logical IDs.
 func (p *KafkaProducer) Publish(ctx context.Context, tenantID string, m *model.Metric) error {
+	if p.brokerTopicID != [16]byte{} {
+		middleware.MarkIngestPhase(ctx, middleware.TopicCheckStarted)
+	}
 	if err := p.verifyTopicID(ctx); err != nil {
 		return err
+	}
+	if p.brokerTopicID != [16]byte{} {
+		middleware.MarkIngestPhase(ctx, middleware.TopicCheckComplete)
 	}
 	rec, err := p.record(tenantID, m)
 	if err != nil {
 		return err
 	}
-	if err := p.client.ProduceSync(ctx, rec).FirstErr(); err != nil {
+	middleware.MarkIngestPhase(ctx, middleware.ProduceStarted)
+	err = p.client.ProduceSync(ctx, rec).FirstErr()
+	middleware.MarkIngestPhase(ctx, middleware.ProduceReturned)
+	if err != nil {
 		publishErrors.WithLabelValues(classify(err)).Inc()
 		return fmt.Errorf("produce: %w", err)
 	}
+	middleware.MarkIngestPhase(ctx, middleware.BrokerAcknowledged)
 	messagesPublished.Inc()
 	return nil
 }

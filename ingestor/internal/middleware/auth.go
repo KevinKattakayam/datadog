@@ -210,6 +210,7 @@ func (a *APIKeyAuth) Authenticate() gin.HandlerFunc {
 		// Dev mode: no keys loaded, accept everything as "default"
 		if keysPtr == nil || len(*keysPtr) == 0 {
 			c.Set(TenantContextKey, DefaultTenantID)
+			MarkIngestPhase(c.Request.Context(), AuthAccepted)
 			c.Next()
 			return
 		}
@@ -230,6 +231,7 @@ func (a *APIKeyAuth) Authenticate() gin.HandlerFunc {
 		}
 
 		c.Set(TenantContextKey, tenant)
+		MarkIngestPhase(c.Request.Context(), AuthAccepted)
 		c.Next()
 	}
 }

@@ -73,6 +73,7 @@ func main() {
 	router.Use(middleware.StructuredLogger(logger))
 	router.Use(middleware.PrometheusMetrics())
 	router.Use(middleware.TracingMiddleware()) // W3C Trace Context propagation
+	router.Use(middleware.IngestTiming(logger))
 
 	// Auth establishes the tenant identity everything downstream trusts.
 	auth, err := middleware.NewAPIKeyAuth(cfg.APIKeysPath, cfg.AllowInsecureDevAuth, logger)

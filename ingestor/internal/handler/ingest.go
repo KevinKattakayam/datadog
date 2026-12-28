@@ -47,6 +47,7 @@ func NewIngestHandler(p Publisher, quota Quota, logger *slog.Logger) *IngestHand
 
 // IngestSingle handles POST /ingest — single metric ingestion.
 func (h *IngestHandler) IngestSingle(c *gin.Context) {
+	middleware.MarkIngestPhase(c.Request.Context(), middleware.HandlerEntered)
 	var metric model.Metric
 	if err := bindCompleteJSON(c, &metric); err != nil {
 		h.bindError(c, err)
@@ -66,6 +67,7 @@ func (h *IngestHandler) IngestSingle(c *gin.Context) {
 	if !h.admit(c, tenantID, 1) {
 		return
 	}
+	middleware.MarkIngestPhase(c.Request.Context(), middleware.ValidationComplete)
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)

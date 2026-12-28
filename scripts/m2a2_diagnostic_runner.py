@@ -35,6 +35,15 @@ def limits_digest(registration):
     return hashlib.sha256(raw).hexdigest()
 
 
+def private_json(path, cap):
+    if path.is_symlink() or not path.is_file():
+        raise RunnerError('private_diagnostic_input_missing_or_linked')
+    info = path.stat(follow_symlinks=False)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or not 0 < info.st_size <= cap:
+        raise RunnerError('private_diagnostic_input_unsafe_or_oversized')
+    return core._json(path)
+
+
 def source_tree_clean():
     """Require tracked executable/configuration inputs to match HEAD."""
     result = subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', '.',
@@ -199,14 +208,15 @@ def main(argv=None):
     for name in ('ingestor', 'processor', 'kafkaready', 'topicid', 'groupoffset', 'rawobserver', 'reducer'):
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args(argv)
-    for path in (args.registration, args.approval):
-        if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
-            parser.error('registration and approval must be private task-owned files')
     for name in ('ingestor', 'processor', 'kafkaready', 'topicid', 'groupoffset', 'rawobserver', 'reducer'):
         path = getattr(args, name)
         if not path.is_absolute() or path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
             parser.error('unsafe production binary: ' + name)
-    registration, approval = core._json(args.registration), core._json(args.approval)
+    try:
+        registration = private_json(args.registration, 32 << 20)
+        approval = private_json(args.approval, 64 << 10)
+    except (RunnerError, core.CoreFixtureError) as exc:
+        parser.error(str(exc))
     diagnostic.validate_registration(registration, approval, args.source_revision, execution=True)
     def terminate(signum, _frame):
         raise RunnerError('termination_requested:' + signal.Signals(signum).name)

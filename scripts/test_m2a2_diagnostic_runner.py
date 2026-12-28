@@ -134,6 +134,16 @@ class DiagnosticRunnerTests(unittest.TestCase):
         self.assertEqual(self.offers, 0)
         self.assertFalse(self.ops.created)
 
+    def test_private_input_size_and_symlink_limits(self):
+        path = self.ops.evidence.parent / 'input.json'
+        path.write_text('{"a":1}\n'); path.chmod(0o600)
+        self.assertEqual(runner.private_json(path, 32), {'a': 1})
+        with self.assertRaises(runner.RunnerError):
+            runner.private_json(path, 4)
+        link = path.parent / 'linked.json'; link.symlink_to(path)
+        with self.assertRaises(runner.RunnerError):
+            runner.private_json(link, 32)
+
     def test_bad_resource_profile_prevents_start_even_with_matching_approval(self):
         self.registration['runtime_provenance']['resource_profile_sha256'] = 'c' * 64
         self.approval['registration_sha256'] = diagnostic.validate_registration(self.registration, None, self.revision)

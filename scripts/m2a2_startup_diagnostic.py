@@ -168,7 +168,10 @@ def reconcile(record, receipt, broker, attempts, sources, canonical, conflicts, 
             starting_frontier.get("source_generation") != generation or starting_frontier.get("source_partition") != 0 or
             type(starting_frontier.get("log_end_next_offset")) is not int or
             starting_frontier["log_end_next_offset"] < 0 or
-            starting_frontier.get("committed_next_offset") != starting_frontier["log_end_next_offset"] or
+            not (starting_frontier.get("committed_next_offset") == starting_frontier["log_end_next_offset"] or
+                 (starting_frontier.get("committed_status") == "absent" and
+                  starting_frontier.get("committed_next_offset") == -1 and
+                  starting_frontier["log_end_next_offset"] == 0)) or
             starting_frontier.get("existing_broker_records") != 0 or
             starting_frontier.get("existing_durable_records") != 0 or
             starting_frontier.get("dlq_log_end_next_offset") != 0):

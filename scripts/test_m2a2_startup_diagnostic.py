@@ -83,6 +83,15 @@ class StartupDiagnosticTests(unittest.TestCase):
             self.run_oracle(**dict(arguments, starting_frontier=dict(start, existing_broker_records=1)),
                             allow_physical_retries=True)
 
+    def test_absent_initial_commit_is_distinct_from_committed_zero(self):
+        absent = dict(self.starting, committed_next_offset=-1, committed_status='absent')
+        self.assertEqual(self.run_oracle(starting_frontier=absent)['committed_next_offset'], 1)
+        for bad in (dict(absent, committed_status='committed'),
+                    dict(absent, log_end_next_offset=1),
+                    dict(absent, committed_next_offset=-2)):
+            with self.assertRaises(diagnostic.DiagnosticError):
+                self.run_oracle(starting_frontier=bad)
+
     def test_trace_requires_exact_boundaries_and_rejects_sensitive_fields(self):
         trace = {'time': '2026-01-01T00:00:00Z', 'level': 'INFO',
                  'msg': 'first single ingest timing', 'status': 202,

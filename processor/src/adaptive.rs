@@ -12,8 +12,12 @@ pub struct Limits {
 
 impl Limits {
     pub fn validate(self, record_cap: usize) -> Result<Self, &'static str> {
-        if self.min == 0 || self.min > self.initial || self.initial > self.max
-            || self.max > record_cap || self.rss_low == 0 || self.rss_low >= self.rss_high
+        if self.min == 0
+            || self.min > self.initial
+            || self.initial > self.max
+            || self.max > record_cap
+            || self.rss_low == 0
+            || self.rss_low >= self.rss_high
         {
             return Err("invalid adaptive batch limits or RSS watermarks");
         }
@@ -31,11 +35,21 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(limits: Limits) -> Self {
-        Self { limits, target: limits.initial, healthy: 0, pressure: false, available: false }
+        Self {
+            limits,
+            target: limits.initial,
+            healthy: 0,
+            pressure: false,
+            available: false,
+        }
     }
 
     pub fn target(&self) -> usize {
-        if self.available { self.target } else { self.limits.min }
+        if self.available {
+            self.target
+        } else {
+            self.limits.min
+        }
     }
 
     pub fn pressure(&self) -> bool {
@@ -64,7 +78,9 @@ impl Controller {
         if !success || byte_pressure || elapsed >= Duration::from_millis(500) {
             self.target = (self.target / 2).max(self.limits.min);
             self.healthy = 0;
-        } else if self.available && !self.pressure && records >= self.target
+        } else if self.available
+            && !self.pressure
+            && records >= self.target
             && elapsed <= Duration::from_millis(200)
         {
             self.healthy += 1;
@@ -80,7 +96,10 @@ impl Controller {
 
 pub fn resident_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let mut fields = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?.split_whitespace();
+    let mut fields = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace();
     let kib = fields.next()?.parse::<u64>().ok()?;
     if fields.next()? != "kB" || kib == 0 {
         return None;
@@ -93,7 +112,13 @@ mod tests {
     use super::*;
 
     fn limits() -> Limits {
-        Limits { min: 2, initial: 8, max: 16, rss_low: 100, rss_high: 200 }
+        Limits {
+            min: 2,
+            initial: 8,
+            max: 16,
+            rss_low: 100,
+            rss_high: 200,
+        }
     }
 
     #[test]
@@ -136,8 +161,18 @@ mod tests {
     #[test]
     fn rejects_invalid_record_cap_and_watermarks() {
         assert!(limits().validate(15).is_err());
-        assert!(Limits { rss_low: 200, ..limits() }.validate(16).is_err());
-        assert!(Limits { initial: 1, ..limits() }.validate(16).is_err());
+        assert!(Limits {
+            rss_low: 200,
+            ..limits()
+        }
+        .validate(16)
+        .is_err());
+        assert!(Limits {
+            initial: 1,
+            ..limits()
+        }
+        .validate(16)
+        .is_err());
         assert!(limits().validate(16).is_ok());
     }
 }

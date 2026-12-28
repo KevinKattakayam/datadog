@@ -2,9 +2,11 @@
 
 The executable source evaluated here is commit
 [`c94da731dc5b67ebb36460e3d7e65de7b9c51ae4`](https://github.com/KevinKattakayam/datadog/commit/c94da731dc5b67ebb36460e3d7e65de7b9c51ae4).
-The portfolio candidate changes documentation only; it does not change the
-tested application, harness, container or deployment configuration. These are
-isolated hosted development results, not production certification.
+The original portfolio candidate changed documentation only. Subsequent
+publication changes format source files and update the ingestor's Go toolchain
+and dependencies; the results below apply to the earlier executable revision,
+not to a new distributed run of those changes. These are isolated hosted
+development results, not production certification.
 
 ## Hosted checks at the executable revision
 

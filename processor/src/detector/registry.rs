@@ -46,9 +46,14 @@ impl DetectorRegistry {
         let evicted_bytes = if was_full && !existed {
             self.cache.peek_lru().and_then(|(old_key, pair)| {
                 let window = pair.zscore.reserved_window_bytes()?;
-                old_key.capacity().checked_add(std::mem::size_of::<Pair>())?.checked_add(window)
+                old_key
+                    .capacity()
+                    .checked_add(std::mem::size_of::<Pair>())?
+                    .checked_add(window)
             })
-        } else { Some(0) };
+        } else {
+            Some(0)
+        };
         let key_capacity = key.capacity();
         if was_full && !existed {
             crate::metrics::DETECTOR_EVICTIONS.inc();
@@ -64,12 +69,22 @@ impl DetectorRegistry {
         let z = pair.zscore.detect(m);
 
         if !existed {
-            let added = pair.zscore.reserved_window_bytes().and_then(|window| {
-                key_capacity.checked_add(std::mem::size_of::<Pair>())?.checked_add(window)
-            }).and_then(|n| u64::try_from(n).ok());
-            self.estimated_owned_bytes = self.estimated_owned_bytes
-                .and_then(|current| evicted_bytes.and_then(|n| u64::try_from(n).ok())
-                    .and_then(|evicted| current.checked_sub(evicted)))
+            let added = pair
+                .zscore
+                .reserved_window_bytes()
+                .and_then(|window| {
+                    key_capacity
+                        .checked_add(std::mem::size_of::<Pair>())?
+                        .checked_add(window)
+                })
+                .and_then(|n| u64::try_from(n).ok());
+            self.estimated_owned_bytes = self
+                .estimated_owned_bytes
+                .and_then(|current| {
+                    evicted_bytes
+                        .and_then(|n| u64::try_from(n).ok())
+                        .and_then(|evicted| current.checked_sub(evicted))
+                })
                 .and_then(|current| added.and_then(|n| current.checked_add(n)));
         }
 
@@ -79,7 +94,9 @@ impl DetectorRegistry {
 
     /// Key capacity, Pair value and preallocated rolling value buffer only.
     /// LRU node/hash-table capacity and allocator overhead remain unknown.
-    pub fn estimated_owned_bytes(&self) -> Option<u64> { self.estimated_owned_bytes }
+    pub fn estimated_owned_bytes(&self) -> Option<u64> {
+        self.estimated_owned_bytes
+    }
 }
 
 /// Either detector firing is an anomaly. Attribute it to a detector that
@@ -133,15 +150,23 @@ mod tests {
     #[test]
     fn detector_estimate_tracks_unique_series_without_growing_on_replay() {
         let mut registry = DetectorRegistry::new(1_000, 0.3, 20, 3.0);
-        let metric = RawMetric { name: "cpu".into(), value: 1.0, unit: "count".into(),
-            tags: HashMap::new(), timestamp: 1, host: "a".into(), tenant_id: Some("t".into()) };
+        let metric = RawMetric {
+            name: "cpu".into(),
+            value: 1.0,
+            unit: "count".into(),
+            tags: HashMap::new(),
+            timestamp: 1,
+            host: "a".into(),
+            tenant_id: Some("t".into()),
+        };
         assert_eq!(registry.estimated_owned_bytes(), Some(0));
         registry.evaluate(&metric);
         let first = registry.estimated_owned_bytes().unwrap();
         assert!(first > 20 * std::mem::size_of::<f64>() as u64);
         registry.evaluate(&metric);
         assert_eq!(registry.estimated_owned_bytes(), Some(first));
-        let mut other = metric.clone(); other.host = "b".into();
+        let mut other = metric.clone();
+        other.host = "b".into();
         registry.evaluate(&other);
         assert!(registry.estimated_owned_bytes().unwrap() > first);
     }

@@ -8,13 +8,15 @@
 // ClickHouse `alerts` table) can deduplicate on it.
 
 use crate::kafka_security::KafkaSecurity;
+use crate::resource_accounting::{
+    Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate,
+};
 use anyhow::Result;
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use std::time::Duration;
 use tracing::{error, info};
-use crate::resource_accounting::{Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate};
 
 use crate::model::Alert;
 
@@ -44,7 +46,10 @@ impl AlertProducer {
             .set("queue.buffering.max.ms", "20")
             .set("compression.type", "lz4")
             .set("statistics.interval.ms", "10000")
-            .create_with_context(ProducerStatsContext(NativeObserver::new(NativeRole::Alerts, None)))?;
+            .create_with_context(ProducerStatsContext(NativeObserver::new(
+                NativeRole::Alerts,
+                None,
+            )))?;
 
         info!(
             brokers = brokers,

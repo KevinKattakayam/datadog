@@ -154,16 +154,17 @@ async fn serve_metrics(
             let _permit = permit;
             let mut builder = hyper::server::conn::http1::Builder::new();
             builder.keep_alive(false);
-            let serve = builder
-                .serve_connection(
-                    io,
-                    service_fn(move |req| {
-                        let w = writer.clone();
-                        let draining = *shutdown.borrow();
-                        handle_metrics(req, w, draining)
-                    }),
-                );
-            if let Ok(Err(e)) = tokio::time::timeout(std::time::Duration::from_secs(10), serve).await {
+            let serve = builder.serve_connection(
+                io,
+                service_fn(move |req| {
+                    let w = writer.clone();
+                    let draining = *shutdown.borrow();
+                    handle_metrics(req, w, draining)
+                }),
+            );
+            if let Ok(Err(e)) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), serve).await
+            {
                 error!(error = %e, "Metrics connection error");
             }
         });

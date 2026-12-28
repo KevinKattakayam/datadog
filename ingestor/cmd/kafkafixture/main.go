@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KevinKattakayam/datadog/ingestor/internal/producer"
@@ -28,9 +28,13 @@ func main() {
 	partition := int32(-1)
 	for _, part := range os.Args[3:] {
 		if value, ok := strings.CutPrefix(part, "--partition="); ok {
-			if partition != -1 { panic("duplicate partition") }
+			if partition != -1 {
+				panic("duplicate partition")
+			}
 			n, err := strconv.ParseInt(value, 10, 32)
-			if err != nil || n < 0 { panic("invalid partition") }
+			if err != nil || n < 0 {
+				panic("invalid partition")
+			}
 			partition = int32(n)
 			continue
 		}
@@ -45,7 +49,9 @@ func main() {
 		panic(err)
 	}
 	clientOptions := []kgo.Opt{kgo.SeedBrokers(strings.Split(os.Args[1], ",")...), kgo.DefaultProduceTopic(os.Args[2]), kgo.RequiredAcks(kgo.AllISRAcks())}
-	if partition >= 0 { clientOptions = append(clientOptions, kgo.RecordPartitioner(kgo.ManualPartitioner())) }
+	if partition >= 0 {
+		clientOptions = append(clientOptions, kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	}
 	clientOptions = append(clientOptions, securityOptions...)
 	client, err := kgo.NewClient(clientOptions...)
 	if err != nil {

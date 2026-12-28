@@ -5,12 +5,14 @@
 use std::time::Duration;
 
 use crate::kafka_security::KafkaSecurity;
+use crate::resource_accounting::{
+    Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate,
+};
 use anyhow::{Context, Result};
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use tracing::warn;
-use crate::resource_accounting::{Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate};
 
 #[derive(Debug, Clone)]
 pub enum DlqReason {
@@ -66,7 +68,10 @@ impl DlqProducer {
             .set("compression.type", "lz4")
             .set("message.timeout.ms", "30000")
             .set("statistics.interval.ms", "10000")
-            .create_with_context(ProducerStatsContext(NativeObserver::new(NativeRole::Dlq, None)))
+            .create_with_context(ProducerStatsContext(NativeObserver::new(
+                NativeRole::Dlq,
+                None,
+            )))
             .context("failed to create DLQ producer")?;
         Ok(DlqProducer {
             producer,
@@ -148,7 +153,15 @@ impl DlqProducer {
         // `payload` is borrowed from the detached message or retained batch;
         // count only new strings here. Native producer copies are separate.
         let mut owned = Bytes::new();
-        for n in [detail.capacity(), part.capacity(), off.capacity(), now.capacity(), key.capacity()] { owned.add(n); }
+        for n in [
+            detail.capacity(),
+            part.capacity(),
+            off.capacity(),
+            now.capacity(),
+            key.capacity(),
+        ] {
+            owned.add(n);
+        }
         let _temporary = TemporaryEstimate::new("producer_temp", owned.value());
         let record = FutureRecord::to(&self.topic)
             .key(&key)

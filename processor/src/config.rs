@@ -72,13 +72,17 @@ impl Config {
         let batch_size = parse_or("PROCESSOR_BATCH_SIZE", 1000usize).clamp(1, 100_000);
         let adaptive = match env_or("PROCESSOR_BATCH_POLICY", "fixed").as_str() {
             "fixed" => None,
-            "adaptive" => Some(crate::adaptive::Limits {
-                min: strict("PROCESSOR_ADAPTIVE_MIN_RECORDS", 32),
-                initial: strict("PROCESSOR_ADAPTIVE_INITIAL_RECORDS", 128),
-                max: strict("PROCESSOR_ADAPTIVE_MAX_RECORDS", batch_size),
-                rss_low: strict("PROCESSOR_ADAPTIVE_RSS_LOW_BYTES", 160 * 1024 * 1024),
-                rss_high: strict("PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES", 220 * 1024 * 1024),
-            }.validate(batch_size).unwrap_or_else(|error| panic!("{error}"))),
+            "adaptive" => Some(
+                crate::adaptive::Limits {
+                    min: strict("PROCESSOR_ADAPTIVE_MIN_RECORDS", 32),
+                    initial: strict("PROCESSOR_ADAPTIVE_INITIAL_RECORDS", 128),
+                    max: strict("PROCESSOR_ADAPTIVE_MAX_RECORDS", batch_size),
+                    rss_low: strict("PROCESSOR_ADAPTIVE_RSS_LOW_BYTES", 160 * 1024 * 1024),
+                    rss_high: strict("PROCESSOR_ADAPTIVE_RSS_HIGH_BYTES", 220 * 1024 * 1024),
+                }
+                .validate(batch_size)
+                .unwrap_or_else(|error| panic!("{error}")),
+            ),
             _ => panic!("PROCESSOR_BATCH_POLICY must be fixed or adaptive"),
         };
         Config {
@@ -154,17 +158,26 @@ fn clickhouse_password() -> String {
     let inline = env::var_os("CLICKHOUSE_PASSWORD");
     match env::var_os("CLICKHOUSE_PASSWORD_FILE") {
         None => inline.map_or_else(String::new, |value| {
-            value.into_string().unwrap_or_else(|_| panic!("CLICKHOUSE_PASSWORD must be UTF-8"))
+            value
+                .into_string()
+                .unwrap_or_else(|_| panic!("CLICKHOUSE_PASSWORD must be UTF-8"))
         }),
         Some(path) => {
             use std::io::Read;
-            assert!(inline.is_none(), "configure only one ClickHouse password source");
+            assert!(
+                inline.is_none(),
+                "configure only one ClickHouse password source"
+            );
             let file = std::fs::File::open(path).expect("cannot open ClickHouse password file");
             let mut value = String::new();
-            file.take(4097).read_to_string(&mut value).expect("cannot read ClickHouse password file");
+            file.take(4097)
+                .read_to_string(&mut value)
+                .expect("cannot read ClickHouse password file");
             let password = value.trim_end_matches(['\n', '\r']);
-            assert!(!password.is_empty() && value.len() <= 4096 && !password.contains(['\n', '\r']),
-                    "invalid ClickHouse password file");
+            assert!(
+                !password.is_empty() && value.len() <= 4096 && !password.contains(['\n', '\r']),
+                "invalid ClickHouse password file"
+            );
             password.to_owned()
         }
     }

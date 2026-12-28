@@ -287,11 +287,16 @@ impl ClickHouseWriter {
         max_attempts: u32,
         request_timeout: Duration,
     ) -> Result<Self> {
-        let endpoint = url.parse::<hyper::Uri>().map_err(|_| anyhow!("invalid ClickHouse endpoint"))?;
+        let endpoint = url
+            .parse::<hyper::Uri>()
+            .map_err(|_| anyhow!("invalid ClickHouse endpoint"))?;
         anyhow::ensure!(
-            endpoint.scheme_str() == Some("http") && endpoint.path() == "/"
+            endpoint.scheme_str() == Some("http")
+                && endpoint.path() == "/"
                 && endpoint.query().is_none()
-                && endpoint.authority().is_some_and(|authority| !authority.as_str().contains('@')),
+                && endpoint
+                    .authority()
+                    .is_some_and(|authority| !authority.as_str().contains('@')),
             "ClickHouse endpoint must be a base HTTP URL without embedded credentials"
         );
         let client = Client::default()
@@ -456,7 +461,9 @@ impl ClickHouseWriter {
         let _inflight = crate::resource_accounting::ClickHouseRequestGuard::new();
         match tokio::time::timeout(self.request_timeout, op).await {
             Ok(result) => {
-                if result.is_err() { crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc(); }
+                if result.is_err() {
+                    crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc();
+                }
                 result
             }
             Err(_) => {

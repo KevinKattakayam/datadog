@@ -40,7 +40,9 @@ pub struct ZScoreDetector {
 
 impl ZScoreDetector {
     pub fn reserved_window_bytes(&self) -> Option<usize> {
-        self.window.capacity().checked_mul(std::mem::size_of::<f64>())
+        self.window
+            .capacity()
+            .checked_mul(std::mem::size_of::<f64>())
     }
     /// Create a new Z-score detector.
     ///

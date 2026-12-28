@@ -29,7 +29,9 @@ use crate::ledger::AttemptRow;
 use crate::model::{Alert, AlertRow, MetricRow, ProcessedMetric};
 use crate::producer::{alert_id, AlertProducer};
 use crate::resource_accounting::{self, Bytes, NativeObserver, NativeRole};
-use crate::storage::clickhouse::{backend_exception, is_permanent_clickhouse_error, ClickHouseWriter};
+use crate::storage::clickhouse::{
+    backend_exception, is_permanent_clickhouse_error, ClickHouseWriter,
+};
 
 /// Rows accumulated for one partition, plus the highest offset they cover.
 struct PartitionBatch {
@@ -86,17 +88,31 @@ impl PartitionBatch {
         out.add_bytes(resource_accounting::attempt_rows_heap(&self.attempts));
         out.add_bytes(resource_accounting::metric_rows_heap(&self.rows));
         out.add_bytes(resource_accounting::alert_rows_heap(&self.alert_rows));
-        if let Some(n) = self.created_ms.capacity().checked_mul(std::mem::size_of::<i64>()) {
+        if let Some(n) = self
+            .created_ms
+            .capacity()
+            .checked_mul(std::mem::size_of::<i64>())
+        {
             out.add(n);
-        } else { return Bytes::new().overflowed(); }
+        } else {
+            return Bytes::new().overflowed();
+        }
         // Include the key, value and one bucket-control byte per reserved slot.
-        if let Some(n) = self.originals.capacity().checked_mul(
-            std::mem::size_of::<i64>() + std::mem::size_of::<RecordEvidence>() + 1,
-        ) { out.add(n); } else { return Bytes::new().overflowed(); }
+        if let Some(n) = self
+            .originals
+            .capacity()
+            .checked_mul(std::mem::size_of::<i64>() + std::mem::size_of::<RecordEvidence>() + 1)
+        {
+            out.add(n);
+        } else {
+            return Bytes::new().overflowed();
+        }
         for evidence in self.originals.values() {
             out.add(evidence.payload.capacity());
             for field in [&evidence.tenant_id, &evidence.generation] {
-                if let Some(value) = field { out.add(value.capacity()); }
+                if let Some(value) = field {
+                    out.add(value.capacity());
+                }
             }
         }
         out
@@ -167,8 +183,12 @@ pub struct RebalanceTracker {
 
 impl RebalanceTracker {
     fn new(topic: &str) -> Self {
-        Self { revoked: Mutex::new(Vec::new()), revoke_epoch: AtomicU64::new(0), assigned: Mutex::new(HashSet::new()),
-            native: NativeObserver::new(NativeRole::Consumer, Some(topic.to_string())) }
+        Self {
+            revoked: Mutex::new(Vec::new()),
+            revoke_epoch: AtomicU64::new(0),
+            assigned: Mutex::new(HashSet::new()),
+            native: NativeObserver::new(NativeRole::Consumer, Some(topic.to_string())),
+        }
     }
 }
 
@@ -196,7 +216,11 @@ fn owned_topic_partitions(tpl: &TopicPartitionList, topic: &str) -> HashSet<i32>
 
 impl RebalanceTracker {
     fn has_revoked(&self) -> bool {
-        !self.revoked.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+        !self
+            .revoked
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty()
     }
 
     fn take_revoked(&self) -> Vec<i32> {
@@ -205,7 +229,9 @@ impl RebalanceTracker {
 }
 
 impl ClientContext for RebalanceTracker {
-    fn stats_raw(&self, raw: &[u8]) { self.native.observe(raw); }
+    fn stats_raw(&self, raw: &[u8]) {
+        self.native.observe(raw);
+    }
 }
 
 impl ConsumerContext for RebalanceTracker {
@@ -268,10 +294,18 @@ pub struct ConsumerLoop {
 impl ConsumerLoop {
     fn observe_owned(&self) {
         let mut total = Bytes::new();
-        if let Some(n) = self.batches.capacity().checked_mul(
-            std::mem::size_of::<(i32, PartitionBatch)>() + 1,
-        ) { total.add(n); } else { total = total.overflowed(); }
-        for batch in self.batches.values() { total.add_bytes(batch.estimated_owned_bytes()); }
+        if let Some(n) = self
+            .batches
+            .capacity()
+            .checked_mul(std::mem::size_of::<(i32, PartitionBatch)>() + 1)
+        {
+            total.add(n);
+        } else {
+            total = total.overflowed();
+        }
+        for batch in self.batches.values() {
+            total.add_bytes(batch.estimated_owned_bytes());
+        }
         let sample = total.value();
         resource_accounting::record_owned_estimate("batch", sample);
         crate::metrics::BUFFERED_RECORDS.set(self.buffered as f64);
@@ -293,7 +327,8 @@ impl ConsumerLoop {
         if config.adaptive.is_some() {
             // Client queue targets can be exceeded by a fetch response, including
             // Kafka's first-batch exception. They are not a process memory limit.
-            client_config.set("queued.min.messages", "1000")
+            client_config
+                .set("queued.min.messages", "1000")
                 .set("queued.max.messages.kbytes", "8192")
                 .set("fetch.max.bytes", "4194304");
         }
@@ -313,8 +348,11 @@ impl ConsumerLoop {
             .set("partition.assignment.strategy", "cooperative-sticky")
             // C1 overrides this process-local setting to 2000 ms for its
             // preregistered measurement protocol; production keeps 10000 ms.
-            .set("statistics.interval.ms", std::env::var("PROCESSOR_NATIVE_STATS_INTERVAL_MS")
-                .unwrap_or_else(|_| "10000".to_owned()))
+            .set(
+                "statistics.interval.ms",
+                std::env::var("PROCESSOR_NATIVE_STATS_INTERVAL_MS")
+                    .unwrap_or_else(|_| "10000".to_owned()),
+            )
             .create_with_context(RebalanceTracker::new(&config.kafka_topic_raw))?;
 
         consumer.subscribe(&[&config.kafka_topic_raw])?;
@@ -469,11 +507,15 @@ impl ConsumerLoop {
     }
 
     fn batch_target(&self) -> usize {
-        self.adaptive.as_ref().map_or(self.config.batch_size, |policy| policy.target())
+        self.adaptive
+            .as_ref()
+            .map_or(self.config.batch_size, |policy| policy.target())
     }
 
     fn memory_pressure(&self) -> bool {
-        self.adaptive.as_ref().is_some_and(|policy| policy.pressure())
+        self.adaptive
+            .as_ref()
+            .is_some_and(|policy| policy.pressure())
     }
 
     fn sample_pressure(&mut self) {
@@ -482,7 +524,8 @@ impl ConsumerLoop {
             crate::metrics::RSS_AVAILABLE.set(if rss.is_some() { 1.0 } else { 0.0 });
             if let Some(bytes) = rss {
                 crate::metrics::RSS_BYTES.set(bytes as f64);
-                crate::metrics::RSS_SAMPLE_TIMESTAMP.set(resource_accounting::unix_seconds() as f64);
+                crate::metrics::RSS_SAMPLE_TIMESTAMP
+                    .set(resource_accounting::unix_seconds() as f64);
             }
             policy.sample(rss);
         }
@@ -524,7 +567,10 @@ impl ConsumerLoop {
         crate::metrics::BATCH_TARGET.set(self.batch_target() as f64);
         if outcome.is_err() {
             crate::metrics::FLUSH_FAILURES.inc();
-            warn!(records, "flush failed; uncommitted records retained for retry");
+            warn!(
+                records,
+                "flush failed; uncommitted records retained for retry"
+            );
         }
         outcome.is_ok()
     }
@@ -548,8 +594,14 @@ impl ConsumerLoop {
         }
         if desired != *paused {
             let action = if desired { "pause" } else { "resume" };
-            crate::metrics::BACKPRESSURE_TRANSITIONS.with_label_values(&[action]).inc();
-            info!(action, partitions = assignment.count(), "consumer backpressure changed");
+            crate::metrics::BACKPRESSURE_TRANSITIONS
+                .with_label_values(&[action])
+                .inc();
+            info!(
+                action,
+                partitions = assignment.count(),
+                "consumer backpressure changed"
+            );
         }
         *paused = desired;
         crate::metrics::BACKPRESSURE_ACTIVE.set(if desired { 1.0 } else { 0.0 });
@@ -558,16 +610,22 @@ impl ConsumerLoop {
 
     fn oversized_payload(&self, payload: Option<&[u8]>) -> bool {
         (self.config.event_ledger_v2 || self.adaptive.is_some())
-            && payload.is_some_and(|body| record_exceeds_budget(body.len(), self.config.batch_max_bytes))
+            && payload
+                .is_some_and(|body| record_exceeds_budget(body.len(), self.config.batch_max_bytes))
     }
 
     async fn handle(&mut self, msg: &impl Message) -> Result<()> {
         let start = Instant::now();
         let partition = msg.partition();
         let offset = msg.offset();
-        anyhow::ensure!(offset >= 0 && self.batches.get(&partition)
-            .is_none_or(|batch| offset > batch.last_offset),
-            "non-increasing source offset within an uncommitted partition batch");
+        anyhow::ensure!(
+            offset >= 0
+                && self
+                    .batches
+                    .get(&partition)
+                    .is_none_or(|batch| offset > batch.last_offset),
+            "non-increasing source offset within an uncommitted partition batch"
+        );
         let created_ms = match msg.timestamp() {
             rdkafka::Timestamp::CreateTime(ms) => Some(ms),
             _ => None,
@@ -625,7 +683,8 @@ impl ConsumerLoop {
         };
 
         let _decoded = resource_accounting::TemporaryEstimate::new(
-            "decoded_message", resource_accounting::envelope_heap(&envelope).value(),
+            "decoded_message",
+            resource_accounting::envelope_heap(&envelope).value(),
         );
 
         if self.config.event_ledger_v2 {
@@ -698,7 +757,8 @@ impl ConsumerLoop {
             detector_type: verdict.detector_type.clone(),
         };
         let _processed = resource_accounting::TemporaryEstimate::new(
-            "processed_message", resource_accounting::processed_metric_heap(&processed).value(),
+            "processed_message",
+            resource_accounting::processed_metric_heap(&processed).value(),
         );
 
         let mut alert_row = None;
@@ -718,7 +778,8 @@ impl ConsumerLoop {
                 tags: raw.tags.clone(),
             };
             let _alert = resource_accounting::TemporaryEstimate::new(
-                "alert_object", resource_accounting::alert_heap(&alert).value(),
+                "alert_object",
+                resource_accounting::alert_heap(&alert).value(),
             );
             let id = alert_id(&self.config.kafka_topic_raw, partition, offset);
             if let Err(e) = self.alerts.publish_alert(&alert, &id).await {
@@ -727,12 +788,7 @@ impl ConsumerLoop {
             }
             alert_row = Some(AlertRow::from_alert(&alert, partition, offset));
 
-            info!(
-                partition,
-                offset,
-                score = verdict.score,
-                "Anomaly detected"
-            );
+            info!(partition, offset, score = verdict.score, "Anomaly detected");
         }
 
         let row = MetricRow::from_processed(&processed, partition, offset);
@@ -742,7 +798,9 @@ impl ConsumerLoop {
             batch.originals.insert(offset, evidence);
             self.buffered_bytes += payload.len();
         }
-        if self.buffered % 32 == 0 { self.observe_owned(); }
+        if self.buffered % 32 == 0 {
+            self.observe_owned();
+        }
 
         crate::metrics::PROCESSING_LATENCY.observe(start.elapsed().as_secs_f64());
         debug!(
@@ -783,7 +841,9 @@ impl ConsumerLoop {
         if let Some(a) = attempt {
             b.attempts.push(a);
         }
-        if self.buffered % 32 == 0 { self.observe_owned(); }
+        if self.buffered % 32 == 0 {
+            self.observe_owned();
+        }
     }
 
     /// Persist every buffered row, then commit the covered offsets.
@@ -810,7 +870,8 @@ impl ConsumerLoop {
         let mut clone_bytes = Bytes::new();
         clone_bytes.add_bytes(resource_accounting::metric_rows_heap(&rows));
         clone_bytes.add_bytes(resource_accounting::attempt_rows_heap(&attempts));
-        let flush_estimate = resource_accounting::TemporaryEstimate::new("flush_clones", clone_bytes.value());
+        let flush_estimate =
+            resource_accounting::TemporaryEstimate::new("flush_clones", clone_bytes.value());
 
         // The ledger is a separate durable barrier. A lost response may
         // append physical retries; read-time canonicalization removes their
@@ -964,7 +1025,11 @@ impl ConsumerLoop {
     /// Observe eligible Kafka CreateTime timestamps after offset commit.
     fn observe_freshness(&self) {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let missing: usize = self.batches.values().map(|b| b.records - b.created_ms.len()).sum();
+        let missing: usize = self
+            .batches
+            .values()
+            .map(|b| b.records - b.created_ms.len())
+            .sum();
         crate::metrics::DISPOSITION_TIMESTAMP_EXCLUDED.inc_by(missing as f64);
         let mut oldest: Option<i64> = None;
         for ts in self.batches.values().flat_map(|b| b.created_ms.iter()) {
@@ -976,9 +1041,8 @@ impl ConsumerLoop {
             crate::metrics::END_TO_END_LAG.observe(lag_s);
             oldest = Some(oldest.map_or(*ts, |o: i64| o.min(*ts)));
         }
-        crate::metrics::OLDEST_COMMITTED_AGE.set(
-            oldest.map_or(f64::NAN, |ts| (now_ms - ts) as f64 / 1000.0),
-        );
+        crate::metrics::OLDEST_COMMITTED_AGE
+            .set(oldest.map_or(f64::NAN, |ts| (now_ms - ts) as f64 / 1000.0));
         crate::metrics::LAST_COMMIT_TIMESTAMP.set(now_ms as f64 / 1000.0);
     }
 
@@ -1001,7 +1065,9 @@ impl ConsumerLoop {
             }
             let rows: Vec<MetricRow> = records.iter().map(|(_, row)| row.clone()).collect();
             let mut bytes = resource_accounting::metric_pairs_heap(&records);
-            for part in &pending { bytes.add_bytes(resource_accounting::metric_pairs_heap(part)); }
+            for part in &pending {
+                bytes.add_bytes(resource_accounting::metric_pairs_heap(part));
+            }
             bytes.add_bytes(resource_accounting::metric_rows_heap(&rows));
             bisection.update(bytes.value());
             match self.writer.write_metrics(&rows).await {
@@ -1016,7 +1082,10 @@ impl ConsumerLoop {
                     self.dlq
                         .send_with_context(
                             &evidence.payload,
-                            DlqReason::ClickHousePermanent(format!("exception_code={:?}", backend_exception(&error))),
+                            DlqReason::ClickHousePermanent(format!(
+                                "exception_code={:?}",
+                                backend_exception(&error)
+                            )),
                             *partition,
                             row.kafka_offset as i64,
                             evidence.tenant_id.as_deref(),
@@ -1059,7 +1128,9 @@ impl ConsumerLoop {
             }
             let rows: Vec<AlertRow> = records.iter().map(|(_, row)| row.clone()).collect();
             let mut bytes = resource_accounting::alert_pairs_heap(&records);
-            for part in &pending { bytes.add_bytes(resource_accounting::alert_pairs_heap(part)); }
+            for part in &pending {
+                bytes.add_bytes(resource_accounting::alert_pairs_heap(part));
+            }
             bytes.add_bytes(resource_accounting::alert_rows_heap(&rows));
             bisection.update(bytes.value());
             match self.writer.write_alerts(&rows).await {
@@ -1074,7 +1145,10 @@ impl ConsumerLoop {
                     self.dlq
                         .send_with_context(
                             &evidence.payload,
-                            DlqReason::ClickHousePermanent(format!("exception_code={:?}", backend_exception(&error))),
+                            DlqReason::ClickHousePermanent(format!(
+                                "exception_code={:?}",
+                                backend_exception(&error)
+                            )),
                             *partition,
                             row.kafka_offset as i64,
                             evidence.tenant_id.as_deref(),
@@ -1207,9 +1281,14 @@ mod tests {
         payload.extend_from_slice(&[7u8; 10]);
         batch.account_record(5, Some(10));
         batch.original_bytes = payload.len();
-        batch.originals.insert(5, RecordEvidence {
-            payload, tenant_id: Some("tenant-a".into()), generation: Some("g".into()),
-        });
+        batch.originals.insert(
+            5,
+            RecordEvidence {
+                payload,
+                tenant_id: Some("tenant-a".into()),
+                generation: Some("g".into()),
+            },
+        );
         let owned = batch.estimated_owned_bytes().value().unwrap();
         assert!(owned >= empty + 4096);
         let mut batches = HashMap::from([(0, batch)]);
@@ -1220,14 +1299,33 @@ mod tests {
         // Cloning a row retains a distinct string allocation. Accounting
         // observes each retained copy, not only the original payload length.
         let mut rows = Vec::new();
-        rows.push(MetricRow { ts: 1, tenant_id: "t".into(), name: "cpu".into(),
-            host: "h".into(), value: 1.0, unit: "count".into(), tags: vec![],
-            anomaly_score: 0.0, is_anomaly: 0, kafka_partition: 0, kafka_offset: 5 });
-        let one = resource_accounting::metric_rows_heap(&rows).value().unwrap();
+        rows.push(MetricRow {
+            ts: 1,
+            tenant_id: "t".into(),
+            name: "cpu".into(),
+            host: "h".into(),
+            value: 1.0,
+            unit: "count".into(),
+            tags: vec![],
+            anomaly_score: 0.0,
+            is_anomaly: 0,
+            kafka_partition: 0,
+            kafka_offset: 5,
+        });
+        let one = resource_accounting::metric_rows_heap(&rows)
+            .value()
+            .unwrap();
         let cloned = rows.clone();
         let mut total = Bytes::new();
         total.add_bytes(resource_accounting::metric_rows_heap(&rows));
         total.add_bytes(resource_accounting::metric_rows_heap(&cloned));
-        assert_eq!(total.value(), Some(one + resource_accounting::metric_rows_heap(&cloned).value().unwrap()));
+        assert_eq!(
+            total.value(),
+            Some(
+                one + resource_accounting::metric_rows_heap(&cloned)
+                    .value()
+                    .unwrap()
+            )
+        );
     }
 }

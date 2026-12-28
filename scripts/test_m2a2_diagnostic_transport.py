@@ -24,6 +24,18 @@ def _abrupt(pipe, _header, _body, _timeout):
     pipe.close()
 
 
+def _sensitive(pipe, _header, _body, _timeout):
+    pipe.send({'status': 202, 'body': b'{"accepted":1,"credential":"secret-value"}',
+               'response_complete': True, 'error_type': None, 'completed_monotonic': time.monotonic()})
+    pipe.close()
+
+
+def _error_body(pipe, _header, _body, _timeout):
+    pipe.send({'status': 503, 'body': b'{"message":"secret-value"}',
+               'response_complete': True, 'error_type': None, 'completed_monotonic': time.monotonic()})
+    pipe.close()
+
+
 class DiagnosticTransportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -62,6 +74,17 @@ class DiagnosticTransportTests(unittest.TestCase):
             result = sender.send(self.record)
         self.assertEqual(result['acknowledgement'], 'ambiguous')
         self.assertEqual(result['transport_error_type'], 'WorkerExitedWithoutReceipt')
+
+    def test_untrusted_response_body_is_not_retained_in_base64(self):
+        for worker, expected in ((_sensitive, 'ambiguous'), (_error_body, 'retryable')):
+            sender = transport.SingleRequestTransport(self.auth, 1)
+            with patch.object(transport, '_request_worker', worker):
+                result = sender.send(self.record)
+            self.assertEqual(result['acknowledgement'], expected)
+            self.assertTrue(result['response_body_redacted'])
+            self.assertIsNone(result['response_body_base64'])
+            self.assertNotIn('secret-value', str(result))
+            self.assertIsNotNone(result['response_sha256'])
 
     def test_rejects_invalid_payload_and_expired_task_deadline(self):
         sender = transport.SingleRequestTransport(self.auth, 1)

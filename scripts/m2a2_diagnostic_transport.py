@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import json
 import multiprocessing
 import time
 
@@ -14,6 +15,15 @@ from m2a2_core_sender import HttpTransport, MAX_RESPONSE_BYTES
 
 class DiagnosticTransportError(ValueError):
     pass
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate_json_key')
+        result[key] = value
+    return result
 
 
 def _request_worker(pipe, endpoint_header, body, timeout):
@@ -103,12 +113,29 @@ class SingleRequestTransport:
         body = response.get('body')
         complete = response.get('response_complete') is True
         disposition = classify_response({'status': response.get('status'), 'body': body}) if complete else 'ambiguous'
+        body_hash = hashlib.sha256(body).hexdigest() if isinstance(body, bytes) else None
+        body_size = len(body) if isinstance(body, bytes) else None
+        # The success schema is fixed and contains no free-form strings. Do not
+        # base64-encode arbitrary error bodies: cleanup's byte redactor cannot
+        # detect credentials hidden inside base64.
+        safe_body = False
+        if complete and response.get('status') == 202 and disposition == 'acknowledged':
+            try:
+                parsed = json.loads(body, object_pairs_hook=_unique_pairs)
+                safe_body = (isinstance(parsed, dict) and set(parsed) <= {'status', 'accepted', 'errors'} and
+                             parsed.get('status', 'accepted') == 'accepted' and parsed.get('accepted') == 1 and
+                             parsed.get('errors', []) == [])
+            except (TypeError, ValueError):
+                safe_body = False
+            if not safe_body:
+                disposition = 'ambiguous'
         return {'event_id': record['event_id'], 'tenant': record['tenant'],
                 'payload_sha256': record['payload_sha256'], 'request_started_monotonic': start,
                 'completed_monotonic': completed, 'request_duration_seconds': completed - start,
                 'timing_boundary': 'parent_dispatch_to_response_read_or_failure',
                 'http_status': response.get('status'), 'acknowledgement': disposition,
                 'response_complete': complete,
-                'response_body_base64': base64.b64encode(body).decode() if isinstance(body, bytes) else None,
-                'response_sha256': hashlib.sha256(body).hexdigest() if isinstance(body, bytes) else None,
+                'response_body_base64': base64.b64encode(body).decode() if safe_body else None,
+                'response_sha256': body_hash, 'response_bytes_observed': body_size,
+                'response_body_redacted': isinstance(body, bytes) and not safe_body,
                 'transport_error_type': response.get('error_type')}

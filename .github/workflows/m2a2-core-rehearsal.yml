@@ -70,6 +70,8 @@ jobs:
             scripts/m2a2_core_cleanup_evidence.py scripts/m2a2_core_archive.py \
             scripts/m2a2_startup_diagnostic.py scripts/test_m2a2_startup_diagnostic.py \
             scripts/m2a2_diagnostic_process_evidence.py scripts/test_m2a2_diagnostic_process_evidence.py \
+            scripts/m2a2_diagnostic_transport.py scripts/test_m2a2_diagnostic_transport.py \
+            scripts/m2a2_diagnostic_frontier.py scripts/test_m2a2_diagnostic_frontier.py \
             scripts/m2_resource_sample.py scripts/m2_resource_evidence.py \
             scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_cleanup.sh \
             scripts/m1b_ci_generation_principal.sh scripts/m1b_ci_processes.sh \
@@ -116,6 +118,8 @@ jobs:
             scripts.test_m2a2_core_cleanup_evidence
             scripts.test_m2a2_startup_diagnostic
             scripts.test_m2a2_diagnostic_process_evidence
+            scripts.test_m2a2_diagnostic_transport
+            scripts.test_m2a2_diagnostic_frontier
             scripts.test_m2a2_core_registration
             scripts.test_m2a2_core_c3 scripts.test_m2a2_core_c4
             scripts.test_m2a2_core_c4_outage scripts.test_m2a2_core_response_proxy

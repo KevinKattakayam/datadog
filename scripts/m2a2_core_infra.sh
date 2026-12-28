@@ -359,7 +359,12 @@ PY
 
 core_cleanup() {
   local id=${1:?} evidence=${2:?} capture_rc=0 cleanup_rc=0 verify_rc=0
-  c1_task_validate "$id"
+  c1_task_validate "$id" || return
+  if [[ ! -e "/tmp/$id" && ! -L "/tmp/$id" && -f "$evidence/core-resource-cleanup.json" ]]; then
+    # Recheck Docker state without rewriting the original cleanup receipt.
+    python3 scripts/m2a2_core_cleanup_evidence.py verify "$id" "$evidence" --cleanup-exit-code 0
+    return
+  fi
   python3 scripts/m2a2_core_cleanup_evidence.py capture "$id" "$evidence" \
     > "$evidence/core-resource-cleanup-capture.txt" 2>&1 || capture_rc=$?
   c1_cleanup "$id" "$evidence" || cleanup_rc=$?

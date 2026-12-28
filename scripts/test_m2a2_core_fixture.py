@@ -143,6 +143,38 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_binding_releases_only_the_verified_staged_manifest(self):
+        staged = self.evidence / "manifest-input.json"
+        raw = (json.dumps(self.manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        staged.write_bytes(raw + b" ")
+        staged.chmod(0o600)
+        ops = fixture.CoreProductionAdapter(SimpleNamespace(manifest=staged),
+            "m2a2-core-c2b-ci.Z9x7Qw", self.evidence, self.limits)
+        ops.root = self.task_root
+        ops.root.mkdir(mode=0o700)
+        staged.unlink()
+        with self.assertRaisesRegex(fixture.CoreFixtureError, "private_manifest_copy_differs"):
+            ops.bind_manifest(self.manifest, self.registration, self.limits_path)
+        staged.write_bytes(raw[:-1])
+        with self.assertRaisesRegex(fixture.CoreFixtureError, "private_manifest_copy_differs"):
+            ops.bind_manifest(self.manifest, self.registration, self.limits_path)
+        self.assertEqual(staged.read_bytes(), raw[:-1])
+        staged.write_bytes(raw.replace(b"keys-256", b"keys-257"))
+        with self.assertRaisesRegex(fixture.CoreFixtureError, "private_manifest_copy_differs"):
+            ops.bind_manifest(self.manifest, self.registration, self.limits_path)
+        self.assertTrue(staged.is_file())
+        self.assertFalse((self.evidence / "manifest.json").exists())
+
+        staged.write_bytes(raw)
+        ops.bind_manifest(self.manifest, self.registration, self.limits_path)
+        self.assertFalse(staged.exists())
+        self.assertEqual((ops.root / "manifest.json").read_bytes(), raw)
+        self.assertEqual((self.evidence / "manifest.json").read_bytes(), raw)
+        self.assertEqual(list(self.evidence.glob("manifest*.json")), [self.evidence / "manifest.json"])
+        self.assertEqual(fixture._tree_bytes(self.evidence), len(raw) + sum(
+            (self.evidence / name).stat().st_size for name in (
+                self.registration.name, self.registration.name + ".approval.json", self.limits_path.name)))
+
     def run_case(self, ops, *, sender_report=None, oracle_result=None):
         task_id = ops.task_id
         sender_report = sender_report or {"status": "SCHEDULE_COMPLETE", "attempted_offers": 1024,
@@ -223,6 +255,19 @@ class CoreFixtureLifecycleTests(unittest.TestCase):
         self.assertEqual(result["failed_stage"], "post_drain_detector_observation")
         self.assertEqual(result["cleanup"], "PASS")
         self.assertEqual(ops.calls[-1], "cleanup")
+
+    def test_original_failure_survives_cleanup_and_evidence_cap_failures(self):
+        ops = FakeOps(self.task_root, self.evidence, self.limits, fail="wait_detector_metrics")
+        with (self.evidence / "large-fixture.jsonl").open("wb") as stream:
+            stream.truncate(self.limits["evidence_cap_bytes"])
+        with mock.patch.object(ops, "cleanup", side_effect=OSError("synthetic cleanup failure")) as cleanup:
+            result = self.run_case(ops)
+        cleanup.assert_called_once_with()
+        self.assertEqual(result["failed_stage"], "post_drain_detector_observation")
+        self.assertEqual(result["reason"], "task_operation_failed")
+        self.assertEqual(result["cleanup"], "FAIL")
+        self.assertEqual(result["cleanup_error"], "OSError")
+        self.assertEqual(result["evidence_error"], "registered_task_evidence_cap_exceeded_including_outcome")
 
     def test_detector_wait_is_bounded_before_sampler_deadline_for_orderly_stop(self):
         task_id = "m2a2-core-c2b-ci.Z9x7Qw"

@@ -24,6 +24,8 @@ class DockerStub:
         self.calls.append(argv)
         if argv[:3] == ["docker", "info", "--format"]:
             return subprocess.CompletedProcess(argv, 0, "27.0\n", "")
+        if argv[:3] == ["docker", "ps", "-aq"]:
+            return subprocess.CompletedProcess(argv, 0, "b" * 12 + "\n" if self.remain else "", "")
         if argv[:3] == ["docker", "volume", "ls"]:
             name = argv[4].removeprefix("name=")
             exists = (not self.removed or self.remain) and name.endswith("-ch-data")
@@ -105,6 +107,19 @@ class CoreCleanupEvidenceTests(unittest.TestCase):
             cleanup.verify(self.task, self.evidence, 1, run=docker)
         receipt = json.loads((self.evidence / "core-resource-cleanup.json").read_text())
         self.assertEqual(receipt["error"], "existing_task_cleanup_failed")
+
+    def test_repeated_verification_keeps_receipt_and_detects_residuals(self):
+        docker = DockerStub()
+        cleanup.capture(self.task, self.evidence, run=docker)
+        docker.removed = True
+        result = cleanup.verify(self.task, self.evidence, 0, run=docker)
+        receipt = self.evidence / "core-resource-cleanup.json"
+        original = receipt.read_bytes()
+        self.assertEqual(cleanup.verify(self.task, self.evidence, 0, run=docker), result)
+        docker.remain = True
+        with self.assertRaisesRegex(cleanup.CleanupEvidenceError, "task_owned_docker_resources_remain"):
+            cleanup.verify(self.task, self.evidence, 0, run=docker)
+        self.assertEqual(receipt.read_bytes(), original)
 
 
 if __name__ == "__main__":

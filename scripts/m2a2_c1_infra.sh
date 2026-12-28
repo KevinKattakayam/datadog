@@ -1189,7 +1189,7 @@ PY
 
 c1_cleanup() {
   local id="$1" evidence="$2"
-  local root="/tmp/$id" role failed=0 verify_rc=0 startup_rc=0
+  local root="/tmp/$id" role failed=0 verify_rc=0 startup_rc=0 retention_rc=0 cap_rc=0 container_rc=0 docker_rc=0
   [[ -n "$id" && -n "$evidence" ]] || return 2
   c1_task_validate "$id" || return
   c1_prepare_evidence_dir "$evidence" || return 2
@@ -1214,7 +1214,7 @@ c1_cleanup() {
     return 1
   fi
   if [[ -d "$root" && ! -L "$root" ]]; then
-    python3 - "$root" "$evidence" "$id" <<'PY'
+    python3 - "$root" "$evidence" "$id" <<'PY' || retention_rc=$?
 from pathlib import Path
 import json, re, shutil, sys
 root, evidence, task = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -1261,9 +1261,11 @@ if rebuild.exists():
     if sum(p.stat().st_size for p in retained.rglob('*') if p.is_file())!=size:
         raise SystemExit('C1 reducer evidence retention mismatch')
 PY
-    [[ $? -eq 0 ]] || { echo 'C1 cleanup evidence copy failed; preserving task resources' >&2; return 1; }
-    local evidence_total
-    evidence_total=$(python3 - "$evidence" <<'PY'
+    if ((retention_rc != 0)); then
+      echo 'C1 cleanup evidence copy failed' >&2
+      [[ "$id" == m2a2-core-*-ci.* ]] || return 1
+    fi
+    python3 - "$evidence" >/dev/null <<'PY' || cap_rc=$?
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]); total=0
@@ -1274,15 +1276,25 @@ for item in root.rglob('*'):
         if total>32*1024*1024: raise SystemExit('C1 retained evidence exceeds 32 MiB')
 print(total)
 PY
-    ) || { echo 'C1 evidence retention verification failed; preserving task resources' >&2; return 1; }
+    if ((cap_rc != 0)); then
+      echo 'C1 evidence retention verification failed' >&2
+      [[ "$id" == m2a2-core-*-ci.* ]] || return 1
+    fi
   fi
   # Stop each exact task-labelled container, retain its pre/post state and
   # verify removal before the shared helper removes volumes and the task root.
-  python3 scripts/m2a2_c1_container_cleanup.py "$id" "$evidence" || {
-    echo 'C1 container lifecycle or removal remains unverified; preserving task resources' >&2
-    return 1
-  }
-  bash scripts/m1b_ci_cleanup.sh "$id" "$evidence"
+  python3 scripts/m2a2_c1_container_cleanup.py "$id" "$evidence" || container_rc=$?
+  if ((container_rc != 0)); then
+    echo 'C1 container lifecycle or removal remains unverified' >&2
+    [[ "$id" == m2a2-core-*-ci.* ]] || return 1
+  fi
+  if ((retention_rc != 0)); then
+    # Keep the source diagnostics available if their copy failed.
+    bash scripts/m1b_ci_cleanup.sh "$id" "$evidence" --keep-task-root || docker_rc=$?
+  else
+    bash scripts/m1b_ci_cleanup.sh "$id" "$evidence" || docker_rc=$?
+  fi
+  ((retention_rc == 0 && cap_rc == 0 && container_rc == 0 && docker_rc == 0))
 }
 
 c1_fallback_cleanup() {

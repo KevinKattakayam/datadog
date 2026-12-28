@@ -422,7 +422,16 @@ class CoreProductionAdapter:
 
     def bind_manifest(self, manifest, registration, limits_path):
         raw = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        for path in (self.root / "manifest.json", self.evidence / "manifest.json"):
+        staged = self.evidence / "manifest-input.json"
+        consume_staged = self.args.manifest.absolute() == staged.absolute()
+        if consume_staged and (staged.is_symlink() or not staged.is_file()
+                               or staged.stat().st_size != len(raw) or staged.read_bytes() != raw):
+            raise CoreFixtureError("private_manifest_copy_differs_from_bound_manifest")
+        retained = self.evidence / "manifest.json"
+        if retained.exists() or retained.is_symlink():
+            raise CoreFixtureError("duplicate_retained_manifest_path")
+        outputs = (self.root / "manifest.json",) if consume_staged else (self.root / "manifest.json", retained)
+        for path in outputs:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw); stream.flush(); os.fsync(stream.fileno())
@@ -438,7 +447,19 @@ class CoreProductionAdapter:
             target = self.evidence / source.name
             if target.exists() or target.is_symlink():
                 raise CoreFixtureError("duplicate_provenance_evidence_path")
-            target.write_bytes(source.read_bytes()); target.chmod(0o600)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(source.read_bytes()); stream.flush(); os.fsync(stream.fileno())
+        # The runner fsyncs the staged bytes. Publish them under the retained
+        # name after binding provenance, without a second evidence copy.
+        if consume_staged:
+            staged.rename(retained)
+        for directory in (self.root, self.evidence):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     def start_services(self):
         self.call("core_start_services", self.task_id, self.root, self.evidence,
@@ -964,9 +985,10 @@ def run_task(manifest: dict, registration: Path, limits_path: Path, evidence: Pa
             encoded = (json.dumps(outcome, sort_keys=True, separators=(",", ":")) + "\n").encode()
         cap = (getattr(ops, "limits", {}) or {}).get("evidence_cap_bytes", MAX_TASK_EVIDENCE)
         if outcome.get("retained_evidence_bytes_before_outcome", cap) + len(encoded) > cap:
-            outcome = {"version": 1, "task_id": task_id, "classification": "rehearsal_only",
-                       "status": "FAIL", "reason": "registered_task_evidence_cap_exceeded_including_outcome",
-                       "cleanup": outcome.get("cleanup")}
+            outcome = {key: outcome[key] for key in (
+                "version", "task_id", "classification", "status", "failed_stage", "reason", "error_type",
+                "cleanup", "cleanup_error", "retained_evidence_bytes_before_outcome") if key in outcome}
+            outcome.update(status="FAIL", evidence_error="registered_task_evidence_cap_exceeded_including_outcome")
             encoded = (json.dumps(outcome, sort_keys=True, separators=(",", ":")) + "\n").encode()
         path = evidence / "outcome.json"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

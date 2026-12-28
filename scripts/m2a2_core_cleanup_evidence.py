@@ -90,7 +90,11 @@ def _network(task, name, run):
 
 def _snapshot(task, run):
     _docker_ready(run)
+    containers = _run(["docker", "ps", "-aq", "--filter", f"label={LABEL}={task}"], run)
+    if containers.returncode:
+        raise CleanupEvidenceError("task_container_list_failed")
     return {"task_id": task,
+            "container_ids": containers.stdout.splitlines(),
             "volumes": {name: _volume(task, name, run) for name in
                         (task + "-kafka-data", task + "-ch-data")},
             "network": _network(task, task + "-net", run)}
@@ -129,9 +133,9 @@ def verify(task: str, evidence: Path, cleanup_exit_code: int, *, run=subprocess.
         if before.get("task_id") != task:
             raise CleanupEvidenceError("pre_cleanup_resource_task_binding_invalid")
         after = _snapshot(task, run)
-        if (any(value is not None for value in after["volumes"].values()) or
+        if (after["container_ids"] or any(value is not None for value in after["volumes"].values()) or
                 after["network"] is not None):
-            raise CleanupEvidenceError("task_owned_volume_or_network_remains")
+            raise CleanupEvidenceError("task_owned_docker_resources_remain")
     except (CleanupEvidenceError, OSError, ValueError) as exc:
         status, error = "FAIL", str(exc)[:200]
         try:
@@ -147,6 +151,14 @@ def verify(task: str, evidence: Path, cleanup_exit_code: int, *, run=subprocess.
         except ValueError:
             pass
     path = evidence / "core-resource-cleanup.json"
+    if path.exists() or path.is_symlink():
+        if path.is_symlink() or not path.is_file():
+            raise CleanupEvidenceError("unsafe_existing_cleanup_receipt")
+        previous = json.loads(path.read_bytes())
+        if (status != "PASS" or previous.get("status") != "PASS" or
+                previous.get("task_id") != task or previous.get("after") != after):
+            raise CleanupEvidenceError(error or "previous_task_cleanup_unverified")
+        return previous
     _atomic_create(path, receipt)
     if status != "PASS":
         raise CleanupEvidenceError(error or "resource_cleanup_unverified")

@@ -6,6 +6,11 @@ id=${1:?task id required}
 id_pattern_core='m2a2-core-(c2a|c2b|c3|c4)'
 [[ "$id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m1c-(snapshot|publish|c5)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ || "$id" =~ ^${id_pattern_core}-ci\.[A-Za-z0-9]{6}$ ]] || { echo 'invalid task ID' >&2; exit 2; }
 label=m1b.task
+keep_root=false
+if (( $# != 2 )); then
+  [[ $# == 3 && "$3" == --keep-task-root && "$id" =~ ^${id_pattern_core}-ci\.[A-Za-z0-9]{6}$ ]] || exit 2
+  keep_root=true
+fi
 [[ "$id" == m1c-*-ci.* ]] && label=m1c.task
 [[ "$id" == m2a2-*-ci.* ]] && label=m1c.task
 mkdir -p "$evidence_dir"
@@ -25,18 +30,20 @@ done
 for suffix in kafka-data ch-data; do
   volume="$id-$suffix"
   if docker volume inspect "$volume" >/dev/null 2>&1; then
-    owner=$(docker volume inspect -f "{{ index .Labels \"$label\" }}" "$volume")
+    owner=$(docker volume inspect -f "{{ index .Labels \"$label\" }}" "$volume") || { failed=1; continue; }
     [ "$owner" = "$id" ] || { echo "refusing unowned volume $volume" >&2; failed=1; continue; }
     docker volume rm "$volume" >/dev/null || failed=1
   fi
 done
 network="$id-net"
 if docker network inspect "$network" >/dev/null 2>&1; then
-  labels=$(docker network inspect -f "{{ index .Labels \"$label\" }}" "$network")
-  [ "$labels" = "$id" ] || { echo "refusing unowned network $network" >&2; failed=1; }
-  [ "$labels" != "$id" ] || docker network rm "$network" >/dev/null || failed=1
+  if labels=$(docker network inspect -f "{{ index .Labels \"$label\" }}" "$network") && [ "$labels" = "$id" ]; then
+    docker network rm "$network" >/dev/null || failed=1
+  else
+    echo "refusing unverified network $network" >&2; failed=1
+  fi
 fi
-if [ -e "/tmp/$id" ] || [ -L "/tmp/$id" ]; then
+if ! $keep_root && { [ -e "/tmp/$id" ] || [ -L "/tmp/$id" ]; }; then
   if [ -L "/tmp/$id" ] || [ "$(stat -c %u "/tmp/$id")" != "$(id -u)" ]; then
     echo "refusing unowned task directory /tmp/$id" >&2; failed=1
   else

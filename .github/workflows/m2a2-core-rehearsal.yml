@@ -193,8 +193,8 @@ jobs:
             core-artifacts/compatibility/c5 > core-artifacts/compatibility/c5-output.txt 2>&1
           grep -Fxq 'fixture_exit=0 host_cleanup_exit=0 docker_cleanup_exit=0' \
             core-artifacts/compatibility/c5/exits.txt
-      - name: Materialize and validate the five approved C2 rehearsal registrations
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+      - name: Materialize and validate the five C2 registrations for review
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals) }}
         run: |
           set -euo pipefail
           python3 scripts/m2a2_core_registration.py \
@@ -205,7 +205,7 @@ jobs:
           mkdir -p core-artifacts/rehearsal-inputs
           cp -a registration/m2a2-core-rehearsal core-artifacts/rehearsal-inputs/
       - name: Transfer content-bound C2 registration package
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals }}
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.execute_rehearsals) }}
         uses: actions/upload-artifact@v4
         with:
           name: m2a2-core-registration-${{ github.run_id }}

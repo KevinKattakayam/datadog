@@ -539,6 +539,46 @@ chmod +x "$(command -v docker)"''')
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertNotIn('devsync-db-1',log)
 
+    def test_core_over_cap_still_attempts_independent_docker_teardown(self):
+        result, calls, _ = self.harness(r'''
+root=$(mktemp -d /tmp/m2a2-core-c2a-ci.XXXXXX)
+trap 'rmdir "$root" 2>/dev/null || true' EXIT
+id=${root##*/}
+evidence="$TEST_ROOT/evidence"
+mkdir -m 0700 "$evidence"
+truncate -s $((32 * 1024 * 1024 + 1)) "$evidence/capture.jsonl"
+c1_stop_clients() { printf 'stop-clients\n' >> "$COMMAND_LOG"; }
+python3() {
+  case "$1" in
+    scripts/m2a2_c1_process_cleanup.py) printf 'verify-processes\n' >> "$COMMAND_LOG" ;;
+    scripts/m2a2_c1_container_cleanup.py) printf 'verify-containers\n' >> "$COMMAND_LOG"; return 1 ;;
+    *) command python3 "$@" ;;
+  esac
+}
+export TASK_ID="$id"
+if c1_cleanup "$id" "$evidence"; then exit 11; fi
+test ! -e "$root"
+test "$(stat -c %s "$evidence/capture.jsonl")" -eq $((32 * 1024 * 1024 + 1))
+''', extra=r'''
+cat > "$(command -v docker)" <<'SH'
+#!/bin/bash
+printf 'docker' >> "$COMMAND_LOG"; printf ' <%s>' "$@" >> "$COMMAND_LOG"; printf '\n' >> "$COMMAND_LOG"
+case "$1 $2" in
+  'ps -aq') exit 0 ;;
+  'volume inspect'|'network inspect') printf '%s\n' "$TASK_ID" ;;
+  'volume rm'|'network rm') exit 0 ;;
+esac
+SH
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('C1 retained evidence exceeds 32 MiB', result.stderr)
+        self.assertIn('stop-clients', calls)
+        self.assertIn('verify-processes', calls)
+        self.assertIn('verify-containers', calls)
+        self.assertRegex(calls, r'<volume> <rm> <[^>]+-kafka-data>')
+        self.assertRegex(calls, r'<volume> <rm> <[^>]+-ch-data>')
+        self.assertRegex(calls, r'<network> <rm> <[^>]+-net>')
+
     def test_cleanup_preserves_c5_and_s0_s1_namespaces(self):
         ids=('m1c-c5-ci.Abc123','m2a2-s0-ci.Abc123','m2a2-s1-ci.Abc123')
         calls='; '.join(f'bash scripts/m1b_ci_cleanup.sh {task} "$TEST_ROOT/evidence"' for task in ids)

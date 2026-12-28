@@ -97,6 +97,14 @@ the difference between isolated fixture results and a live deployment.
 
 - **`ReplacingMergeTree`** on `metrics` with `ORDER BY (tenant_id, name, host, ts, kafka_partition, kafka_offset)`. `FINAL` collapses repeated physical writes with the same sort key; it does not collapse a client resend at a new Kafka coordinate.
 - **`AggregatingMergeTree`** rollups at hourly and daily granularity. Materialized views process each inserted block, so a replay can contribute twice; treat rollups as at-least-once aggregates until a deduplicated rollup path is implemented.
+- **Dashboard queries** compute logical source-coordinate totals directly from
+  `metrics FINAL`, including the cardinality cost estimate. The existing
+  `metrics_hourly`, `metrics_daily`, and `cardinality_hourly` materialized
+  views are not repaired by this change: previously accumulated duplicates
+  require a separately planned rebuild from trustworthy source data. Raw data
+  expires after 90 days, so older aggregates cannot necessarily be rebuilt.
+  `FINAL` adds query cost and does not deduplicate client retries at new Kafka
+  coordinates or distinguish topic generations.
 - **Tiered retention:** raw 90 days, rollups 13 months.
 - **`by_host` projection** for incident-investigation queries.
 - **Cardinality tracking MV** for per-tenant host and tag-combination attribution; no budget enforcement is wired.

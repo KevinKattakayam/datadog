@@ -1,0 +1,54 @@
+name: Dashboard replay validation
+
+on:
+  push:
+    branches: [fix/dashboard-replay-correctness]
+  pull_request:
+    branches: [master]
+    paths:
+      - 'infra/grafana/dashboards/**'
+      - 'infra/clickhouse/tests/dashboard_replay.py'
+      - 'infra/clickhouse/schema.sql'
+      - '.github/workflows/dashboard-replay.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  clickhouse-dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Admitted isolated ClickHouse replay and dashboard SQL
+        run: |
+          set -euo pipefail
+          python3 scripts/resource_preflight.py clickhouse-local
+          image=clickhouse/clickhouse-server:24.3-alpine
+          docker pull "$image"
+          python3 scripts/resource_preflight.py clickhouse-local
+          task="dashboard-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            if [ "$(docker inspect --format '{{ index .Config.Labels "dashboard.task" }}' "$task" 2>/dev/null || true)" = "$task" ]; then
+              docker logs --tail 100 "$task" 2>&1 || true
+              docker rm -f "$task" >/dev/null
+            fi
+            if docker inspect "$task" >/dev/null 2>&1; then
+              echo 'Task-owned ClickHouse container remains' >&2
+              exit 1
+            fi
+          }
+          trap cleanup EXIT
+          docker run -d --name "$task" --label "dashboard.task=$task" --network none \
+            --memory=1g --memory-swap=1g --cpus=1 --pids-limit=256 \
+            --mount "type=bind,src=$PWD/infra/clickhouse/tests/limited-threads.xml,dst=/etc/clickhouse-server/config.d/limited-threads.xml,readonly" \
+            -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 "$image" >/dev/null
+          for attempt in $(seq 1 90); do
+            if docker exec "$task" clickhouse-client --query 'SELECT 1' >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 90 ]; then echo 'ClickHouse startup timed out' >&2; exit 1; fi
+            sleep 1
+          done
+          docker exec -i "$task" clickhouse-client --multiquery < infra/clickhouse/schema.sql
+          DASHBOARD_TEST_CLICKHOUSE="$task" python3 infra/clickhouse/tests/dashboard_replay.py

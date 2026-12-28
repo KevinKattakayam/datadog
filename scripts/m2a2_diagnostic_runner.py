@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,17 @@ import m2a2_startup_diagnostic as diagnostic
 
 class RunnerError(ValueError):
     pass
+
+
+LIMIT_FIELDS = ('resource_caps', 'resource_preflight_profile', 'task_deadline_seconds',
+                'readiness_timeout_seconds', 'sampler_seconds', 'evidence_cap_bytes',
+                'request_timeout_ms', 'drain_timeout_seconds')
+
+
+def limits_digest(registration):
+    limits = {name: registration[name] for name in LIMIT_FIELDS}
+    raw = (json.dumps(limits, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _current(ops):
@@ -56,6 +68,8 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
     try:
         digest = diagnostic.validate_registration(registration, approval, source_revision, execution=True)
         outcome['registration_sha256'] = digest
+        if registration['runtime_provenance']['resource_profile_sha256'] != limits_digest(registration):
+            raise RunnerError('diagnostic_resource_profile_digest_mismatch')
         if process_evidence._revision() != source_revision:
             raise RunnerError('source_revision_mismatch')
         if ops.task_id != registration['task_id'] or ops.evidence != evidence:

@@ -95,6 +95,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
             'request_timeout_ms': 2000, 'drain_timeout_seconds': 120, 'evidence_cap_bytes': 32 << 20,
             'readiness_timeout_seconds': 90, 'task_deadline_seconds': 600, 'sampler_seconds': 360,
             'requirements': ['single_request', 'trace', 'broker', 'ledger', 'canonical', 'frontier', 'dlq', 'cleanup']}
+        self.registration['runtime_provenance']['resource_profile_sha256'] = runner.limits_digest(self.registration)
         digest = diagnostic.validate_registration(self.registration, None, self.revision)
         self.approval = {'protocol': diagnostic.PROTOCOL, 'source_revision': self.revision,
                          'registration_sha256': digest, 'status': 'approved'}
@@ -128,6 +129,20 @@ class DiagnosticRunnerTests(unittest.TestCase):
         result = self.execute(approval=dict(self.approval, registration_sha256='0' * 64))
         self.assertEqual(result['status'], 'FAIL')
         self.assertEqual(self.offers, 0)
+        self.assertFalse(self.ops.created)
+
+    def test_bad_resource_profile_prevents_start_even_with_matching_approval(self):
+        self.registration['runtime_provenance']['resource_profile_sha256'] = 'c' * 64
+        self.approval['registration_sha256'] = diagnostic.validate_registration(self.registration, None, self.revision)
+        result = self.execute()
+        self.assertEqual((result['status'], self.offers), ('FAIL', 0))
+        self.assertFalse(self.ops.created)
+
+    def test_wrong_checkout_revision_prevents_start(self):
+        with patch.object(runner.process_evidence, '_revision', return_value='c' * 40):
+            result = runner.run_diagnostic(self.registration, self.approval, self.revision,
+                                           self.ops, self.ops.evidence)
+        self.assertEqual(result['status'], 'FAIL')
         self.assertFalse(self.ops.created)
 
     def test_admission_or_runtime_failure_never_offers(self):

@@ -65,6 +65,7 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
                'primary_error': None, 'cleanup_error': None, 'cleanup': 'not_started'}
     created = False
     services_started = False
+    evidence_owned = False
     try:
         digest = diagnostic.validate_registration(registration, approval, source_revision, execution=True)
         outcome['registration_sha256'] = digest
@@ -74,9 +75,13 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
             raise RunnerError('source_revision_mismatch')
         if ops.task_id != registration['task_id'] or ops.evidence != evidence:
             raise RunnerError('task_or_evidence_identity_mismatch')
-        evidence.mkdir(parents=True, exist_ok=False, mode=0o700)
-        if evidence.is_symlink() or evidence.stat().st_uid != os.getuid() or evidence.stat().st_mode & 0o077:
+        if evidence.parent.resolve() != evidence.parent.absolute():
             raise RunnerError('unsafe_diagnostic_evidence_directory')
+        evidence.mkdir(parents=True, exist_ok=False, mode=0o700)
+        if (evidence.is_symlink() or evidence.resolve() != evidence.absolute() or
+                evidence.stat().st_uid != os.getuid() or evidence.stat().st_mode & 0o077):
+            raise RunnerError('unsafe_diagnostic_evidence_directory')
+        evidence_owned = True
         ops.limits = {key: registration[key] for key in ('resource_caps', 'resource_preflight_profile',
             'task_deadline_seconds', 'readiness_timeout_seconds', 'sampler_seconds', 'evidence_cap_bytes')}
         ops.scenario, ops.parameters = 'c2a', {}
@@ -160,7 +165,7 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
             except BaseException as exc:
                 outcome['cleanup_error'] = {'type': type(exc).__name__}
                 outcome['status'] = 'FAIL'
-        if evidence.is_dir() and not evidence.is_symlink():
+        if evidence_owned and evidence.is_dir() and not evidence.is_symlink():
             try:
                 cap = registration['evidence_cap_bytes']
                 if core._tree_bytes(evidence) > cap:

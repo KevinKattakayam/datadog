@@ -160,6 +160,24 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 finally:
                     child.doCleanups()
 
+    def test_existing_evidence_directory_is_not_modified(self):
+        self.ops.evidence.mkdir(mode=0o700)
+        marker = self.ops.evidence / 'existing.txt'
+        marker.write_text('preserve')
+        result = self.execute()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertEqual(marker.read_text(), 'preserve')
+        self.assertEqual(sorted(p.name for p in self.ops.evidence.iterdir()), ['existing.txt'])
+
+    def test_linked_evidence_parent_is_rejected_before_creation(self):
+        base = self.ops.evidence.parent
+        real = base / 'real'; real.mkdir()
+        link = base / 'linked'; link.symlink_to(real, target_is_directory=True)
+        self.ops.evidence = link / 'evidence'
+        result = self.execute()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertFalse((real / 'evidence').exists())
+
     def test_ambiguous_response_is_not_retried_and_cleans_up(self):
         self.ops.bad_ack = True
         result = self.execute()

@@ -132,7 +132,10 @@ pub fn envelope_heap(envelope: &Envelope) -> Bytes {
         &envelope.event_id,
         &envelope.payload_hash,
         &envelope.identity_kind,
-    ].into_iter().flatten() {
+    ]
+    .into_iter()
+    .flatten()
+    {
         out.add(value.capacity());
     }
     if let Some(source) = &envelope.source {

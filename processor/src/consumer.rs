@@ -109,7 +109,10 @@ impl PartitionBatch {
         }
         for evidence in self.originals.values() {
             out.add(evidence.payload.capacity());
-            for value in [&evidence.tenant_id, &evidence.generation].into_iter().flatten() {
+            for value in [&evidence.tenant_id, &evidence.generation]
+                .into_iter()
+                .flatten()
+            {
                 out.add(value.capacity());
             }
         }

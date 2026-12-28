@@ -121,6 +121,47 @@ core_frontiers() {
   c1_json_frontiers "$id" "$root" "$evidence" "$topicid" "$groupoffset"
 }
 
+# Narrow one-record diagnostic capture; C2 capture and drain remain unchanged.
+core_diagnostic_stop_clients() {
+  local id=${1:?} root=${2:?}
+  c1_task_validate "$id"
+  c1_stop_clients "$id" "$root"
+}
+
+core_diagnostic_capture_broker() {
+  local id=${1:?} root=${2:?} evidence=${3:?} observer=${4:?} topic output
+  c1_task_validate "$id"
+  c1_evidence_root "$id" "$root"
+  c1_validate_evidence_dir "$evidence"
+  c1_validate_binary "$observer"
+  topic=$(<"$root/topic.txt"); [[ "$topic" == "$id.raw" ]] || return 2
+  output="$evidence/diagnostic-broker.jsonl"
+  [[ ! -e "$output" && ! -L "$output" ]] || return 2
+  (ulimit -f 2048; timeout --foreground --signal=TERM --kill-after=3 20s \
+    bash -c 'source scripts/m1b_ci_kafka_auth.sh; source scripts/m1b_ci_generation_principal.sh; m1b_generation_as "$@"' \
+      diagnostic-raw "$root" processor "$observer" localhost:29096 "$topic" 1 \
+      > "$output" 2> "$evidence/diagnostic-broker.stderr.txt")
+}
+
+core_diagnostic_capture_ledger() {
+  local id=${1:?} root=${2:?} evidence=${3:?} kind query output
+  c1_task_validate "$id"
+  c1_evidence_root "$id" "$root"
+  c1_validate_evidence_dir "$evidence"
+  for kind in attempts sources canonical conflicts; do
+    output="$evidence/diagnostic-$kind.jsonl"
+    [[ ! -e "$output" && ! -L "$output" ]] || return 2
+    case "$kind" in
+      attempts) query="SELECT tenant_id,logical_key,event_id,payload_hash,source_topic,source_generation,generation_known,source_partition,source_offset,payload_json,toString(attempt_row_id) AS attempt_row_id FROM observability.metric_event_attempts_v2 SETTINGS output_format_json_quote_64bit_integers=0 FORMAT JSONEachRow" ;;
+      sources) query="SELECT DISTINCT tenant_id,source_topic,source_generation,generation_known,source_partition,source_offset FROM observability.metric_event_attempts_v2 SETTINGS output_format_json_quote_64bit_integers=0 FORMAT JSONEachRow" ;;
+      canonical) query="SELECT tenant_id,logical_key FROM observability.metric_events_canonical_v2 FORMAT JSONEachRow" ;;
+      conflicts) query="SELECT tenant_id,logical_key FROM observability.metric_event_conflicts_v2 FORMAT JSONEachRow" ;;
+    esac
+    (ulimit -f 2048; C1_CH_CLIENT_TIMEOUT=30 c1_ch_client "$id-ch" /task/m1c/admin.password --query "$query" \
+      > "$output" 2> "$evidence/diagnostic-$kind.stderr.txt") || return 1
+  done
+}
+
 core_c4_raw_frontier() {
   local id=${1:?} root=${2:?} topicid=${3:?} groupoffset=${4:?}
   local topic group generation offsets

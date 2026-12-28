@@ -115,7 +115,8 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 if outer.ops.bad_ack: row['acknowledgement'] = 'ambiguous'
                 row['http_status'] = outer.ops.http_status
                 return row
-        with patch.object(runner.process_evidence, '_revision', return_value=self.revision):
+        with patch.object(runner.process_evidence, '_revision', return_value=self.revision), \
+                patch.object(runner, 'source_tree_clean', return_value=True):
             return runner.run_diagnostic(self.registration, self.approval if approval is None else approval,
                 self.revision, self.ops, self.ops.evidence, transport_factory=Sender,
                 verify_trace=verify or (lambda *_: diagnostic._check_trace_shape([self.trace])),
@@ -142,6 +143,14 @@ class DiagnosticRunnerTests(unittest.TestCase):
 
     def test_wrong_checkout_revision_prevents_start(self):
         with patch.object(runner.process_evidence, '_revision', return_value='c' * 40):
+            result = runner.run_diagnostic(self.registration, self.approval, self.revision,
+                                           self.ops, self.ops.evidence)
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertFalse(self.ops.created)
+
+    def test_modified_source_tree_prevents_start(self):
+        with patch.object(runner.process_evidence, '_revision', return_value=self.revision), \
+                patch.object(runner, 'source_tree_clean', return_value=False):
             result = runner.run_diagnostic(self.registration, self.approval, self.revision,
                                            self.ops, self.ops.evidence)
         self.assertEqual(result['status'], 'FAIL')

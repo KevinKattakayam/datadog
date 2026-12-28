@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import time
 
 import m2a2_core_fixture as core
@@ -32,6 +33,15 @@ def limits_digest(registration):
     limits = {name: registration[name] for name in LIMIT_FIELDS}
     raw = (json.dumps(limits, sort_keys=True, separators=(',', ':')) + '\n').encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+def source_tree_clean():
+    """Require tracked executable/configuration inputs to match HEAD."""
+    result = subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', '.',
+                             ':(exclude)docs/**', ':(exclude)bench/results/**'],
+                            cwd=core.ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=10)
+    return result.returncode == 0
 
 
 def _current(ops):
@@ -71,7 +81,7 @@ def run_diagnostic(registration, approval, source_revision, ops, evidence, *,
         outcome['registration_sha256'] = digest
         if registration['runtime_provenance']['resource_profile_sha256'] != limits_digest(registration):
             raise RunnerError('diagnostic_resource_profile_digest_mismatch')
-        if process_evidence._revision() != source_revision:
+        if process_evidence._revision() != source_revision or not source_tree_clean():
             raise RunnerError('source_revision_mismatch')
         if ops.task_id != registration['task_id'] or ops.evidence != evidence:
             raise RunnerError('task_or_evidence_identity_mismatch')

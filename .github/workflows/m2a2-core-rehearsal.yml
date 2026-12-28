@@ -67,7 +67,7 @@ jobs:
             scripts/m2a2_core_run_plan.py scripts/m2a2_core_acceptance.py \
             scripts/m2a2_core_c3.py scripts/m2a2_core_c4.py \
             scripts/m2a2_core_c4_outage.py scripts/m2a2_core_response_proxy.py \
-            scripts/m2a2_core_cleanup_evidence.py \
+            scripts/m2a2_core_cleanup_evidence.py scripts/m2a2_core_archive.py \
             scripts/m2_resource_sample.py scripts/m2_resource_evidence.py \
             scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_cleanup.sh \
             scripts/m1b_ci_generation_principal.sh scripts/m1b_ci_processes.sh \
@@ -91,7 +91,7 @@ jobs:
             scripts/m2a2_core_measure.py scripts/m2a2_core_fixture.py scripts/m2a2_core_run_plan.py \
             scripts/m2a2_core_acceptance.py scripts/m2a2_core_c3.py scripts/m2a2_core_c4.py \
             scripts/m2a2_core_c4_outage.py scripts/m2a2_core_response_proxy.py \
-            scripts/m2a2_core_cleanup_evidence.py \
+            scripts/m2a2_core_cleanup_evidence.py scripts/m2a2_core_archive.py \
             scripts/m2_resource_sample.py scripts/m2_resource_evidence.py \
             scripts/test_m2a2_core_manifest.py scripts/test_m2a2_core_sender.py \
             scripts/test_m2a2_core_oracle.py scripts/test_m2a2_core_measure.py \
@@ -382,40 +382,16 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          python3 - core-artifacts/rehearsal 352 <<'PY'
-          import json, pathlib, sys
-          root = pathlib.Path(sys.argv[1]); cap = int(sys.argv[2]) * 1024 * 1024
-          for task in (root / 'tasks').glob('*'):
-              if not task.is_dir() or task.is_symlink():
-                  raise SystemExit('invalid rehearsal task directory')
-              # Only a task that never reached service startup emits no
-              # credential-bearing runtime diagnostics.
-              nonruntime = {'manifest.json', 'manifest-input.json', 'outcome.json', 'evidence-inventory.json'}
-              if any(item.name not in nonruntime for item in task.iterdir()):
-                  receipt = task / 'core-credential-redaction.json'
-                  if (receipt.is_symlink() or not receipt.is_file()
-                      or receipt.stat().st_size > 8192):
-                      raise SystemExit('missing credential redaction receipt')
-                  data = json.loads(receipt.read_bytes())
-                  if (data.get('status') != 'PASS' or data.get('task_id') != task.name
-                      or data.get('credential_values_found_after_redaction') != 0):
-                      raise SystemExit('credential redaction gate failed')
-          total = 0
-          for path in root.rglob('*'):
-              if path.is_symlink(): raise SystemExit('linked rehearsal artifact refused')
-              if path.is_file(): total += path.stat().st_size
-          if total > cap: raise SystemExit(f'rehearsal artifact cap exceeded: {total}>{cap}')
-          print(f'rehearsal_artifact_bytes={total} cap_bytes={cap}')
-          PY
+          python3 scripts/m2a2_core_archive.py core-artifacts/rehearsal core-artifacts/rehearsal.zip
       - name: Upload bounded rehearsal artifacts on success or failure
         if: always() && steps.artifact-safety.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: m2a2-core-rehearsal-${{ github.run_id }}
-          path: core-artifacts/rehearsal/
-          if-no-files-found: warn
+          path: core-artifacts/rehearsal.zip
+          if-no-files-found: error
           retention-days: 14
-          compression-level: 1
+          compression-level: 0
       - name: Enforce task result
         if: always()
         run: test "${{ steps.tasks.outcome }}" = success

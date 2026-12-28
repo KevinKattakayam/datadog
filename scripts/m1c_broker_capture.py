@@ -17,7 +17,9 @@ import re
 import subprocess
 import sys
 
-from m1c_snapshot_export import CaptureError, DockerScanner, capture, run_checked
+from m1c_snapshot_export import (
+    CORE_C2_SCAN_BYTES, CORE_C2_TASK, MAX_BYTES, CaptureError, DockerScanner, capture, run_checked,
+)
 
 
 TASK = re.compile(r"(?:m1c-c5|m2a2-(?:s0|s1)|m2a2-c1-(?:steady|burst)|m2a2-core-(?:c2a|c2b|c3|c4))-ci\.[A-Za-z0-9]{6}\Z")
@@ -216,8 +218,10 @@ def main() -> int:
                                  args.group, args.topicid, args.groupoffset, args.processor_status)
         scanner = DockerScanner(args.container, "/task/m1c/admin.password", args.tenant,
                                 10_000, user="m1c")
+        scan_bytes = CORE_C2_SCAN_BYTES if CORE_C2_TASK.fullmatch(guard.task_id) else MAX_BYTES
         sealed = capture(scanner, guard, args.output, sorted(set(args.tenant)),
-                         (args.start_ms, args.end_ms), source_revision=args.source_revision)
+                         (args.start_ms, args.end_ms), max_bytes=scan_bytes,
+                         source_revision=args.source_revision)
         print(json.dumps({"snapshot_id": sealed.name.removeprefix("snapshot-"),
                           "snapshot_dir": str(sealed)}, sort_keys=True))
         return 0

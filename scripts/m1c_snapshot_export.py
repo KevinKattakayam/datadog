@@ -27,6 +27,12 @@ import uuid
 
 MAX_ROWS = 10_000
 MAX_BYTES = 8_000_000
+# The largest registered C2a record carries 20 tags of 256 bytes. The
+# canonical scan repeats them in tags and the escaped original payload.
+# 1,024 rows at up to 12,190 bytes in the registered shape need 12,482,560
+# bytes. Round up to the next MiB, retaining the 1 MiB sealed chunk limit.
+CORE_C2_SCAN_BYTES = 12 * 1024 * 1024
+CORE_C2_TASK = re.compile(r"m2a2-core-c2[ab]-ci\.[A-Za-z0-9]{6}\Z")
 MAX_LINE = 262_144
 MAX_CHUNK = 1_048_576
 FIELDS = frozenset((
@@ -525,8 +531,10 @@ def verify(directory: Path, *, allow_stage: bool = False) -> dict:
 def capture(scanner, guard, output_root: Path, tenants: list[str], window: tuple[int, int],
             *, max_rows=MAX_ROWS, max_bytes=MAX_BYTES, chunk_bytes=MAX_CHUNK,
             source_revision="unrecorded") -> Path:
+    scan_limit = (CORE_C2_SCAN_BYTES if CORE_C2_TASK.fullmatch(getattr(guard, "task_id", ""))
+                  and hasattr(guard, "frontiers") else MAX_BYTES)
     if (not tenants or tenants != sorted(set(tenants)) or any(not t for t in tenants)
-            or not 0 < max_rows <= MAX_ROWS or not 0 < max_bytes <= MAX_BYTES
+            or not 0 < max_rows <= MAX_ROWS or not 0 < max_bytes <= scan_limit
             or not 0 < chunk_bytes <= MAX_CHUNK or window[0] >= window[1]
             or any(type(v) is not int or not -(1 << 63) <= v < (1 << 63) for v in window)):
         raise CaptureError("invalid bounded snapshot scope")

@@ -11,7 +11,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).parent))
 from m1c_reference import evaluate
-from m1c_snapshot_export import CaptureError, capture, verify
+from m1c_snapshot_export import CORE_C2_SCAN_BYTES, MAX_BYTES, MAX_CHUNK, CaptureError, capture, verify
+from m2a2_core_manifest import _event
 from test_m1c_reference import attempt, expected, sealed
 
 
@@ -141,6 +142,39 @@ class SnapshotExportTests(unittest.TestCase):
         self.assertEqual(manifest["semantic"]["sources"]["count"], 1)
         self.assertEqual(manifest["semantic"]["broker_frontiers"], [])
         self.assertFalse(manifest["execution"]["broker_frontiers_observed"])
+
+    def test_registered_large_c2_scan_preserves_all_rows_and_chunk_limits(self):
+        class BrokerGuard(Guard):
+            task_id = "m2a2-core-c2a-ci.Ab12Cd"
+
+            def frontiers(self):
+                return [{"source_topic": "metrics.raw", "source_generation": "g1",
+                         "generation_known": 1, "source_partition": 0,
+                         "committed_next_offset": 1024, "log_end_next_offset": 1024}]
+
+        parameters = {"tag_count": 20, "tag_value_bytes": 256, "metric_name": "m2a2.core.size",
+                      "host": "m2a2-core-host", "unit": "1", "value": 1.0}
+        attempts = []
+        for index in range(1024):
+            wire, _ = _event("c2a", parameters, "c2a-size-20x256", 1800000000, index)
+            row = attempt(index + 1, wire["event_id"], name=wire["name"], host=wire["host"],
+                          tags=wire["tags"], timestamp=wire["timestamp"] * 1000)
+            row["payload_json"] = json.dumps(wire, separators=(",", ":"))
+            attempts.append(row)
+        with self.assertRaisesRegex(CaptureError, "invalid bounded snapshot scope"):
+            self.export([], max_bytes=CORE_C2_SCAN_BYTES)
+        with self.assertRaisesRegex(CaptureError, "invalid bounded snapshot scope"):
+            self.export([], guard=BrokerGuard(), max_bytes=CORE_C2_SCAN_BYTES + 1)
+        path = self.export(attempts, guard=BrokerGuard(), max_bytes=CORE_C2_SCAN_BYTES,
+                           window=(1800000000000, 1800003600000))
+        rows, manifest = snapshot_rows(path)
+        semantic = manifest["semantic"]
+        self.assertGreater(semantic["physical_scan_bytes"], MAX_BYTES)
+        self.assertLessEqual(semantic["physical_scan_bytes"], CORE_C2_SCAN_BYTES)
+        self.assertTrue(all(chunk["bytes"] <= MAX_CHUNK for chunk in semantic["chunks"]))
+        self.assertEqual(rows, attempts)
+        self.assertEqual(semantic["sources"]["count"], 1024)
+        self.assertEqual(semantic["canonical"]["count"], 1024)
 
     def test_scan_mismatch_count_change_and_writer_activity_fail_closed(self):
         first = attempt(1)

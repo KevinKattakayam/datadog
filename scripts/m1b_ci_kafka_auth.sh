@@ -7,10 +7,10 @@ m1b_auth_prepare() {
   [[ "$root" == "/tmp/$task_id" && ( "$task_id" =~ ^m1b-(offset|stale|rebalance|generation|compat|auth|smoke)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m1c-c5-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-(s0|s1)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-c1-(steady|burst)-ci\.[A-Za-z0-9]{6}$ || "$task_id" =~ ^m2a2-core-(c2a|c2b|c3|c4)-ci\.[A-Za-z0-9]{6}$ ) && -d "$root" && ! -L "$root" ]] || { echo 'invalid task credential root' >&2; return 2; }
   [[ $(stat -c %u "$root") == "$(id -u)" ]] || { echo 'task root is not owned by the current user' >&2; return 2; }
   umask 077
-  mkdir -p "$root/creds"
+  mkdir -m 0700 "$root/creds" || return 1
   [[ ! -L "$root/creds" && $(stat -c %u "$root/creds") == "$(id -u)" ]] || { echo 'invalid task credential directory' >&2; return 2; }
   chmod 0711 "$root"
-  python3 - "$root/creds" <<'PY'
+  python3 - "$root/creds" <<'PY' || return 1
 import pathlib, secrets, sys
 root = pathlib.Path(sys.argv[1])
 passwords = {name: secrets.token_urlsafe(24) for name in ('broker', 'admin', 'ingestor', 'processor', 'outsider')}
@@ -29,12 +29,15 @@ PY
     [[ -f "$file" && ! -L "$file" && $(stat -c %u "$file") == "$(id -u)" ]] || { echo 'invalid task credential file' >&2; return 2; }
     files+=("$file")
   done
-  chmod 0750 "$root/creds"
-  chmod 0640 "$root/creds"/*
-  sudo -n chgrp -- 1000 "${files[@]}" || { echo 'task credential group assignment failed' >&2; return 1; }
+  # Owners who belong to the broker group can assign it without privilege.
+  # Keep the directory private until ownership has been verified.
+  chgrp -- 1000 "${files[@]}" 2>/dev/null ||
+    sudo -n chgrp -- 1000 "${files[@]}" ||
+    { echo 'task credential group assignment failed' >&2; return 1; }
   for file in "${files[@]}"; do
     [[ $(stat -c %u:%g "$file") == "$(id -u):1000" ]] || { echo 'credential ownership verification failed' >&2; return 1; }
   done
+  chmod 0640 "${files[@]:1}" && chmod 0750 "$root/creds"
 }
 
 m1b_auth_start_broker() {

@@ -18,6 +18,12 @@ class FixtureLifecycleTests(unittest.TestCase):
         self.bin.mkdir()
         self.docker_log = self.temp / "docker-calls"
         self.sudo_log = self.temp / "sudo-calls"
+        self.chgrp_log = self.temp / "chgrp-calls"
+        (self.bin / "chgrp").write_text("""#!/bin/sh
+[ "$1" = -- ] && [ "$2" = 1000 ] || exit 2
+[ "${MOCK_CHGRP_OK:-0}" = 1 ] || exit 1
+printf '%s\\n' "$@" > "$MOCK_CHGRP_LOG"
+""")
         (self.bin / "sudo").write_text("""#!/bin/sh
 printf '%s\\n' "$@" > "$MOCK_SUDO_LOG"
 [ "$1" = -n ] && [ "$2" = chgrp ] && [ "$3" = -- ] && [ "$4" = 1000 ] || exit 2
@@ -26,7 +32,7 @@ printf '%s\\n' "$@" > "$MOCK_SUDO_LOG"
         (self.bin / "stat").write_text("""#!/bin/sh
 if [ "$1" = -c ] && [ "$2" = %u:%g ]; then
   uid=$(/usr/bin/stat -c %u "$3") || exit 1
-  if [ -f "$MOCK_SUDO_LOG" ] && grep -Fxq -- "$3" "$MOCK_SUDO_LOG"; then
+  if grep -Fxq -- "$3" "$MOCK_SUDO_LOG" "$MOCK_CHGRP_LOG" 2>/dev/null; then
     printf '%s:1000\\n' "$uid"
   else
     printf '%s:999\\n' "$uid"
@@ -51,7 +57,8 @@ exit 1
 """)
         for item in self.bin.iterdir():
             item.chmod(0o755)
-        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", MOCK_DOCKER_LOG=str(self.docker_log), MOCK_SUDO_LOG=str(self.sudo_log))
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", MOCK_DOCKER_LOG=str(self.docker_log),
+                        MOCK_SUDO_LOG=str(self.sudo_log), MOCK_CHGRP_LOG=str(self.chgrp_log))
 
     def tearDown(self):
         shutil.rmtree(self.temp)
@@ -83,8 +90,19 @@ exit 1
             result = self.call(["bash", "-c", 'source scripts/m1b_ci_kafka_auth.sh; m1b_auth_prepare "$1"', "bash", str(root)], MOCK_SUDO_FAIL="1")
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(self.sudo_log.exists())
+            self.assertEqual((root / "creds").stat().st_mode & 0o777, 0o700)
         finally:
             shutil.rmtree(root)
+
+    def test_owner_group_assignment_needs_no_sudo(self):
+        root = pathlib.Path(subprocess.check_output(["mktemp", "-d", "/tmp/m1b-auth-ci.XXXXXX"], text=True).strip())
+        self.addCleanup(shutil.rmtree, root)
+        result = self.call(["bash", "-c", 'source scripts/m1b_ci_kafka_auth.sh; m1b_auth_prepare "$1"',
+                            "bash", str(root)], MOCK_CHGRP_OK="1", MOCK_SUDO_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.sudo_log.exists())
+        self.assertTrue(self.chgrp_log.exists())
+        self.assertEqual((root / "creds").stat().st_mode & 0o777, 0o750)
 
     def test_invalid_credential_root_is_rejected(self):
         root = self.temp / "unrelated"

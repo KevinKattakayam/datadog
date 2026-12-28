@@ -1125,7 +1125,7 @@ c1_export_snapshot() {
   local id=${1:?task id required} root=${2:?task root required} evidence=${3:?evidence dir required}
   local topicid_bin=${4:?topicid binary required} groupoffset_bin=${5:?groupoffset binary required}
   local start_ms=${6:?window start ms required} end_ms=${7:?window end ms required} source_revision=${8:?revision required}
-  local topic group snapshot
+  local topic group snapshot file_limit=2048
   c1_evidence_root "$id" "$root" || return
   c1_validate_evidence_dir "$evidence" || return 2
   c1_validate_binary "$topicid_bin" || return
@@ -1135,9 +1135,12 @@ c1_export_snapshot() {
      "$end_ms" =~ ^[0-9]{10,16}$ && "$start_ms" -lt "$end_ms" && "$source_revision" =~ ^[0-9a-f]{40}$ ]] || return 2
   topic=$(<"$root/topic.txt"); group=$(<"$root/group.txt")
   [[ "$topic" == "$id.raw" && "$group" == "$id.group" ]] || return 2
-  # Keep each created file below 2 MiB while allowing the accepted exporter
-  # to write its bounded 1 MiB physical chunks.
-  (ulimit -f 2048; timeout --signal=TERM --kill-after=3 180s python3 scripts/m1c_broker_capture.py --task-dir "$root" --container "$id-ch" --kafka "$id-kafka" \
+  # The two scan files precede sealed chunking. Only registered C2 tasks
+  # use the larger, workload-derived scan ceiling.
+  if [[ "$id" == m2a2-core-c2[ab]-ci.* ]]; then
+    file_limit=$(PYTHONPATH=scripts python3 -c 'from m1c_snapshot_export import CORE_C2_SCAN_BYTES; print(CORE_C2_SCAN_BYTES // 1024)') || return 1
+  fi
+  (ulimit -f "$file_limit" || exit; timeout --signal=TERM --kill-after=3 180s python3 scripts/m1c_broker_capture.py --task-dir "$root" --container "$id-ch" --kafka "$id-kafka" \
     --topic "$topic" --group "$group" --topicid "$topicid_bin" --groupoffset "$groupoffset_bin" \
     --processor-status "$root/processor-runner-status.json" --output "$evidence/snapshots" \
     --tenant tenant-a --start-ms "$start_ms" --end-ms "$end_ms" --source-revision "$source_revision" \

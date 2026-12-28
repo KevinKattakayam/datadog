@@ -1,13 +1,61 @@
+import hashlib
+import json
 from pathlib import Path
 import os
 import subprocess
 import tempfile
 import unittest
+from zipfile import ZipFile
 
+from m2a2_core_archive import seal
 import m2a2_core_run_plan as plan
 
 
 class CoreWorkflowPathTests(unittest.TestCase):
+    def test_archive_keeps_failed_scan_and_checks_task_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "rehearsal"
+            task = root / "tasks" / "m2a2-core-c2a-ci.Ab12Cd"
+            failure = task / "snapshots" / (".failed-" + "a" * 32)
+            failure.mkdir(parents=True)
+            (root / "plan-outcome.json").write_text(json.dumps({
+                "status": "FAIL", "completed_tasks": 1,
+                "tasks": [{"task_id": task.name, "status": "FAIL"}]}))
+            (failure / "failure.json").write_text('{"status":"failed"}')
+            scan = failure / "scan-1.jsonl"
+            scan.write_bytes(b'{"source_offset":0}\n')
+            (task / "core-credential-redaction.json").write_text(json.dumps({
+                "task_id": task.name, "status": "PASS", "credential_values_found_after_redaction": 0}))
+            inventory = task / "evidence-inventory.json"
+            inventory.write_text(json.dumps({
+                "version": 1, "task_id": task.name, "includes_outcome": False,
+                "files": [{"path": f.relative_to(task).as_posix(), "bytes": f.stat().st_size,
+                           "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+                          for f in sorted(task.rglob("*")) if f.is_file()]}))
+            (task / "outcome.json").write_text(json.dumps({
+                "task_id": task.name, "status": "FAIL",
+                "evidence_inventory_sha256": hashlib.sha256(inventory.read_bytes()).hexdigest()}))
+            archive = base / "evidence.zip"
+            seal(root, archive)
+            name = scan.relative_to(root).as_posix()
+            with ZipFile(archive) as zipped:
+                self.assertEqual(zipped.read(name), scan.read_bytes())
+                archived_inventory = json.loads(zipped.read("archive-manifest.json"))["entries"]
+                self.assertEqual(archived_inventory[name]["sha256"],
+                                 hashlib.sha256(scan.read_bytes()).hexdigest())
+            private = failure / ".env"
+            private.write_text("unrelated")
+            with self.assertRaisesRegex(ValueError, "unsafe rehearsal evidence"):
+                seal(root, base / "unsafe.zip")
+            private.unlink()
+            scan.write_bytes(b'{"source_offset":1}\n')
+            with self.assertRaisesRegex(ValueError, "inventory mismatch"):
+                seal(root, base / "corrupt.zip")
+            scan.unlink()
+            with self.assertRaisesRegex(ValueError, "inventory mismatch"):
+                seal(root, base / "incomplete.zip")
+
     def test_workflow_is_branch_scoped_and_requires_explicit_rehearsal_input(self):
         path = plan.ROOT / ".github/workflows/m2a2-core-rehearsal.yml"
         text = path.read_text()

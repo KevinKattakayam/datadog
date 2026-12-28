@@ -59,8 +59,8 @@ class DashboardReplayTest(unittest.TestCase):
           INSERT INTO observability.alerts
             (ts,tenant_id,metric_name,host,value,anomaly_score,detector_type,
              severity,tags,kafka_partition,kafka_offset)
-          VALUES (now64(3),'tenant-a','dashboard.fixture','host-a',1,1,'test',
-                  'warning',map('fixture','yes'),0,0);
+          SELECT now64(3),'tenant-a','dashboard.fixture','host-a',1,1,'test',
+                 'warning',map('fixture','yes'),0,0;
         """)
 
         def scalar(sql, user="dashboard_a"):
@@ -103,8 +103,8 @@ class DashboardReplayTest(unittest.TestCase):
 
         query("INSERT INTO observability.metrics "
               "(ts,tenant_id,name,host,value,unit,tags,kafka_partition,kafka_offset) "
-              "VALUES (now64(3),'tenant-a','dashboard.fixture','host-a',11,'count',"
-              "map('fixture','yes'),0,10)")
+              "SELECT now64(3),'tenant-a','dashboard.fixture','host-a',11,'count',"
+              "map('fixture','yes'),0,10")
         self.assertEqual(query("SELECT count() AS n FROM observability.metrics")[0]["n"], 22)
         self.assertEqual(totals(), {"n": 11, "s": 66})
         self.assertEqual(sum(row["n"] for row in grouped("Hour")), 11)

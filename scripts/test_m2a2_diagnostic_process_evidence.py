@@ -142,10 +142,37 @@ class ProcessEvidenceTests(unittest.TestCase):
         with self.assertRaises(diagnostic.DiagnosticError):
             diagnostic.verify_trace(*self.args)
 
-    def test_wrong_listener_and_process_exit_fail(self):
+    def test_wrong_listener_fails(self):
         process.capture_launch(*self.args)
         self.append(self.trace())
         (self.proc / '456' / 'net' / 'tcp').write_text('header\n')
+        with self.assertRaises(diagnostic.DiagnosticError):
+            diagnostic.verify_trace(*self.args)
+
+    def test_exited_process_fails(self):
+        process.capture_launch(*self.args)
+        self.append(self.trace())
+        (self.proc / '456' / 'stat').unlink()
+        with self.assertRaises(diagnostic.DiagnosticError):
+            diagnostic.verify_trace(*self.args)
+
+    def test_wrong_executable_path_fails(self):
+        process.capture_launch(*self.args)
+        self.append(self.trace())
+        wrong = self.binary.parent / 'wrong-ingestor'
+        wrong.write_bytes(self.binary.read_bytes())
+        exe = self.proc / '456' / 'exe'
+        exe.unlink(); exe.symlink_to(wrong)
+        with self.assertRaises(diagnostic.DiagnosticError):
+            diagnostic.verify_trace(*self.args)
+
+    def test_foreign_log_descriptor_fails(self):
+        process.capture_launch(*self.args)
+        self.append(self.trace())
+        foreign = self.root / 'foreign.log'
+        foreign.write_bytes(self.log.read_bytes())
+        descriptor = self.proc / '456' / 'fd' / '1'
+        descriptor.unlink(); descriptor.symlink_to(foreign)
         with self.assertRaises(diagnostic.DiagnosticError):
             diagnostic.verify_trace(*self.args)
 
@@ -176,6 +203,10 @@ class ProcessEvidenceTests(unittest.TestCase):
             process.capture_launch(self.task, self.revision, '0' * 64, self.config_hash)
         with self.assertRaises(diagnostic.DiagnosticError):
             diagnostic.verify_trace([self.trace()], {'verified': True})
+        for args in ((self.task, 'c' * 40, self.binary_hash, self.config_hash),
+                     (self.task, self.revision, self.binary_hash, 'd' * 64)):
+            with self.assertRaises(process.ProcessEvidenceError):
+                process.capture_launch(*args)
 
 
 if __name__ == '__main__':

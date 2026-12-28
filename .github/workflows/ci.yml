@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.25"
+  GO_VERSION: "1.26.12"
   PROMETHEUS_VERSION: "2.51.0"
   KUBECONFORM_VERSION: "0.6.7"
   HELM_VERSION: "v3.16.2"
@@ -92,7 +92,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libssl-dev pkg-config libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake libssl-dev libsasl2-dev pkg-config libcurl4-openssl-dev
 
       - name: Cache Cargo
         uses: actions/cache@v4

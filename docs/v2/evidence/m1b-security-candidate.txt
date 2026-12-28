@@ -1,0 +1,24 @@
+M1B protected-writer source candidate; local checkout HEAD 955b703757c959284e31420b17e734df37bf9753 (uncommitted).
+Selected-source digest command: sha256sum ingestor/internal/producer/security.go ingestor/internal/producer/kafka.go ingestor/cmd/topicid/main.go ingestor/cmd/kafkafixture/main.go processor/src/kafka_security.rs processor/src/config.rs scripts/m1b_ci_kafka_auth.sh scripts/m1b_ci_writer_auth.sh scripts/m1b_ci_compat.sh helm/observability-pipeline/templates/processor.yaml .github/workflows/m1b-distributed-manual.yml | sha256sum
+Selected-source digest: 6c2fa8fdbc4d114af58806d9492cfebfbb77b21655c195780ef1622e8d0603de.
+All 60 non-document changed files (tracked and untracked; excluding docs/v2 and historical benchmarks) were sorted by path and hashed as path + NUL + SHA-256 file digest; aggregate SHA-256: 560f4aa6dd84a2bc7cc7e8c3b03e14e30238fdaffc499fc93da7ea195a8f3c7f.
+
+Admission, run once per category:
+python3 scripts/resource_preflight.py go > /tmp/m1b-go-admission.json -> exit 2; effective headroom 3,374,567,424 bytes, required 4,294,967,296 including 2 GiB reserve.
+python3 scripts/resource_preflight.py rust-focused > /tmp/m1b-rust-admission.json -> exit 2; effective headroom 3,348,086,784 bytes, required 4,831,838,208 including reserve.
+python3 scripts/resource_preflight.py m1b-ack-small > /tmp/m1b-auth-admission.json -> exit 2; headroom 3,362,099,200 bytes versus 4,294,967,296 required; Docker API permission denied. No build, container, Go/Rust test or broker fixture started.
+python3 scripts/resource_preflight.py static > /tmp/m1b-static-admission.json -> exit 0; effective headroom 3,472,609,280 bytes.
+
+Static checks under admitted profile:
+gofmt -w ingestor/cmd/topicid/main.go ingestor/cmd/kafkafixture/main.go ingestor/internal/producer/security.go ingestor/internal/producer/security_test.go -> exit 0.
+cargo fmt --manifest-path processor/Cargo.toml -- --check -> exit 0.
+bash -n scripts/m1b_ci_{kafka_auth,writer_auth,offset_commit,stale_commit,rebalance,generation,compat}.sh -> exit 0.
+python3 -m py_compile scripts/m1b_ci_compat_oracle.py -> exit 0.
+helm lint helm/observability-pipeline -> exit 0, one chart passed.
+helm template default and SASL_SSL V2 configuration with trustedWriterAclVerified=true -> exit 0; same V2 configuration without the ACL assertion -> exit 1 as required.
+PyYAML safe_load of .github/workflows/m1b-distributed-manual.yml -> passed structural parse only.
+git diff --check -> exit 0.
+All 25 bench/results files matched docs/v2/evidence/tracked-inventory.json SHA-256.
+
+Tool versions: bundled go1.22.5 (effective module toolchain not reselected because build denied); rustc/cargo 1.95.0; Helm 3.16.2.
+Executable authorization tests: 0 passed, 0 failed, 1 blocked. Current-source Go tests: 0 run. Current-source Rust tests: 0 run. Seven distributed workflow stages: NOT RUN. Manual workflow: not pushed or triggered. Previously accepted SQL/writer/crash/ClickHouse-ack evidence was not repeated.

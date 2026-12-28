@@ -12,8 +12,10 @@ import (
 func StructuredLogger(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
-		query := c.Request.URL.RawQuery
+		path := c.FullPath()
+		if path == "" {
+			path = "unmatched"
+		}
 
 		// Process request
 		c.Next()
@@ -25,14 +27,13 @@ func StructuredLogger(logger *slog.Logger) gin.HandlerFunc {
 			slog.Int("status", status),
 			slog.String("method", c.Request.Method),
 			slog.String("path", path),
-			slog.String("query", query),
 			slog.Duration("latency", latency),
 			slog.String("ip", c.ClientIP()),
 			slog.Int("body_size", c.Writer.Size()),
 		}
 
 		if len(c.Errors) > 0 {
-			attrs = append(attrs, slog.String("errors", c.Errors.String()))
+			attrs = append(attrs, slog.Int("error_count", len(c.Errors)))
 		}
 
 		level := slog.LevelInfo

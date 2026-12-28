@@ -1,0 +1,158 @@
+{
+  "actual_count": 25,
+  "expected_count": 25,
+  "files": [
+    {
+      "bytes": 13435,
+      "matched": true,
+      "path": "bench/results/README.md",
+      "sha256": "00d1980f0f9988c5280a953c03742b87fdefc74bb9cb19d0928bad9e09b5e688"
+    },
+    {
+      "bytes": 62,
+      "matched": true,
+      "path": "bench/results/before_fix.txt",
+      "sha256": "6496f04508406b04c3e8dd3be5f5898d9416d4161350de843f5ac5efee1bebba"
+    },
+    {
+      "bytes": 3381,
+      "matched": true,
+      "path": "bench/results/chaos-default.txt",
+      "sha256": "f90f6d759a888111987efafc6b5ffd87238f6f6baa0a7c4aec3c9bd009296d20"
+    },
+    {
+      "bytes": 1593,
+      "matched": true,
+      "path": "bench/results/clickhouse-outage-smoke.txt",
+      "sha256": "3fc5bafa00f216939fd47189f37b12797769c2110ad6c7e2f00c4b7c14fce21e"
+    },
+    {
+      "bytes": 958,
+      "matched": true,
+      "path": "bench/results/env.txt",
+      "sha256": "a3ae1394c9a29f4c6bc7cdf028a95a5a6b21e5534994729e62717ac36e10e1d3"
+    },
+    {
+      "bytes": 663,
+      "matched": true,
+      "path": "bench/results/kill9-midstream-20k.txt",
+      "sha256": "c1faec8591b3e11c839ce7eeab3a41e33017ff2c542a1200731b83bdd47f4b34"
+    },
+    {
+      "bytes": 1485,
+      "matched": true,
+      "path": "bench/results/kill9-smoke.txt",
+      "sha256": "efbd5e30f6fbf25821a5c998343a60b25e5865b0c58a38fc9ef306272fe05cc1"
+    },
+    {
+      "bytes": 3233,
+      "matched": true,
+      "path": "bench/results/phase0-current-baseline.txt",
+      "sha256": "6128d075fa4a23271d3dccd958521dbfb106364b01d1a7b6ba9f07337305d76d"
+    },
+    {
+      "bytes": 1575,
+      "matched": true,
+      "path": "bench/results/phase1-processor-drain-after.txt",
+      "sha256": "ef9cd0d0b69b466be5c77c8997f9ed6b8bf308817a7dc944d9b5ca89b97ce421"
+    },
+    {
+      "bytes": 1184,
+      "matched": true,
+      "path": "bench/results/phase1-replay-final.txt",
+      "sha256": "9201cb0642f82d21790a874387a3673fdf49c474341059b1186b9d0345d89909"
+    },
+    {
+      "bytes": 2150,
+      "matched": true,
+      "path": "bench/results/phase1-six-minute-outage-after.txt",
+      "sha256": "e77fb8311cb980bba37523219d72e1e4002785a4b022310ec9248afc652bcce4"
+    },
+    {
+      "bytes": 3632,
+      "matched": true,
+      "path": "bench/results/phase1-six-minute-outage-before.txt",
+      "sha256": "eaaac7c6097120c00e8b06545e044d50f2e520619e83892ead44a303017db61e"
+    },
+    {
+      "bytes": 228,
+      "matched": true,
+      "path": "bench/results/replay-dedup-100.txt",
+      "sha256": "3ef7607d99bc97170e4f37b4edc766cdfbc74c585f7db76717817bb0621f945e"
+    },
+    {
+      "bytes": 1248,
+      "matched": true,
+      "path": "bench/results/rolling-ingestor.txt",
+      "sha256": "c1ef39a1889ec558d4873b0e1403691cabf05404bce24ed9e5e3e3d230c5d6f5"
+    },
+    {
+      "bytes": 1250,
+      "matched": true,
+      "path": "bench/results/rolling-processor.txt",
+      "sha256": "d904d4f1745bcb4350500442cb5c786e188c94afc920d0d7ad2d6d5ee834b9da"
+    },
+    {
+      "bytes": 1215,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-011909.txt",
+      "sha256": "c1d53ac4c998d107c4d2df14f4e91ef5abb79f72fc4e1ab5bb4d218ca42e271f"
+    },
+    {
+      "bytes": 1215,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-012732.txt",
+      "sha256": "6875de887315d9fe8d1fbfe8058acab534ef2552c96bd4a66b46dc2b0d087e9c"
+    },
+    {
+      "bytes": 1215,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-014010.txt",
+      "sha256": "4cf63baf9d9b165593c8eb0d26daf8cdb50ea5c07289d5b9a48c353aa78abaa0"
+    },
+    {
+      "bytes": 1360,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-064703.txt",
+      "sha256": "f4910e5dd03262ad3922c4d307191b2af640761b70480ee19883e8407fc0ca77"
+    },
+    {
+      "bytes": 1360,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-065058.txt",
+      "sha256": "a750f0328321f12d816ebf6b3f9e9d2549f5f5b1efacc11f7e5426d7e134c616"
+    },
+    {
+      "bytes": 1361,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-065514.txt",
+      "sha256": "b5dd89560b77edcc4a01e1cd8d80b9656ca9893018b38a9704f8aea8b64e78b4"
+    },
+    {
+      "bytes": 1360,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-070302.txt",
+      "sha256": "c4ed257441074b7d30b85aaaffa0fcf949cd2214ceb6fe605e05406fabfe7679"
+    },
+    {
+      "bytes": 1362,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-070655.txt",
+      "sha256": "ec8ab834c89ae044f70e143cd3af72202fc59a41085646092d6a46cf7f1a23d2"
+    },
+    {
+      "bytes": 1360,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-072323.txt",
+      "sha256": "47b8236c5c244616f676cc488b049604dd555212d61dbf6d9a13e5c0db704808"
+    },
+    {
+      "bytes": 1360,
+      "matched": true,
+      "path": "bench/results/throughput-20261004-072716.txt",
+      "sha256": "e16843d3d3323062d437bab322d09bdf15afcb4c6d5b4ca49d5e1a71d155ca3f"
+    }
+  ],
+  "inventory_count": 25,
+  "passed": true
+}

@@ -1,0 +1,143 @@
+{
+  "profile": "rust",
+  "incremental_peak_estimate_gib": 4,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 769593344,
+    "MemAvailable": 4989579264,
+    "Buffers": 565022720,
+    "Cached": 4177547264,
+    "SwapCached": 11649024,
+    "Active": 2906656768,
+    "Inactive": 3129704448,
+    "Active(anon)": 1292218368,
+    "Inactive(anon)": 614875136,
+    "Active(file)": 1614438400,
+    "Inactive(file)": 2514829312,
+    "Unevictable": 275566592,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1998319616,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 3813376,
+    "Writeback": 0,
+    "AnonPages": 1559363584,
+    "Mapped": 1076699136,
+    "Shmem": 613298176,
+    "KReclaimable": 407633920,
+    "Slab": 689438720,
+    "SReclaimable": 407633920,
+    "SUnreclaim": 281804800,
+    "KernelStack": 17301504,
+    "PageTables": 40501248,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 13489528832,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 55582720,
+    "VmallocChunk": 0,
+    "Percpu": 8650752,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 524288000,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 281976832,
+    "DirectMap2M": 5786042368,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 4989579264,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "2469556224",
+      "memory.swap.max": "max",
+      "memory.swap.current": "0",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "2920136704",
+      "memory.swap.max": "max",
+      "memory.swap.current": "3166208",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "5019099136",
+      "memory.swap.max": "max",
+      "memory.swap.current": "10108928",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "5926408192",
+      "memory.swap.max": "max",
+      "memory.swap.current": "140218368",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "5930164224",
+      "memory.swap.max": "max",
+      "memory.swap.current": "140218368",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "5971841024",
+      "memory.swap.max": "max",
+      "memory.swap.current": "140546048",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    1.4990234375,
+    1.349609375,
+    1.1572265625
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54569271296,
+    "/tmp": 33352224768
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "      3 python3         13952 75.0",
+    "      1 codex           12928  9.0",
+    "      4 ps               4224  0.0",
+    "      2 bash             3456  0.0"
+  ],
+  "docker": null,
+  "admitted": false,
+  "reasons": [
+    "insufficient memory including 2 GiB reserve"
+  ]
+}

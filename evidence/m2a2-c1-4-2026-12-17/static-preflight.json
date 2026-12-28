@@ -1,0 +1,12 @@
+{
+  "profile": "static",
+  "incremental_peak_estimate_gib": 0.25,
+  "reserve_gib": 2,
+  "effective_headroom_bytes": 4283441152,
+  "affinity_cpus": 8,
+  "admitted": true,
+  "exit_code": 0,
+  "command": "python3 scripts/resource_preflight.py static",
+  "captured_at_utc": "2026-12-17",
+  "note": "Admission receipt summary. Full host inventory was emitted in the interactive command output."
+}

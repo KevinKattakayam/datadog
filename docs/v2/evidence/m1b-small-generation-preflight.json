@@ -1,0 +1,161 @@
+{
+  "profile": "m1b-distributed-small",
+  "incremental_peak_estimate_gib": 2.5,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 562397184,
+    "MemAvailable": 5449138176,
+    "Buffers": 200376320,
+    "Cached": 4780953600,
+    "SwapCached": 22720512,
+    "Active": 3692650496,
+    "Inactive": 2739650560,
+    "Active(anon)": 1316098048,
+    "Inactive(anon)": 322236416,
+    "Active(file)": 2376552448,
+    "Inactive(file)": 2417414144,
+    "Unevictable": 62234624,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 1708126208,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 819200,
+    "Writeback": 4096,
+    "AnonPages": 1500020736,
+    "Mapped": 1078546432,
+    "Shmem": 187338752,
+    "KReclaimable": 409690112,
+    "Slab": 702107648,
+    "SReclaimable": 409690112,
+    "SUnreclaim": 292417536,
+    "KernelStack": 19890176,
+    "PageTables": 32182272,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 10778804224,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 58191872,
+    "VmallocChunk": 0,
+    "Percpu": 8945664,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 142606336,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 281976832,
+    "DirectMap2M": 5786042368,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 5449138176,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "3421827072",
+      "memory.swap.max": "max",
+      "memory.swap.current": "3264512",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "3499085824",
+      "memory.swap.max": "max",
+      "memory.swap.current": "8011776",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "4325236736",
+      "memory.swap.max": "max",
+      "memory.swap.current": "64221184",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "5023551488",
+      "memory.swap.max": "max",
+      "memory.swap.current": "415907840",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "5026471936",
+      "memory.swap.max": "max",
+      "memory.swap.current": "417210368",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "5068943360",
+      "memory.swap.max": "max",
+      "memory.swap.current": "417538048",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    0.2802734375,
+    0.48583984375,
+    0.51171875
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54566191104,
+    "/tmp": 31394168832
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "  50965 clickhouse-serv 557180 5.6",
+    "  51831 java            376308 3.6",
+    "  12828 codex           258364 0.8",
+    "   2299 gnome-shell     244572 4.2",
+    "  11884 codex           162536 4.1",
+    "   2886 xdg-desktop-por 161676 0.1",
+    "  19373 dockerd         121352 0.0",
+    "   9858 codex           60948  0.0",
+    "   9306 gnome-terminal- 53728  4.4",
+    "  19359 containerd      49560  0.0",
+    "   2566 evolution-alarm 48536  0.0",
+    "   2548 python          45656  1.2",
+    "   2445 evolution-sourc 37120  0.0",
+    "   2873 tracker-miner-f 34648  0.0",
+    "   3031 mutter-x11-fram 34600  0.0"
+  ],
+  "docker": {
+    "exit_code": 0,
+    "stderr": "",
+    "workloads": [
+      "dop-m1b-small-ingestor Up 14 seconds",
+      "dop-m1b-small-kafka Up 15 minutes",
+      "dop-m1b-small-ch Up 16 minutes",
+      "devsync-db-1 Up 3 hours"
+    ]
+  },
+  "admitted": true,
+  "reasons": []
+}

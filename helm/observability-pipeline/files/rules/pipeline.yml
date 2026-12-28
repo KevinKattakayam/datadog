@@ -221,3 +221,29 @@ groups:
         annotations:
           summary: "Tenants are being throttled ({{ $labels.kind }})"
           description: "Sustained 429s. Either a tenant needs a higher quota or a client is retrying without honouring Retry-After."
+
+  - name: pipeline.batch_processing
+    rules:
+      - alert: ProcessorBackpressureSustained
+        expr: processor_backpressure_active == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Processor has requested a Kafka pause for five minutes"
+          description: "Check the RSS pressure latch, ClickHouse circuit, write retries and Kafka lag."
+
+      - alert: ProcessorDispositionFreshnessLow
+        expr: |
+          (
+            sum(increase(pipeline_end_to_end_lag_seconds_bucket{le="5"}[15m]))
+            /
+            sum(increase(pipeline_end_to_end_lag_seconds_count[15m]))
+          ) < 0.99
+          and sum(increase(pipeline_end_to_end_lag_seconds_count[15m])) >= 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fewer than 99% of committed dispositions completed within five seconds"
+          description: "Compare Kafka lag, ClickHouse retries and processor pause state. This SLI includes records routed to the DLQ."

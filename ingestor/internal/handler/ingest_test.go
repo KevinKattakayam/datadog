@@ -358,3 +358,17 @@ func TestQuota_BatchLargerThanBurstSaysSplit(t *testing.T) {
 		t.Fatalf("n > burst can never succeed; want negative wait, got ok=%v wait=%v", ok, wait)
 	}
 }
+
+func TestChunkedJSONRejectsOversizedSuffixBeforePublishing(t *testing.T) {
+	fake := newFake()
+	valid := metricJSON("cpu.load")
+	engine := router(fake, nil, int64(len(valid)+8))
+	req := httptest.NewRequest(http.MethodPost, "/ingest", strings.NewReader(valid+strings.Repeat(" ", 32)))
+	req.Header.Set("Content-Type", "application/json")
+	req.ContentLength = -1
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, req)
+	if response.Code != http.StatusRequestEntityTooLarge || fake.count("tenant-a") != 0 {
+		t.Fatalf("oversized chunked request published a prefix: %d", response.Code)
+	}
+}

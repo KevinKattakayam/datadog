@@ -3,12 +3,14 @@ package handler
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 
 	"github.com/KevinKattakayam/datadog/ingestor/internal/middleware"
 	"github.com/KevinKattakayam/datadog/ingestor/internal/model"
@@ -45,8 +47,9 @@ func NewIngestHandler(p Publisher, quota Quota, logger *slog.Logger) *IngestHand
 
 // IngestSingle handles POST /ingest — single metric ingestion.
 func (h *IngestHandler) IngestSingle(c *gin.Context) {
+	middleware.MarkIngestPhase(c.Request.Context(), middleware.HandlerEntered)
 	var metric model.Metric
-	if err := c.ShouldBindJSON(&metric); err != nil {
+	if err := bindCompleteJSON(c, &metric); err != nil {
 		h.bindError(c, err)
 		return
 	}
@@ -64,13 +67,14 @@ func (h *IngestHandler) IngestSingle(c *gin.Context) {
 	if !h.admit(c, tenantID, 1) {
 		return
 	}
+	middleware.MarkIngestPhase(c.Request.Context(), middleware.ValidationComplete)
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 
 	if err := h.producer.Publish(ctx, tenantID, &metric); err != nil {
-		h.logger.Error("publish failed", "error", err, "metric", metric.Name, "tenant", tenantID)
+		h.logger.Error("publish failed")
 		c.Header("Retry-After", "5")
 		c.JSON(http.StatusServiceUnavailable, model.ErrorResponse{
 			Error: "upstream unavailable; retry with backoff",
@@ -96,7 +100,7 @@ func (h *IngestHandler) IngestSingle(c *gin.Context) {
 //   - 503 valid metrics, but Kafka acknowledged none of them.
 func (h *IngestHandler) IngestBatch(c *gin.Context) {
 	var batch model.BatchRequest
-	if err := c.ShouldBindJSON(&batch); err != nil {
+	if err := bindCompleteJSON(c, &batch); err != nil {
 		h.bindError(c, err)
 		return
 	}
@@ -137,11 +141,12 @@ func (h *IngestHandler) IngestBatch(c *gin.Context) {
 	results, err := h.producer.PublishBatch(ctx, tenantID, valid)
 	middleware.RecordKafkaPublishDuration(time.Since(start))
 	middleware.RecordBatchSize(float64(len(valid)))
-	if err != nil {
-		h.logger.Error("batch could not be attempted", "error", err, "tenant", tenantID)
-		c.JSON(http.StatusInternalServerError, model.ErrorResponse{
-			Error: "internal error encoding batch",
-			Code:  http.StatusInternalServerError,
+	if err != nil || len(results) != len(valid) {
+		h.logger.Error("batch publish outcome incomplete")
+		c.Header("Retry-After", "5")
+		c.JSON(http.StatusServiceUnavailable, model.ErrorResponse{
+			Error: "upstream unavailable; retry with backoff",
+			Code:  http.StatusServiceUnavailable,
 		})
 		return
 	}
@@ -155,7 +160,7 @@ func (h *IngestHandler) IngestBatch(c *gin.Context) {
 		rejected++
 		itemErrs = append(itemErrs, model.ItemError{
 			Index:     validIndex[i],
-			Error:     fmt.Sprintf("not acknowledged by kafka: %v", perr),
+			Error:     "not acknowledged by Kafka",
 			Retryable: true,
 		})
 	}
@@ -207,6 +212,19 @@ func (h *IngestHandler) admit(c *gin.Context, tenantID string, n int) bool {
 	return false
 }
 
+// Read through EOF before validation so a chunked request cannot publish a
+// valid prefix while leaving an oversized or malformed suffix unread.
+func bindCompleteJSON(c *gin.Context, value any) error {
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, value); err != nil {
+		return err
+	}
+	return binding.Validator.ValidateStruct(value)
+}
+
 func (h *IngestHandler) bindError(c *gin.Context, err error) {
 	if middleware.IsBodyTooLarge(err) {
 		c.JSON(http.StatusRequestEntityTooLarge, model.ErrorResponse{
@@ -216,9 +234,8 @@ func (h *IngestHandler) bindError(c *gin.Context, err error) {
 		return
 	}
 	c.JSON(http.StatusBadRequest, model.ErrorResponse{
-		Error:   "invalid request body",
-		Code:    http.StatusBadRequest,
-		Details: err.Error(),
+		Error: "invalid request body",
+		Code:  http.StatusBadRequest,
 	})
 }
 

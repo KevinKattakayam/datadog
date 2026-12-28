@@ -31,17 +31,20 @@ package obsdk
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
+	mathrand "math/rand"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxBatch is the ingestor's per-request limit.
@@ -52,12 +55,14 @@ type Tags map[string]string
 
 // Metric represents a single metric data point.
 type Metric struct {
-	Name      string  `json:"name"`
-	Value     float64 `json:"value"`
-	Unit      string  `json:"unit,omitempty"`
-	Tags      Tags    `json:"tags,omitempty"`
-	Timestamp int64   `json:"timestamp"`
-	Host      string  `json:"host"`
+	SchemaVersion int     `json:"schema_version,omitempty"`
+	EventID       string  `json:"event_id,omitempty"`
+	Name          string  `json:"name"`
+	Value         float64 `json:"value"`
+	Unit          string  `json:"unit,omitempty"`
+	Tags          Tags    `json:"tags,omitempty"`
+	Timestamp     int64   `json:"timestamp"`
+	Host          string  `json:"host"`
 }
 
 // BatchRequest is the payload for the batch ingest endpoint.
@@ -66,13 +71,13 @@ type BatchRequest struct {
 }
 
 type itemError struct {
-	Index     int    `json:"index"`
+	Index     *int   `json:"index"`
 	Error     string `json:"error"`
-	Retryable bool   `json:"retryable"`
+	Retryable *bool  `json:"retryable"`
 }
 
 type ingestResponse struct {
-	Accepted int         `json:"accepted"`
+	Accepted *int        `json:"accepted"`
 	Errors   []itemError `json:"errors"`
 }
 
@@ -214,12 +219,52 @@ func (c *Client) Record(name string, value float64, unit string, tags Tags) {
 		Host:      c.host,
 	}
 
+	if err := c.RecordMetric(m); err != nil {
+		c.report(err)
+	}
+}
+
+// RecordMetric accepts an explicit identity and timestamp, or generates an ID once.
+// Callers persisting observations should persist EventID before their own retries.
+func (c *Client) RecordMetric(m Metric) error {
+	// encoding/json replaces invalid UTF-8; reject it before any wire encoding.
+	for _, v := range []string{m.Name, m.Host, m.Unit} {
+		if !utf8.ValidString(v) {
+			return errors.New("obsdk: invalid UTF-8")
+		}
+	}
+	for k, v := range m.Tags {
+		if !utf8.ValidString(k) || !utf8.ValidString(v) {
+			return errors.New("obsdk: invalid UTF-8 attribute")
+		}
+	}
+
+	if m.SchemaVersion != 0 && m.SchemaVersion != 2 {
+		return errors.New("obsdk: unsupported schema version")
+	}
+	if m.EventID == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return fmt.Errorf("obsdk: identity entropy: %w", err)
+		}
+		m.EventID = hex.EncodeToString(id[:])
+	}
+	if !validEventID(m.EventID) {
+		return errors.New("obsdk: invalid event ID")
+	}
+	m.SchemaVersion = 2
+	// Snapshot attributes so caller mutation cannot change a retried event.
+	tags := make(Tags, len(m.Tags))
+	for k, v := range m.Tags {
+		tags[k] = v
+	}
+	m.Tags = tags
+
 	c.mu.Lock()
 	if len(c.buffer) >= c.maxBuffer {
 		c.mu.Unlock()
 		c.dropped.Add(1)
-		c.report(errors.New("obsdk: buffer full; metric dropped"))
-		return
+		return errors.New("obsdk: buffer full; metric dropped")
 	}
 	c.buffer = append(c.buffer, m)
 	full := len(c.buffer) >= c.batchSize
@@ -228,6 +273,7 @@ func (c *Client) Record(name string, value float64, unit string, tags Tags) {
 	if full {
 		c.nudge()
 	}
+	return nil
 }
 
 // Flush asks the worker to send what is buffered now. It does not wait.
@@ -393,7 +439,7 @@ func (c *Client) send(ctx context.Context, batch []Metric) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	switch {
 	case resp.StatusCode == http.StatusAccepted:
@@ -403,29 +449,41 @@ func (c *Client) send(ctx context.Context, batch []Metric) bool {
 
 	case resp.StatusCode == http.StatusMultiStatus:
 		var r ingestResponse
-		if err := json.Unmarshal(body, &r); err != nil {
+		if err := json.Unmarshal(body, &r); err != nil || readErr != nil {
 			// Cannot tell which items failed. Resending the whole batch
-			// never loses data but may duplicate the accepted items, and a
-			// client resend is a new Kafka record that ClickHouse will NOT
-			// deduplicate. Chosen deliberately: duplicates are visible and
-			// bounded; loss is silent.
+			// preserves logical IDs but creates new Kafka attempts. M1B is
+			// required to canonicalize these; current storage can duplicate them.
 			c.requeue(batch, 0)
-			return true
+			return false
+		}
+		// A malformed partial acknowledgement is ambiguous: retain every ID.
+		seen := make(map[int]bool)
+		valid := r.Accepted != nil && *r.Accepted >= 0 && *r.Accepted <= len(batch) && len(r.Errors) == len(batch)-*r.Accepted
+		for _, e := range r.Errors {
+			if e.Index == nil || e.Retryable == nil || *e.Index < 0 || *e.Index >= len(batch) {
+				valid = false
+				continue
+			}
+			if seen[*e.Index] {
+				valid = false
+			}
+			seen[*e.Index] = true
+		}
+		if !valid {
+			c.requeue(batch, 0)
+			return false
 		}
 		var retry []Metric
 		rejected := 0
 		for _, e := range r.Errors {
-			if e.Index < 0 || e.Index >= len(batch) {
-				continue
-			}
-			if e.Retryable {
-				retry = append(retry, batch[e.Index])
+			if *e.Retryable {
+				retry = append(retry, batch[*e.Index])
 			} else {
 				rejected++
-				c.report(fmt.Errorf("obsdk: metric %q rejected: %s", batch[e.Index].Name, e.Error))
+				c.report(fmt.Errorf("obsdk: metric %q rejected: %s", batch[*e.Index].Name, e.Error))
 			}
 		}
-		c.sent.Add(uint64(r.Accepted))
+		c.sent.Add(uint64(*r.Accepted))
 		c.rejected.Add(uint64(rejected))
 		c.resetBackoff()
 		if len(retry) > 0 {
@@ -469,7 +527,7 @@ func (c *Client) requeue(ms []Metric, serverWait time.Duration) {
 		if ceiling > 30*time.Second {
 			ceiling = 30 * time.Second
 		}
-		wait = time.Duration(rand.Int63n(int64(ceiling)) + 1)
+		wait = time.Duration(mathrand.Int63n(int64(ceiling)) + 1)
 	}
 	c.backoffUntil = time.Now().Add(wait)
 }
@@ -538,4 +596,17 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+// validEventID deliberately matches the ingestion contract's ASCII grammar.
+func validEventID(id string) bool {
+	if len(id) < 1 || len(id) > 128 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':') {
+			return false
+		}
+	}
+	return true
 }

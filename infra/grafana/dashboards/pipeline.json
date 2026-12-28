@@ -390,7 +390,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "kafka_consumergroup_lag_sum{consumergroup=\"processor-group\"}",
+          "expr": "kafka_consumergroup_lag_sum{consumergroup=~\"processor-group.*\"}",
           "legendFormat": "{{ topic }}"
         }
       ]
@@ -794,6 +794,178 @@
             "type": "prometheus",
             "uid": "${datasource}"
           }
+        }
+      ]
+    },
+    {
+      "id": 114,
+      "type": "timeseries",
+      "title": "Acknowledged and committed records per second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(ingestor_kafka_messages_published_total[5m]))",
+          "legendFormat": "Kafka acknowledgements"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(processor_source_records_committed_total[5m]))",
+          "legendFormat": "Committed dispositions"
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "type": "timeseries",
+      "title": "Batch target and occupancy",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "processor_batch_target_records",
+          "legendFormat": "Target {{instance}}"
+        },
+        {
+          "refId": "B",
+          "expr": "processor_buffered_records",
+          "legendFormat": "Buffered {{instance}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by(instance,le) (rate(processor_committed_batch_records_bucket[5m])))",
+          "legendFormat": "Committed batch p95 {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "type": "timeseries",
+      "title": "Processor backpressure and pressure",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "processor_backpressure_active",
+          "legendFormat": "Pause requested {{instance}}"
+        },
+        {
+          "refId": "B",
+          "expr": "processor_memory_pressure",
+          "legendFormat": "RSS pressure {{instance}}"
+        },
+        {
+          "refId": "C",
+          "expr": "processor_adaptive_enabled",
+          "legendFormat": "Adaptive enabled {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "type": "timeseries",
+      "title": "Processor retries and DLQ per second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 58,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(processor_clickhouse_write_retries_total[5m]))",
+          "legendFormat": "Persist retry"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(processor_flush_failures_total[5m]))",
+          "legendFormat": "Failed flush"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by(reason) (rate(processor_dlq_messages_total[5m]))",
+          "legendFormat": "DLQ {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "type": "timeseries",
+      "title": "Processor sampled resident memory",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(processor_sampled_rss_bytes / 1048576) and on(instance,job) (processor_rss_sample_available == 1) and on(instance,job) (time() - processor_rss_sample_timestamp_seconds < 30) and on(instance,job) (time() - processor_rss_sample_timestamp_seconds >= 0)",
+          "legendFormat": "RSS MiB {{instance}}"
+        },
+        {
+          "refId": "B",
+          "expr": "(processor_native_queue_bytes{role=\"consumer\"} / 1048576) and on(instance,job) (processor_native_queue_sample_available{role=\"consumer\"} == 1) and on(instance,job) (time() - processor_native_queue_sample_unix_seconds{role=\"consumer\"} < 30) and on(instance,job) (time() - processor_native_queue_sample_unix_seconds{role=\"consumer\"} >= 0)",
+          "legendFormat": "Native fetch queue MiB {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "type": "timeseries",
+      "title": "Committed offset lag on active partitions",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "processor_consumer_lag_records and on(instance,job) (processor_consumer_lag_available == 1) and on(instance,job) (time() - processor_native_queue_sample_unix_seconds{role=\"consumer\"} < 30) and on(instance,job) (time() - processor_native_queue_sample_unix_seconds{role=\"consumer\"} >= 0)",
+          "legendFormat": "Records {{instance}}"
         }
       ]
     }

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
+use crate::ledger::AttemptRow;
 use crate::model::{AlertRow, MetricRow};
 
 /// ClickHouse exception codes that mean "this exact input can never be
@@ -55,6 +56,13 @@ pub fn is_permanent_clickhouse_error(error: &anyhow::Error) -> bool {
             .unwrap_or(false),
         // Network, timeout, compression, circuit-open, or anything unknown.
         _ => false,
+    }
+}
+
+pub fn backend_exception(error: &anyhow::Error) -> Option<u32> {
+    match error.downcast_ref::<ChError>() {
+        Some(ChError::BadResponse(message)) => exception_code(message),
+        _ => None,
     }
 }
 
@@ -228,6 +236,48 @@ pub struct ClickHouseWriter {
 }
 
 impl ClickHouseWriter {
+    /// Append all valid source records to the experimental immutable ledger.
+    /// Retries after an ambiguous response can create duplicate physical rows.
+    pub async fn write_attempts(&self, rows: &[AttemptRow]) -> Result<()> {
+        for attempt in 1..=self.max_attempts {
+            if !self.circuit_breaker.allow() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if attempt == self.max_attempts {
+                    return Err(anyhow!("ledger circuit open after {attempt} attempts"));
+                }
+                continue;
+            }
+            let started = Instant::now();
+            let result = self
+                .bounded("metric_event_attempts_v2", async {
+                    let mut insert = self.client.insert("metric_event_attempts_v2")?;
+                    for row in rows {
+                        insert.write(row).await?;
+                    }
+                    insert.end().await?;
+                    Ok(())
+                })
+                .await;
+            match result {
+                Ok(()) => {
+                    self.circuit_breaker.record_success();
+                    crate::metrics::LEDGER_WRITE_DURATION.observe(started.elapsed().as_secs_f64());
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.circuit_breaker.record_failure();
+                    if attempt == self.max_attempts {
+                        return Err(error);
+                    }
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
+                    let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
+                    tokio::time::sleep(Duration::from_millis(fastrand::u64(0..=ceiling.max(1))))
+                        .await;
+                }
+            }
+        }
+        unreachable!()
+    }
     /// Create a new ClickHouse writer with circuit breaker.
     pub fn new(
         url: &str,
@@ -237,6 +287,18 @@ impl ClickHouseWriter {
         max_attempts: u32,
         request_timeout: Duration,
     ) -> Result<Self> {
+        let endpoint = url
+            .parse::<hyper::Uri>()
+            .map_err(|_| anyhow!("invalid ClickHouse endpoint"))?;
+        anyhow::ensure!(
+            endpoint.scheme_str() == Some("http")
+                && endpoint.path() == "/"
+                && endpoint.query().is_none()
+                && endpoint
+                    .authority()
+                    .is_some_and(|authority| !authority.as_str().contains('@')),
+            "ClickHouse endpoint must be a base HTTP URL without embedded credentials"
+        );
         let client = Client::default()
             .with_url(url)
             .with_database(database)
@@ -251,7 +313,6 @@ impl ClickHouseWriter {
         );
 
         info!(
-            url = url,
             database = database,
             "ClickHouse writer initialized with circuit breaker"
         );
@@ -303,7 +364,7 @@ impl ClickHouseWriter {
 
                     if attempt >= self.max_attempts {
                         error!(
-                            error = %e,
+                            exception_code = ?backend_exception(&e),
                             rows = rows.len(),
                             attempt,
                             "write failed permanently — offsets NOT committed"
@@ -312,9 +373,10 @@ impl ClickHouseWriter {
                     }
 
                     // Exponential backoff with full jitter.
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
                     let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
                     let delay = fastrand::u64(0..=ceiling.max(1));
-                    warn!(error = %e, attempt, delay_ms = delay, "write failed — retrying");
+                    warn!(exception_code = ?backend_exception(&e), attempt, delay_ms = delay, "write failed — retrying");
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
             }
@@ -349,12 +411,13 @@ impl ClickHouseWriter {
                 Err(e) => {
                     self.circuit_breaker.record_failure();
                     if attempt >= self.max_attempts {
-                        error!(error = %e, "alert write failed permanently");
+                        error!(exception_code = ?backend_exception(&e), "alert write failed permanently");
                         return Err(e);
                     }
+                    crate::metrics::CLICKHOUSE_WRITE_RETRIES.inc();
                     let ceiling = self.base_retry_ms.saturating_mul(1u64 << attempt.min(6));
                     let delay = fastrand::u64(0..=ceiling.max(1));
-                    warn!(error = %e, attempt, delay_ms = delay, "alert write failed — retrying");
+                    warn!(exception_code = ?backend_exception(&e), attempt, delay_ms = delay, "alert write failed — retrying");
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
             }
@@ -389,17 +452,23 @@ impl ClickHouseWriter {
 
     /// Run one ClickHouse round-trip with a deadline. A timeout is surfaced as
     /// `ChError::TimedOut`, which the classifier treats as retryable. Dropping
-    /// the future aborts the HTTP request, so ClickHouse never commits a
-    /// half-sent block; if it did commit, the replay deduplicates on the
-    /// Kafka coordinates in the sort key.
+    /// the future aborts the local HTTP request, but the server may already
+    /// have committed it. Callers must retain offsets for replay on error.
     async fn bounded<F>(&self, table: &str, op: F) -> Result<()>
     where
         F: std::future::Future<Output = Result<()>>,
     {
+        let _inflight = crate::resource_accounting::ClickHouseRequestGuard::new();
         match tokio::time::timeout(self.request_timeout, op).await {
-            Ok(result) => result,
+            Ok(result) => {
+                if result.is_err() {
+                    crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc();
+                }
+                result
+            }
             Err(_) => {
                 crate::metrics::CLICKHOUSE_TIMEOUTS.inc();
+                crate::metrics::CLICKHOUSE_REQUEST_FAILURES.inc();
                 warn!(
                     table,
                     timeout_ms = self.request_timeout.as_millis() as u64,
@@ -431,7 +500,15 @@ impl ClickHouseWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::{Envelope, SourceRecord};
     use crate::model::MetricRow;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::{Bytes, Incoming};
+    use hyper::service::service_fn;
+    use hyper::{Request, Response};
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     #[test]
     fn test_circuit_breaker_starts_closed() {
@@ -641,5 +718,101 @@ mod tests {
         assert!(writer.write_metrics(&rows).await.is_err());
         assert_eq!(rows.len(), before.len());
         assert_eq!(rows[0].kafka_offset, before[0].kafka_offset);
+    }
+
+    fn sample_attempt_row() -> AttemptRow {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../contracts/scalar-v2-golden.json")).unwrap();
+        let bytes = serde_json::to_vec(&vectors[0]["envelope"]).unwrap();
+        let envelope = Envelope::decode(
+            &bytes,
+            SourceRecord {
+                topic: "m1b.integration".into(),
+                generation: Some("fixture".into()),
+                partition: 0,
+                offset: 42,
+            },
+        )
+        .unwrap();
+        AttemptRow::from_envelope(&envelope, &bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn lost_ledger_ack_retries_the_same_source_record() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let seen = seen.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let seen = seen.clone();
+                        let tx = tx.clone();
+                        async move {
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            let attempt = seen.fetch_add(1, AtomicOrdering::SeqCst);
+                            tx.send(body).unwrap();
+                            if attempt == 0 {
+                                // Full request received; its acknowledgement is lost.
+                                std::future::pending::<Result<Response<Full<Bytes>>, Infallible>>()
+                                    .await
+                            } else {
+                                Ok(Response::new(Full::new(Bytes::new())))
+                            }
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), service)
+                        .await;
+                });
+            }
+        });
+        let writer = ClickHouseWriter::new(
+            &format!("http://{addr}"),
+            "observability",
+            "m1b",
+            "",
+            2,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        writer
+            .write_attempts(&[sample_attempt_row()])
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated, resource-admitted ClickHouse 24.3 instance"]
+    async fn production_attempt_row_writes_to_clickhouse() {
+        let url = std::env::var("M1B_CLICKHOUSE_URL").expect("isolated ClickHouse URL");
+        let user = std::env::var("M1B_CLICKHOUSE_USER").expect("isolated ClickHouse user");
+        let password =
+            std::env::var("M1B_CLICKHOUSE_PASSWORD").expect("isolated ClickHouse password");
+        let row = sample_attempt_row();
+        let writer = ClickHouseWriter::new(
+            &url,
+            "observability",
+            &user,
+            &password,
+            1,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        writer.write_attempts(&[row]).await.unwrap();
     }
 }

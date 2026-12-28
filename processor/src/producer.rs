@@ -7,6 +7,10 @@
 // identical on replay, so consumers (Alertmanager bridges, pagers, the
 // ClickHouse `alerts` table) can deduplicate on it.
 
+use crate::kafka_security::KafkaSecurity;
+use crate::resource_accounting::{
+    Bytes, NativeObserver, NativeRole, ProducerStatsContext, TemporaryEstimate,
+};
 use anyhow::Result;
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
@@ -18,7 +22,7 @@ use crate::model::Alert;
 
 /// Kafka producer for publishing to alerts.fired.
 pub struct AlertProducer {
-    producer: FutureProducer,
+    producer: FutureProducer<ProducerStatsContext>,
     alerts_topic: String,
 }
 
@@ -29,8 +33,10 @@ pub fn alert_id(source_topic: &str, partition: i32, offset: i64) -> String {
 
 impl AlertProducer {
     /// Create a new alert producer.
-    pub fn new(brokers: &str, alerts_topic: &str) -> Result<Self> {
-        let producer: FutureProducer = ClientConfig::new()
+    pub fn new(brokers: &str, alerts_topic: &str, security: &KafkaSecurity) -> Result<Self> {
+        let mut client_config = ClientConfig::new();
+        security.apply(&mut client_config);
+        let producer: FutureProducer<ProducerStatsContext> = client_config
             .set("bootstrap.servers", brokers)
             // An alert that is lost is worse than one that is late.
             .set("acks", "all")
@@ -39,7 +45,11 @@ impl AlertProducer {
             .set("queue.buffering.max.messages", "10000")
             .set("queue.buffering.max.ms", "20")
             .set("compression.type", "lz4")
-            .create()?;
+            .set("statistics.interval.ms", "10000")
+            .create_with_context(ProducerStatsContext(NativeObserver::new(
+                NativeRole::Alerts,
+                None,
+            )))?;
 
         info!(
             brokers = brokers,
@@ -60,6 +70,10 @@ impl AlertProducer {
         // Tenant first: all of one tenant's alerts for a series stay ordered on
         // one partition, and two tenants with the same host name never collide.
         let key = format!("{}|{}|{}", tenant, alert.metric_name, alert.host);
+        let mut owned = Bytes::new();
+        owned.add(payload.capacity());
+        owned.add(key.capacity());
+        let _temporary = TemporaryEstimate::new("producer_temp", owned.value());
 
         let headers = OwnedHeaders::new()
             .insert(Header {

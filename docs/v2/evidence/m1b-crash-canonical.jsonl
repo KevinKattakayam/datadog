@@ -1,0 +1,1 @@
+{"tenant_id":"default","logical_key":"source:15:m1bcrash.raw.01:0::0:0","source_records":"1","physical_writes":"2","canonical_payload_json":"{\"name\":\"m1b.crash\",\"value\":7,\"timestamp\":1797000000000,\"host\":\"crash-host\"}"}

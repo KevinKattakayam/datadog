@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,12 +66,14 @@ func main() {
 	// ── Setup HTTP Router ───────────────────────────────────
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
+	_ = router.SetTrustedProxies(nil)
 
 	// ── Middleware — order is load-bearing ──────────────────
 	router.Use(gin.Recovery())
 	router.Use(middleware.StructuredLogger(logger))
 	router.Use(middleware.PrometheusMetrics())
 	router.Use(middleware.TracingMiddleware()) // W3C Trace Context propagation
+	router.Use(middleware.IngestTiming(logger))
 
 	// Auth establishes the tenant identity everything downstream trusts.
 	auth, err := middleware.NewAPIKeyAuth(cfg.APIKeysPath, cfg.AllowInsecureDevAuth, logger)
@@ -103,14 +106,32 @@ func main() {
 		middleware.MaxBodyBytes(cfg.MaxBodyBytes),
 		auth.Authenticate(),
 		middleware.TenantRateLimit(requestLimiter),
+		middleware.InFlightLimit(min(16, int((64<<20)/cfg.MaxBodyBytes))),
 	)
 	ingestRoutes.POST("/ingest", ingestHandler.IngestSingle)
 	ingestRoutes.POST("/ingest/batch", ingestHandler.IngestBatch)
+	ingestRoutes.POST("/v1/metrics", ingestHandler.IngestOTLPMetrics)
+
+	certFile, keyFile := os.Getenv("INGESTOR_TLS_CERT_FILE"), os.Getenv("INGESTOR_TLS_KEY_FILE")
+	if (certFile == "") != (keyFile == "") || (certFile != "" && cfg.AllowInsecureDevAuth) {
+		logger.Error("ingestor TLS requires both PEM files and authenticated ingestion")
+		os.Exit(1)
+	}
+	var tlsConfig *tls.Config
+	if certFile != "" {
+		certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			logger.Error("could not load ingestor TLS key pair")
+			os.Exit(1)
+		}
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+	}
 
 	// ── Start HTTP Server ───────────────────────────────────
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", cfg.Port),
 		Handler:           router,
+		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 5 * time.Second, // slowloris guard
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -121,7 +142,13 @@ func main() {
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("HTTP server listening", "addr", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if tlsConfig != nil {
+			err = srv.ListenAndServeTLS("", "")
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()
@@ -141,12 +168,14 @@ func main() {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	failed := false
 	select {
 	case sig := <-quit:
 		logger.Info("shutdown signal received", "signal", sig)
 	case err := <-serverErr:
 		// Fall through to the same orderly shutdown instead of os.Exit,
 		// which would skip the producer flush.
+		failed = true
 		logger.Error("HTTP server error", "error", err)
 	}
 
@@ -162,14 +191,20 @@ func main() {
 	// 2. Stop accepting, let in-flight handlers finish. Those handlers are
 	//    still producing to Kafka, which is why this must precede the flush.
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		failed = true
+		_ = srv.Close()
 		logger.Error("HTTP server shutdown error", "error", err)
 	}
 
 	// 3. Only now is the producer guaranteed to have no new work arriving.
 	if err := kafkaProducer.Flush(shutdownCtx); err != nil {
+		failed = true
 		logger.Error("kafka flush error on shutdown", "error", err)
 	}
 	kafkaProducer.Close()
+	if failed {
+		os.Exit(1)
+	}
 
 	logger.Info("ingestor shut down cleanly")
 }

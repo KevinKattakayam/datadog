@@ -1,0 +1,44 @@
+M1B local source candidate, HEAD 955b703757c959284e31420b17e734df37bf9753 (uncommitted)
+
+python3 scripts/resource_preflight.py static > /tmp/dop-m1b-preflight-static.json
+  exit 0; static checks admitted.
+cargo fmt --manifest-path processor/Cargo.toml --check
+  initially exit 1 (new source needed formatting); cargo fmt applied; final check exit 0.
+git diff --check
+  exit 0.
+python3 scripts/resource_preflight.py rust-focused > docs/v2/evidence/m1b-preflight-rust.json
+  exit 0; effective headroom 5,253,029,888 bytes; requirement 4,831,838,208 bytes.
+(cd processor && CARGO_TARGET_DIR=/tmp/dop-m1a-target CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=1 python3 ../scripts/run_bounded.py --timeout 300 --address-gib 4 --reserve-gib 2 -- cargo test --locked --offline -j 1 ledger::tests -- --test-threads=1)
+  exit 101; compile error E0502 in new test (borrow across rows.reverse); fixed test borrow.
+python3 scripts/resource_preflight.py rust-focused > docs/v2/evidence/m1b-preflight-rust-retry.json
+  exit 0; effective headroom 5,225,803,776 bytes.
+same bounded cargo test command
+  exit 0; 2 passed, 0 failed, 57 filtered; peak process-group RSS 445,587,456 bytes, 2.51 s. This preceded later ledger field and test additions.
+python3 scripts/resource_preflight.py rust-focused > docs/v2/evidence/m1b-preflight-rust-full-unit.json
+  exit 2; effective headroom 4,417,880,064 bytes < 4,831,838,208 required. No later Rust compile/test attempted. Current source remains unverified.
+docker info --format '{{.ServerVersion}}' (sandbox)
+  exit 1; Docker socket permission denied.
+python3 scripts/resource_preflight.py clickhouse-local > docs/v2/evidence/m1b-preflight-clickhouse.json (narrowly approved Docker inventory)
+  exit 0; effective headroom 4,580,265,984 bytes, requirement 4,294,967,296; inventory contained only unrelated devsync-db-1.
+docker image inspect clickhouse/clickhouse-server:24.3-alpine --format '{{.Id}} {{.Size}}'
+  exit 0; pinned image cached, 855,263,145 bytes.
+docker run --rm -d --name dop-m1b-clickhouse-check --memory=1g --memory-swap=1g --cpus=1 --pids-limit=256 --network none --tmpfs /var/lib/clickhouse:rw,size=512m clickhouse/clickhouse-server:24.3-alpine
+  exit 0 (container created); first docker exec SELECT version() exit 210 connection refused, container then exited.
+python3 scripts/resource_preflight.py clickhouse-local > docs/v2/evidence/m1b-preflight-clickhouse-retry.json (narrow approval)
+  exit 0; effective headroom 4,598,677,504 bytes.
+timeout 30s docker run --name dop-m1b-clickhouse-check --memory=1g --memory-swap=1g --cpus=1 --pids-limit=256 --network none --tmpfs /var/lib/clickhouse:rw,size=512m clickhouse/clickhouse-server:24.3-alpine
+  exit 139. docker inspect: OOMKilled=false, memory limit=1,073,741,824 bytes. ClickHouse startup logs show config loading but no server readiness. No schema SQL executed. docker rm dop-m1b-clickhouse-check exit 0; unrelated container untouched.
+  Container peak RSS was not measured; the 1 GiB value is an enforced ceiling, not an observed peak.
+helm lint helm/observability-pipeline
+  exit 0; 1 chart, 0 failures.
+helm template dop-m1b helm/observability-pipeline --set processor.config.eventLedgerV2=true > /tmp/dop-m1b-helm-render.yaml
+  exit 0; render contains PROCESSOR_EVENT_LEDGER_V2=true and PROCESSOR_BATCH_MAX_BYTES=8388608.
+cargo fmt --manifest-path processor/Cargo.toml --check; git diff --check
+  both exit 0.
+python3 -m py_compile scripts/resource_preflight.py; bash -n infra/clickhouse/bootstrap.sh
+  both exit 0.
+find bench/results -type f | wc -l; git status --short -- bench/results
+  25 files; no tracked or untracked changes under bench/results.
+infra/clickhouse/tests/ledger_v2.sql
+  Added after container exit; NOT EXECUTED. This is not SQL integration evidence.
+Later Rust source additions (scalar columns, production row/legacy tests, outage budget) occurred after the 2-test pass; no build or unit test was attempted after the denied Rust admission.

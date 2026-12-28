@@ -1,0 +1,150 @@
+{
+  "profile": "stack",
+  "incremental_peak_estimate_gib": 8,
+  "reserve_gib": 2,
+  "host_memory": {
+    "MemTotal": 7953350656,
+    "MemFree": 270716928,
+    "MemAvailable": 2959962112,
+    "Buffers": 174612480,
+    "Cached": 3232342016,
+    "SwapCached": 4096,
+    "Active": 3752357888,
+    "Inactive": 2990292992,
+    "Active(anon)": 2703294464,
+    "Inactive(anon)": 1342189568,
+    "Active(file)": 1049063424,
+    "Inactive(file)": 1648103424,
+    "Unevictable": 173350912,
+    "Mlocked": 16384,
+    "SwapTotal": 2147479552,
+    "SwapFree": 2141712384,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 1765376,
+    "Writeback": 0,
+    "AnonPages": 3509059584,
+    "Mapped": 1054830592,
+    "Shmem": 709787648,
+    "KReclaimable": 308994048,
+    "Slab": 580104192,
+    "SReclaimable": 308994048,
+    "SUnreclaim": 271110144,
+    "KernelStack": 17870848,
+    "PageTables": 57516032,
+    "SecPageTables": 0,
+    "NFS_Unstable": 0,
+    "Bounce": 0,
+    "WritebackTmp": 0,
+    "CommitLimit": 6124154880,
+    "Committed_AS": 19844550656,
+    "VmallocTotal": 35184372087808,
+    "VmallocUsed": 54509568,
+    "VmallocChunk": 0,
+    "Percpu": 8650752,
+    "HardwareCorrupted": 0,
+    "AnonHugePages": 0,
+    "ShmemHugePages": 534773760,
+    "ShmemPmdMapped": 0,
+    "FileHugePages": 0,
+    "FilePmdMapped": 0,
+    "Unaccepted": 0,
+    "HugePages_Total": 0,
+    "HugePages_Free": 0,
+    "HugePages_Rsvd": 0,
+    "HugePages_Surp": 0,
+    "Hugepagesize": 2097152,
+    "Hugetlb": 0,
+    "DirectMap4k": 204382208,
+    "DirectMap2M": 5863636992,
+    "DirectMap1G": 2147483648
+  },
+  "effective_headroom_bytes": 2959962112,
+  "cgroups": [
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+      "memory.max": "max",
+      "memory.current": "1514852352",
+      "memory.swap.max": "max",
+      "memory.swap.current": "0",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+      "memory.max": "max",
+      "memory.current": "1540845568",
+      "memory.swap.max": "max",
+      "memory.swap.current": "0",
+      "cpu.max": null
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "memory.max": "max",
+      "memory.current": "5549105152",
+      "memory.swap.max": "max",
+      "memory.swap.current": "0",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "memory.max": "max",
+      "memory.current": "6637850624",
+      "memory.swap.max": "max",
+      "memory.swap.current": "4456448",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "memory.max": "max",
+      "memory.current": "6641889280",
+      "memory.swap.max": "max",
+      "memory.swap.current": "4456448",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup/user.slice",
+      "memory.max": "max",
+      "memory.current": "6771789824",
+      "memory.swap.max": "max",
+      "memory.swap.current": "4784128",
+      "cpu.max": "max 100000"
+    },
+    {
+      "path": "/sys/fs/cgroup",
+      "memory.max": null,
+      "memory.current": null,
+      "memory.swap.max": null,
+      "memory.swap.current": null,
+      "cpu.max": null
+    }
+  ],
+  "affinity_cpus": 8,
+  "load": [
+    1.376953125,
+    1.2314453125,
+    0.92529296875
+  ],
+  "disk_free_bytes": {
+    "<repo-root>": 54570582016,
+    "/tmp": 33387896832
+  },
+  "visible_workloads": [
+    "    PID COMMAND           RSS %CPU",
+    "     11 python3         13952 60.0",
+    "      1 codex           12544  0.0",
+    "     12 ps               4224  0.0",
+    "      2 bash             3584  0.0"
+  ],
+  "docker": {
+    "exit_code": 1,
+    "stderr": "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+  },
+  "admitted": false,
+  "reasons": [
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice/vte-spawn-c5d7f276-8059-40a3-a449-de3e9eee4d3d.scope",
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal.slice",
+    "cgroup limits/headroom unavailable at /sys/fs/cgroup",
+    "insufficient memory including 2 GiB reserve",
+    "container inventory unavailable"
+  ]
+}

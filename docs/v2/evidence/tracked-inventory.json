@@ -1,0 +1,697 @@
+[
+  {
+    "path": ".env.example",
+    "bytes": 3798,
+    "sha256": "ff7ffbe8ab8e2fa1b7655c0a43bf8480a57c61c96d78976d3629ed89e27cfd32"
+  },
+  {
+    "path": ".github/workflows/ci.yml",
+    "bytes": 9758,
+    "sha256": "18f201109d15392deda2afcf9e15d8049043c97158d9de0e1e7f5afecd0d1c73"
+  },
+  {
+    "path": ".gitignore",
+    "bytes": 516,
+    "sha256": "d68e25c06fc9030612a458caaf2e36cd070c4c5f8d38601226df239f87eb2648"
+  },
+  {
+    "path": "CHANGELOG.md",
+    "bytes": 7191,
+    "sha256": "e965a7ebebbf96d15d79454e8ada5bbe7498d4ce59907439db144bcb3f25c3f8"
+  },
+  {
+    "path": "LICENSE",
+    "bytes": 1073,
+    "sha256": "ab597b41eaa844b7762216fc1128832cb5e6c50f2b882283204ac32e664f547b"
+  },
+  {
+    "path": "Makefile",
+    "bytes": 8452,
+    "sha256": "aca6a5714e0ef1f8e0e9605484152e6cd59f756532d3b7eed92510d3ecc06f16"
+  },
+  {
+    "path": "README.md",
+    "bytes": 13573,
+    "sha256": "cdeb3ed0899c08aca8b580bc2f8a71425e53440ce2715b5bb311bee370784682"
+  },
+  {
+    "path": "bench/chaos/clickhouse_outage.sh",
+    "bytes": 7045,
+    "sha256": "37dc85dd695810aeea3d77d93815ad623d4a8e848c7d76978689e75d478f25e6"
+  },
+  {
+    "path": "bench/chaos/kill9_no_loss.sh",
+    "bytes": 6040,
+    "sha256": "e03769623959ac4502e3ee2683365cc30d65f57d69acd20d9af5ddfe992d530f"
+  },
+  {
+    "path": "bench/chaos/replay_final_no_loss.sh",
+    "bytes": 2762,
+    "sha256": "14077023ce5e591c8904c9c15a060f974f976f72f3cd2e15d5f99f8cf27efc97"
+  },
+  {
+    "path": "bench/chaos/rolling_restart_no_loss.sh",
+    "bytes": 9886,
+    "sha256": "06dac0d3294fe09789685334dc26af7f9bb9df49f45084637239a4c239bd9adf"
+  },
+  {
+    "path": "bench/detector_prototype.py",
+    "bytes": 7601,
+    "sha256": "f9c2323ba0fbb9056a575c22243aa2984433dd2eef2254808d0de726816b4bc3"
+  },
+  {
+    "path": "bench/fetch_nab.sh",
+    "bytes": 1003,
+    "sha256": "4f7a79553ea63bafae12af3e84c8d350333754483c9bc55983ceb3d47167765a"
+  },
+  {
+    "path": "bench/results/README.md",
+    "bytes": 13435,
+    "sha256": "00d1980f0f9988c5280a953c03742b87fdefc74bb9cb19d0928bad9e09b5e688"
+  },
+  {
+    "path": "bench/results/before_fix.txt",
+    "bytes": 62,
+    "sha256": "6496f04508406b04c3e8dd3be5f5898d9416d4161350de843f5ac5efee1bebba"
+  },
+  {
+    "path": "bench/results/chaos-default.txt",
+    "bytes": 3381,
+    "sha256": "f90f6d759a888111987efafc6b5ffd87238f6f6baa0a7c4aec3c9bd009296d20"
+  },
+  {
+    "path": "bench/results/clickhouse-outage-smoke.txt",
+    "bytes": 1593,
+    "sha256": "3fc5bafa00f216939fd47189f37b12797769c2110ad6c7e2f00c4b7c14fce21e"
+  },
+  {
+    "path": "bench/results/env.txt",
+    "bytes": 958,
+    "sha256": "a3ae1394c9a29f4c6bc7cdf028a95a5a6b21e5534994729e62717ac36e10e1d3"
+  },
+  {
+    "path": "bench/results/kill9-midstream-20k.txt",
+    "bytes": 663,
+    "sha256": "c1faec8591b3e11c839ce7eeab3a41e33017ff2c542a1200731b83bdd47f4b34"
+  },
+  {
+    "path": "bench/results/kill9-smoke.txt",
+    "bytes": 1485,
+    "sha256": "efbd5e30f6fbf25821a5c998343a60b25e5865b0c58a38fc9ef306272fe05cc1"
+  },
+  {
+    "path": "bench/results/phase0-current-baseline.txt",
+    "bytes": 3233,
+    "sha256": "6128d075fa4a23271d3dccd958521dbfb106364b01d1a7b6ba9f07337305d76d"
+  },
+  {
+    "path": "bench/results/phase1-processor-drain-after.txt",
+    "bytes": 1575,
+    "sha256": "ef9cd0d0b69b466be5c77c8997f9ed6b8bf308817a7dc944d9b5ca89b97ce421"
+  },
+  {
+    "path": "bench/results/phase1-replay-final.txt",
+    "bytes": 1184,
+    "sha256": "9201cb0642f82d21790a874387a3673fdf49c474341059b1186b9d0345d89909"
+  },
+  {
+    "path": "bench/results/phase1-six-minute-outage-after.txt",
+    "bytes": 2150,
+    "sha256": "e77fb8311cb980bba37523219d72e1e4002785a4b022310ec9248afc652bcce4"
+  },
+  {
+    "path": "bench/results/phase1-six-minute-outage-before.txt",
+    "bytes": 3632,
+    "sha256": "eaaac7c6097120c00e8b06545e044d50f2e520619e83892ead44a303017db61e"
+  },
+  {
+    "path": "bench/results/replay-dedup-100.txt",
+    "bytes": 228,
+    "sha256": "3ef7607d99bc97170e4f37b4edc766cdfbc74c585f7db76717817bb0621f945e"
+  },
+  {
+    "path": "bench/results/rolling-ingestor.txt",
+    "bytes": 1248,
+    "sha256": "c1ef39a1889ec558d4873b0e1403691cabf05404bce24ed9e5e3e3d230c5d6f5"
+  },
+  {
+    "path": "bench/results/rolling-processor.txt",
+    "bytes": 1250,
+    "sha256": "d904d4f1745bcb4350500442cb5c786e188c94afc920d0d7ad2d6d5ee834b9da"
+  },
+  {
+    "path": "bench/results/throughput-20261004-011909.txt",
+    "bytes": 1215,
+    "sha256": "c1d53ac4c998d107c4d2df14f4e91ef5abb79f72fc4e1ab5bb4d218ca42e271f"
+  },
+  {
+    "path": "bench/results/throughput-20261004-012732.txt",
+    "bytes": 1215,
+    "sha256": "6875de887315d9fe8d1fbfe8058acab534ef2552c96bd4a66b46dc2b0d087e9c"
+  },
+  {
+    "path": "bench/results/throughput-20261004-014010.txt",
+    "bytes": 1215,
+    "sha256": "4cf63baf9d9b165593c8eb0d26daf8cdb50ea5c07289d5b9a48c353aa78abaa0"
+  },
+  {
+    "path": "bench/results/throughput-20261004-064703.txt",
+    "bytes": 1360,
+    "sha256": "f4910e5dd03262ad3922c4d307191b2af640761b70480ee19883e8407fc0ca77"
+  },
+  {
+    "path": "bench/results/throughput-20261004-065058.txt",
+    "bytes": 1360,
+    "sha256": "a750f0328321f12d816ebf6b3f9e9d2549f5f5b1efacc11f7e5426d7e134c616"
+  },
+  {
+    "path": "bench/results/throughput-20261004-065514.txt",
+    "bytes": 1361,
+    "sha256": "b5dd89560b77edcc4a01e1cd8d80b9656ca9893018b38a9704f8aea8b64e78b4"
+  },
+  {
+    "path": "bench/results/throughput-20261004-070302.txt",
+    "bytes": 1360,
+    "sha256": "c4ed257441074b7d30b85aaaffa0fcf949cd2214ceb6fe605e05406fabfe7679"
+  },
+  {
+    "path": "bench/results/throughput-20261004-070655.txt",
+    "bytes": 1362,
+    "sha256": "ec8ab834c89ae044f70e143cd3af72202fc59a41085646092d6a46cf7f1a23d2"
+  },
+  {
+    "path": "bench/results/throughput-20261004-072323.txt",
+    "bytes": 1360,
+    "sha256": "47b8236c5c244616f676cc488b049604dd555212d61dbf6d9a13e5c0db704808"
+  },
+  {
+    "path": "bench/results/throughput-20261004-072716.txt",
+    "bytes": 1360,
+    "sha256": "e16843d3d3323062d437bab322d09bdf15afcb4c6d5b4ca49d5e1a71d155ca3f"
+  },
+  {
+    "path": "bench/throughput_median.sh",
+    "bytes": 8759,
+    "sha256": "74c0a67de1476601f4e875da10fced67cbd48526e18a7d73654b95b0ce7cffc7"
+  },
+  {
+    "path": "docker-compose.yml",
+    "bytes": 11798,
+    "sha256": "bf9ecd78b85bbdf2983c8e77713677b16df26690641bae44b18ca9efa550f4d1"
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "bytes": 11211,
+    "sha256": "e3cc4ccab8cfd6e6250322e048f0bfc1ff54af4e36bb455d559bb7b34bb3e690"
+  },
+  {
+    "path": "docs/CARDINALITY_GOVERNOR.md",
+    "bytes": 1879,
+    "sha256": "80e3230f3a26ea7282b1f38061cd9cc6205e11cb42d072ad29107afc833471ef"
+  },
+  {
+    "path": "docs/DETECTOR_EVALUATION.md",
+    "bytes": 10308,
+    "sha256": "c564b3c65d7272f73a28bbbca4b24552ee90deb9ed72c5f3d59c1f9561ea049b"
+  },
+  {
+    "path": "docs/DEVELOPMENT.md",
+    "bytes": 7312,
+    "sha256": "def120c8ede2eae7a9cdca05870a5ee84b2b8acc13322e5abe35e845e4c11cef"
+  },
+  {
+    "path": "docs/FAILURE_MODES.md",
+    "bytes": 11024,
+    "sha256": "e066be6022f0f735e9f5b377063c8d1fcebd20149e49081ae191f94d1a0e7e5f"
+  },
+  {
+    "path": "docs/INTERVIEW_GUIDE.md",
+    "bytes": 4634,
+    "sha256": "e9e87419754117ec977a82ecf2903ccaf087341adb6372734e9e3da8c47efce9"
+  },
+  {
+    "path": "docs/ROADMAP_STATUS.md",
+    "bytes": 5316,
+    "sha256": "d7e05e0836111ac9ff6ecfd1323a8e350f73f97317f854af2d38d23a8a62c881"
+  },
+  {
+    "path": "docs/runbooks/cardinality.md",
+    "bytes": 1121,
+    "sha256": "576fc37b570582f70820a7e9c2a102429686065fb6e429e335cf10df01bccba8"
+  },
+  {
+    "path": "docs/runbooks/circuit-open.md",
+    "bytes": 1932,
+    "sha256": "96259bcabe03e82edae6d1808755f7186a188a7f144f761b799ceb221701c79a"
+  },
+  {
+    "path": "docs/runbooks/dlq.md",
+    "bytes": 1998,
+    "sha256": "b25f9cf583ee16f34f9cf254df7e1cb86a1b5552507dbe01f4425ea92bdc467f"
+  },
+  {
+    "path": "docs/runbooks/freshness.md",
+    "bytes": 2168,
+    "sha256": "2a65bfa02c8b017bdee979513c5d238fb90332366f77d93c4a29105c575ca11e"
+  },
+  {
+    "path": "docs/runbooks/high-lag.md",
+    "bytes": 1637,
+    "sha256": "d7fa9b60ecf0cd42bff22ef0a6678697bd85af02498ec5740fe97d33e4c73224"
+  },
+  {
+    "path": "docs/runbooks/slo-burn.md",
+    "bytes": 2240,
+    "sha256": "b673852f45b808a18f4e2a27fb66bc722f0b65f646cacf09d4a59b403a522e52"
+  },
+  {
+    "path": "helm/observability-pipeline/Chart.yaml",
+    "bytes": 526,
+    "sha256": "aaaebb1ba3b75546810ace2f610669c04a98e6441715cf3a1bd9f2ebdef65873"
+  },
+  {
+    "path": "helm/observability-pipeline/files/rules/pipeline.yml",
+    "bytes": 8957,
+    "sha256": "d52b25f876f8cd738ed643101f8a2ccb67e36d28a5117fe3488d39f6d16832af"
+  },
+  {
+    "path": "helm/observability-pipeline/files/rules/recording.yml",
+    "bytes": 4577,
+    "sha256": "70932f0541f274507ac8e3890a7d46355d2847603cc97f31754147ec05ed9347"
+  },
+  {
+    "path": "helm/observability-pipeline/files/rules/slo.yml",
+    "bytes": 3029,
+    "sha256": "50f3e2a16ae327c3711882ea6229e085199b42c804e879cec40fcdf226ba09d0"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/_helpers.tpl",
+    "bytes": 3210,
+    "sha256": "34598c4006cfea93be6f8fd40cd5221732cfde66c69cd774085c85b5370eaea4"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/ingestor.yaml",
+    "bytes": 6292,
+    "sha256": "6c66d09d1e32a30e901d56b8bac1a3bb1671e588faeb18b7cd5701ee4215ce3a"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/namespace.yaml",
+    "bytes": 136,
+    "sha256": "bc17371bcd7460606461f2dedd85a3ffcaee261c05a162facfb4468b6d8b3f03"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/networkpolicy.yaml",
+    "bytes": 2139,
+    "sha256": "5dc7087b308798b54d20a517e20e087d733f4dd19d8b7e64cd1c4406858ff484"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/processor.yaml",
+    "bytes": 7047,
+    "sha256": "9966f569c7663d6ed746582d6614407a216341f47b9e6b723059357937c2f9b6"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/prometheusrule.yaml",
+    "bytes": 659,
+    "sha256": "7fd59f20a0aa629cba77cfc2da00c9d1e0d0b1583130ad5becd3f44cea16486f"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/serviceaccount.yaml",
+    "bytes": 320,
+    "sha256": "6aa5d6a6bcea84ea8dd40919da042d95f6ef754a906b8a5e69769c1cbb1993f4"
+  },
+  {
+    "path": "helm/observability-pipeline/templates/servicemonitor.yaml",
+    "bytes": 641,
+    "sha256": "4de78d65be9a0ec0a2695b79ee029b80a8c760869d380036279d739ef6a6295f"
+  },
+  {
+    "path": "helm/observability-pipeline/values.yaml",
+    "bytes": 7440,
+    "sha256": "44eb442a056fe4b507832846550b7b18ed95737f68e25a352a49dc29cfc5a993"
+  },
+  {
+    "path": "infra/alertmanager/alertmanager.local.yml",
+    "bytes": 394,
+    "sha256": "9eee3e3128aad921901da24ff339b76d44db58ec79b4d00093d3efa5b2b30c33"
+  },
+  {
+    "path": "infra/alertmanager/alertmanager.production.example.yml",
+    "bytes": 4966,
+    "sha256": "167d9d2ff4bf3604d3291d6422b7aafb5ed4d3d207dac9fef441095c0fb1d27d"
+  },
+  {
+    "path": "infra/clickhouse/bootstrap.sh",
+    "bytes": 1144,
+    "sha256": "233ebc9a0463b5e49ded90083f0c739256aaee2a90241819d432f0ca896bc349"
+  },
+  {
+    "path": "infra/clickhouse/config.d/prometheus.xml",
+    "bytes": 418,
+    "sha256": "7e6586169a9d98e6d83301924d181de3f66d9e0c83be2f88224f8c2a9de252e8"
+  },
+  {
+    "path": "infra/clickhouse/init.sh",
+    "bytes": 704,
+    "sha256": "50951fc756b75383a79d5b0b51d1677351381fd9534b75699da23a5a710bc5c3"
+  },
+  {
+    "path": "infra/clickhouse/migrations/001_alerts_replacing.sql",
+    "bytes": 1599,
+    "sha256": "27e82cbe4f21176400ec3c7938b574ed2ac55381515468f80b9841f315d2d64b"
+  },
+  {
+    "path": "infra/clickhouse/schema.sql",
+    "bytes": 4855,
+    "sha256": "2244216251256306756ccf6e7acd6dc4554122ecb0b0d19cd26d01376eed2f69"
+  },
+  {
+    "path": "infra/grafana/dashboards/cardinality.json",
+    "bytes": 3019,
+    "sha256": "e424d535e39b69cd68a2a3ae4afa37bb2340c18470f5382ca8be9fee35b263fc"
+  },
+  {
+    "path": "infra/grafana/dashboards/historical.json",
+    "bytes": 6514,
+    "sha256": "5a10cf9de90ffd13d5672f21517b9e7e4a47d68771dc7160ceefd4d29ae6b718"
+  },
+  {
+    "path": "infra/grafana/dashboards/pipeline.json",
+    "bytes": 18551,
+    "sha256": "7c2e3f73db7b246b2053577fc18a73835575334863d6baf7c85df9b5f9533239"
+  },
+  {
+    "path": "infra/grafana/dashboards/slo.json",
+    "bytes": 6492,
+    "sha256": "fa75f7bf59de8b8cfbcef6f5e87f32612c25703958801f9c011b592853d99f39"
+  },
+  {
+    "path": "infra/grafana/dashboards/tracing.json",
+    "bytes": 6843,
+    "sha256": "05d012b8fa3dd374f4118f9d1015e2b3abd6f5d1791114f052145c26d48e36fb"
+  },
+  {
+    "path": "infra/grafana/provisioning/dashboards/dashboard.yml",
+    "bytes": 466,
+    "sha256": "553de2d43e2975b18147c2c1eecd29ca9c72c65ab2b0b0faacfefcc3d8a92b66"
+  },
+  {
+    "path": "infra/grafana/provisioning/datasources/datasources.yml",
+    "bytes": 1889,
+    "sha256": "240627a5b320f4e1403ea4b70151a8bb6386335c98a49ddffbb171db4529523c"
+  },
+  {
+    "path": "infra/kafka/topics.sh",
+    "bytes": 1424,
+    "sha256": "83e8075dd62cfcceba1a047f9438e628a9a908fb5d6159f06f51275667375575"
+  },
+  {
+    "path": "infra/otel-collector/config.yml",
+    "bytes": 2003,
+    "sha256": "a5af0accf6247920830252f5884f47ee2275f33cf833af19ae6c38cdbb3542f5"
+  },
+  {
+    "path": "infra/prometheus/alerts/pipeline.yml",
+    "bytes": 8957,
+    "sha256": "d52b25f876f8cd738ed643101f8a2ccb67e36d28a5117fe3488d39f6d16832af"
+  },
+  {
+    "path": "infra/prometheus/alerts/slo.yml",
+    "bytes": 3029,
+    "sha256": "50f3e2a16ae327c3711882ea6229e085199b42c804e879cec40fcdf226ba09d0"
+  },
+  {
+    "path": "infra/prometheus/prometheus.yml",
+    "bytes": 1963,
+    "sha256": "e6acca1751b6605515b4732118b9607e544c8ccadf21de3693ff9644d2c9d8de"
+  },
+  {
+    "path": "infra/prometheus/rules/recording.yml",
+    "bytes": 4577,
+    "sha256": "70932f0541f274507ac8e3890a7d46355d2847603cc97f31754147ec05ed9347"
+  },
+  {
+    "path": "infra/tempo/tempo.yml",
+    "bytes": 825,
+    "sha256": "ef8bd732cd9fcf1f659a6d4a54cbe58138709bbec00543be163560777a5e943a"
+  },
+  {
+    "path": "ingestor/Dockerfile",
+    "bytes": 789,
+    "sha256": "259c45247d1f29def9f55fabee8f8761154462ec7a6ead1412af539b1d8e23c1"
+  },
+  {
+    "path": "ingestor/cmd/server/main.go",
+    "bytes": 6457,
+    "sha256": "51c80c22b156d008da6e86ad6e78500b45bded88c66de22e781f011f57b9f52c"
+  },
+  {
+    "path": "ingestor/config/config.go",
+    "bytes": 2858,
+    "sha256": "e36691102976c5d488cdc09f68f429d03a4d105eb9e01bf1352fc7931a0115e7"
+  },
+  {
+    "path": "ingestor/go.mod",
+    "bytes": 2162,
+    "sha256": "bc15da11a9b9dfc5a2c0419ec3dadb6f95ce1933283e14a7297db3f602b71152"
+  },
+  {
+    "path": "ingestor/go.sum",
+    "bytes": 11062,
+    "sha256": "806f56a351b9a214ac8d147644de8a812a9e74eb7ff5d4985bf0e7ce0dccaf14"
+  },
+  {
+    "path": "ingestor/internal/handler/health.go",
+    "bytes": 2230,
+    "sha256": "d99f528c71940467d5d6a3c2f6101e14a0c4fdbb37d23ba82ed3e8ccc9920afa"
+  },
+  {
+    "path": "ingestor/internal/handler/ingest.go",
+    "bytes": 7204,
+    "sha256": "6bfaeaa563cf8bd7fe44181ddd782c0400a080fd8e0645f89f9d998c6b519ebc"
+  },
+  {
+    "path": "ingestor/internal/handler/ingest_test.go",
+    "bytes": 12390,
+    "sha256": "4422c1853cff729add6867c0a603c42d6958f2e75f68a880fa77b088ef6685e3"
+  },
+  {
+    "path": "ingestor/internal/middleware/auth.go",
+    "bytes": 6715,
+    "sha256": "595315dd73b90ac9cd892c91d18ad3c48489e0c7a593545e5500b0268b3b75fb"
+  },
+  {
+    "path": "ingestor/internal/middleware/auth_reload_test.go",
+    "bytes": 4010,
+    "sha256": "a8f4fad71820d08e465984b92ce075f95c2319abd412cb1a0eccf511da0ec9ab"
+  },
+  {
+    "path": "ingestor/internal/middleware/auth_test.go",
+    "bytes": 3309,
+    "sha256": "b6d03d4a5806e0e06c27f565b756f653c00dacd738ea7222b19ca14cf2bc460b"
+  },
+  {
+    "path": "ingestor/internal/middleware/limits.go",
+    "bytes": 1994,
+    "sha256": "3a0c23c7b17bb8c9c1f89ca0abcaf043e529d362b30c023d3069678c534aca3e"
+  },
+  {
+    "path": "ingestor/internal/middleware/logging.go",
+    "bytes": 1092,
+    "sha256": "4bee796ff53e1e87f3500b4346c6d95c20aeaab4e8c61d6be5abde3c17b95dfc"
+  },
+  {
+    "path": "ingestor/internal/middleware/metrics.go",
+    "bytes": 1993,
+    "sha256": "53a666d2970fdc9ac0d66e75c2476c19c4c84c21af5ee5adda1ebe891484a6c7"
+  },
+  {
+    "path": "ingestor/internal/middleware/tenant.go",
+    "bytes": 6659,
+    "sha256": "4efabe89ee300646d2e45d8f55fac67e527b6ddec426ccca224e7361a6c75fb0"
+  },
+  {
+    "path": "ingestor/internal/middleware/tenant_test.go",
+    "bytes": 4417,
+    "sha256": "3a821485c88b1b65d1b49a4f67ec9d9df322120759330a682ab7e27f5658ea00"
+  },
+  {
+    "path": "ingestor/internal/middleware/tracing.go",
+    "bytes": 4031,
+    "sha256": "f3d23aca0391a3191a9e58876196df52a37116982dce49a29a5ba69b41e61aec"
+  },
+  {
+    "path": "ingestor/internal/model/metric.go",
+    "bytes": 3262,
+    "sha256": "9ff7b702a327d666cf7dcf84efd889593000a546a15debb7e3834901b4e761b3"
+  },
+  {
+    "path": "ingestor/internal/producer/kafka.go",
+    "bytes": 4967,
+    "sha256": "fd22053f10a60b3396532a8a3bb523b50071d88eabcc2e68db5972deba16c0fc"
+  },
+  {
+    "path": "ingestor/internal/producer/metrics.go",
+    "bytes": 869,
+    "sha256": "37957b6afc1ac3f3ec0426a3c187a7dff55ef6aaabdd479aa60423ef1da3494a"
+  },
+  {
+    "path": "ingestor/internal/validator/metric.go",
+    "bytes": 4281,
+    "sha256": "85f93ceeb212f612213d31e4f219e56a23daf06f87b0e15e3cca7b8e3dd6811e"
+  },
+  {
+    "path": "ingestor/internal/validator/metric_test.go",
+    "bytes": 3913,
+    "sha256": "53fa1b1a5401431978f4f4aeebb29abde6b0ee39d53c640e631c2aa05829ab13"
+  },
+  {
+    "path": "processor/Cargo.lock",
+    "bytes": 43735,
+    "sha256": "c6235487172e8b7d7f191f246580a1f033eda44f72856cd5f317bdf9999c03fe"
+  },
+  {
+    "path": "processor/Cargo.toml",
+    "bytes": 1198,
+    "sha256": "0ca01a362ee560bfa915e77b344251d776681768e55a45a20feda6aa01bd08d3"
+  },
+  {
+    "path": "processor/Dockerfile",
+    "bytes": 1251,
+    "sha256": "59c3fb872d3c13f188fb1bf279ff0477e0a3ec59bbc3f27185bf70121200f21c"
+  },
+  {
+    "path": "processor/src/config.rs",
+    "bytes": 3298,
+    "sha256": "4cfcbe7a339ac152b5fd799c3f29bda775c8bfc42aa8a48e794c48892ea8ec01"
+  },
+  {
+    "path": "processor/src/consumer.rs",
+    "bytes": 25400,
+    "sha256": "0efd80f80dbe97819cb53deb4e1e8b521f3860c9bbde66534189b794e741f4ff"
+  },
+  {
+    "path": "processor/src/detector/eval.rs",
+    "bytes": 19149,
+    "sha256": "27d94709a4b338f4124a5733f902bbc433d60abc01916124f3c42add0956f834"
+  },
+  {
+    "path": "processor/src/detector/ewma.rs",
+    "bytes": 8328,
+    "sha256": "c2404666430de9b947dac4b0e525fcee0f516d4c8e510cbc1311f95805e5bf00"
+  },
+  {
+    "path": "processor/src/detector/mod.rs",
+    "bytes": 640,
+    "sha256": "98fcdd96c6443336ba10655e13dfdd2d13760edcc4d3469f76b7b407474648b4"
+  },
+  {
+    "path": "processor/src/detector/registry.rs",
+    "bytes": 3306,
+    "sha256": "4ddd099284e12020f3c3e5be3f00fc76768711ba66d4eb278b1ac61ba6eaceb2"
+  },
+  {
+    "path": "processor/src/detector/seasonal.rs",
+    "bytes": 7773,
+    "sha256": "7b1bd8f0aee9c35fd1ee4db499134084b28e9f171b3e91d79f9440072d56c1ab"
+  },
+  {
+    "path": "processor/src/detector/zscore.rs",
+    "bytes": 10095,
+    "sha256": "68ead4cd1574583f7bdd82c0b1c5afd3f9ed378ae00c5bea71701d079a44a842"
+  },
+  {
+    "path": "processor/src/dlq.rs",
+    "bytes": 3970,
+    "sha256": "cb43c1d3cf829851323f21a553a512678dc332ebd98fd14e71fa3ed70e50dcdc"
+  },
+  {
+    "path": "processor/src/main.rs",
+    "bytes": 6967,
+    "sha256": "76893d447e0e5875a9323ed57aee280646f3971a418e721e57aadeaceeb0940e"
+  },
+  {
+    "path": "processor/src/metrics.rs",
+    "bytes": 6850,
+    "sha256": "d2f7aca74eff6ea26aaab8d6f3ad26798ace1e64a68f4ba3debd43f736ce334d"
+  },
+  {
+    "path": "processor/src/model.rs",
+    "bytes": 4906,
+    "sha256": "cd2a88de16c02f2a1f5784a6378dadffc6fdde364fa349292fe514d68bd715eb"
+  },
+  {
+    "path": "processor/src/producer.rs",
+    "bytes": 3703,
+    "sha256": "dcad154c967d01b017a83c8c0581fac126a8fd55d9082cfd14b9850e98344b67"
+  },
+  {
+    "path": "processor/src/storage/clickhouse.rs",
+    "bytes": 23873,
+    "sha256": "6325ec8e1df23a9e1e4ef8e884c82b495c6e8a8afd2eec4f527f8197ae4883ef"
+  },
+  {
+    "path": "processor/src/storage/mod.rs",
+    "bytes": 20,
+    "sha256": "80520a9a182e68227d16b709a7065cb17a6c3c8820f1cd29cf85c242b4cfd36f"
+  },
+  {
+    "path": "sdk/go/delivery_test.go",
+    "bytes": 7483,
+    "sha256": "3b971b9790d3234b20d0db4964fc3c38ba2194aec479bdab609910c737e26104"
+  },
+  {
+    "path": "sdk/go/go.mod",
+    "bytes": 58,
+    "sha256": "cdd0dfd828cf0e3160dd57c752b8181b31e733ac10fece002204399253a1b159"
+  },
+  {
+    "path": "sdk/go/sdk.go",
+    "bytes": 15375,
+    "sha256": "3f17f171a0b6513236775c067ca97051eb6c2992382c03d4efa96077246b528f"
+  },
+  {
+    "path": "sdk/go/sdk_test.go",
+    "bytes": 3442,
+    "sha256": "77d9dfbe783532c33db042f37b4a3fc5abcce98e881c1e88960f3980b7004e99"
+  },
+  {
+    "path": "terraform/eks.tf",
+    "bytes": 5125,
+    "sha256": "eb630f49355ffa294af425509d1f533d5da78da247e14a1bf16f85ef5d9a09f7"
+  },
+  {
+    "path": "terraform/main.tf",
+    "bytes": 1665,
+    "sha256": "c80a699198301fc1d738150f7b55533beab325d2a91a4cfed1b55687e32ed55f"
+  },
+  {
+    "path": "terraform/outputs.tf",
+    "bytes": 1111,
+    "sha256": "1f3c189b14f2afdeaffa23bc73df1086cf6725929ab5f00be98fd15ddf691284"
+  },
+  {
+    "path": "terraform/variables.tf",
+    "bytes": 1956,
+    "sha256": "0a674327b26db11764a6a2a941159d7deefee17d4322be91c5a6b844150a5378"
+  },
+  {
+    "path": "tests/integration/test_pipeline.sh",
+    "bytes": 13937,
+    "sha256": "34a446dbe18c0645e7ad16becf287549e48683222a6000f77a6687edfca587a7"
+  },
+  {
+    "path": "tests/load/fire_metrics.go",
+    "bytes": 5950,
+    "sha256": "216eb619559ec738f35efff963c719ff95dc818212a298d8ec94d3fca5cea8de"
+  },
+  {
+    "path": "tests/load/k6_script.js",
+    "bytes": 4127,
+    "sha256": "4af296d77306bbaf28e688effdde152e0ed1c53df18a2ef26fe404c78204e11b"
+  },
+  {
+    "path": "tests/prometheus/rules_test.yml",
+    "bytes": 4121,
+    "sha256": "4389926f781493e6201ddc480f4e0f9a1093d0ca7624cad7df49b489b2c220b3"
+  }
+]

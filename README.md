@@ -57,6 +57,7 @@ DEMO_DIR=$(mktemp -d)
 chmod 711 "$DEMO_DIR"
 export DEMO_KEYS_FILE="$DEMO_DIR/api-keys"
 export DEMO_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+export DEMO_METRIC="portfolio.demo.$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 printf '%s' "$DEMO_TOKEN" | sha256sum | awk '{print $1 ":tenant-a"}' > "$DEMO_KEYS_FILE"
 chmod 444 "$DEMO_KEYS_FILE"  # contains a key hash, not the bearer token
 cat > "$DEMO_DIR/auth.override.yml" <<'YAML'
@@ -77,7 +78,7 @@ Once the processor is ready, send a metric with a current timestamp:
 curl --fail-with-body -X POST http://localhost:8080/ingest \
   -H "Authorization: Bearer $DEMO_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d "{\"name\":\"portfolio.demo\",\"value\":42.5,\"unit\":\"ms\",\"timestamp\":$(date +%s),\"host\":\"portfolio-demo\"}"
+  -d "{\"name\":\"$DEMO_METRIC\",\"value\":42.5,\"unit\":\"ms\",\"timestamp\":$(date +%s),\"host\":\"portfolio-demo\"}"
 ```
 
 Check that an unauthenticated request is refused, and then query the durable
@@ -86,11 +87,11 @@ raw table after the processor flushes:
 ```bash
 curl -i -X POST http://localhost:8080/ingest -H 'Content-Type: application/json' -d '{}'
 docker compose -f docker-compose.yml -f "$DEMO_DIR/auth.override.yml" exec -T clickhouse \
-  clickhouse-client --query "SELECT tenant_id, name, value, kafka_partition, kafka_offset FROM observability.metrics FINAL WHERE tenant_id = 'tenant-a' AND name = 'portfolio.demo' ORDER BY ts DESC LIMIT 5"
+  clickhouse-client --query "SELECT tenant_id, name, value, kafka_partition, kafka_offset FROM observability.metrics FINAL WHERE tenant_id = 'tenant-a' AND name = '$DEMO_METRIC' ORDER BY ts DESC LIMIT 5"
 ```
 
-Expect `401` for the unauthenticated request and a `tenant-a` row after a
-successful ingestion and flush. This is a manual check, not a substitute for
+Expect `401` for the unauthenticated request and a `tenant-a` row for the
+generated metric name after a successful ingestion and flush. This is a manual check, not a substitute for
 acknowledged-identity reconciliation. Open [Prometheus](http://localhost:9090)
 and [Grafana](http://localhost:3000) (`admin/admin`, development only). On a
 reused Kafka volume, Compose starts a new local consumer group at `latest`;
@@ -103,7 +104,7 @@ temporary key inventory:
 docker compose -f docker-compose.yml -f "$DEMO_DIR/auth.override.yml" down
 rm -f "$DEMO_DIR/auth.override.yml" "$DEMO_KEYS_FILE"
 rmdir "$DEMO_DIR"
-unset DEMO_TOKEN DEMO_KEYS_FILE DEMO_DIR
+unset DEMO_TOKEN DEMO_KEYS_FILE DEMO_METRIC DEMO_DIR
 ```
 
 The plain `make dev` path instead enables unauthenticated development mode and

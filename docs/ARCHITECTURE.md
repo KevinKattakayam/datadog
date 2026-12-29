@@ -2,28 +2,30 @@
 
 ## Overview
 
-The Observability Pipeline is a metrics ingestion and anomaly-detection system designed for at-least-once delivery. The repository contains integration and chaos scripts, but a passing result must be produced in the target environment before describing the guarantee as verified. The pipeline moves data through four stages:
+ReplayLens ingests telemetry and uses Kafka retention and consumer-group offsets to support an at-least-once processing design. ClickHouse persistence and Kafka offset commits are separate operations. The December 29 Codespace run exercised this path with a real offset reset, live Grafana queries and a processor crash.
 
 ```mermaid
 flowchart LR
     Client -->|authenticated HTTP| Ingestor[Go ingestor]
     Ingestor -->|acknowledged produce| Raw[(Kafka raw)]
     Raw --> Processor[Rust processor]
-    Processor -->|durable write, then offset commit| ClickHouse[(ClickHouse)]
+    Processor -->|persist batch| ClickHouse[(ClickHouse)]
+    Processor -->|commit offsets after disposition| Raw
     Processor --> DLQ[Kafka DLQ]
     Processor --> Alerts[Kafka alerts]
     Ingestor --> Prometheus
     Processor --> Prometheus
     Prometheus --> Grafana
+    ClickHouse --> Grafana
 ```
 
 Kafka produce acknowledgements and processor offset commits are used as durability boundaries. A request in flight during an ingestor crash may not have reached Kafka; clients should retry when they did not receive a success response.
 
 The default deployment uses fixed batching and leaves the V2 attempt ledger
 disabled. Compose is a single-broker development environment; the protected
-SASL_SSL and tenant-policy fixtures are separate validation environments.
-Read [the evidence summary](PORTFOLIO_EVIDENCE.md) for the tested revision and
-the difference between isolated fixture results and a live deployment.
+SASL_SSL fixture is a separate validation environment. The Codespace fixture
+used file-backed SASL principals on a private network, broker ACLs, and two
+Grafana organizations with distinct ClickHouse readers. [Evidence and revision](PORTFOLIO_EVIDENCE.md)
 
 ## Design Principles
 
@@ -41,7 +43,7 @@ the difference between isolated fixture results and a live deployment.
 **Key decisions:**
 
 - **`ProduceSync` with `acks=all`.** The ingestor returns `202 Accepted` only after every in-sync replica acknowledges the record. Kafka unavailable → `503 Service Unavailable` with `Retry-After`.
-- **API-key authentication.** Keys are stored as SHA-256 hashes loaded from a mounted Kubernetes Secret. The plaintext key is shown once at issue time and never persisted.
+- **API-key authentication.** Keys are stored as SHA-256 hashes loaded from a mounted Kubernetes Secret. The server loads the hash inventory. The caller keeps the bearer credential.
 - **Two per-tenant limits.** A requests-per-second bucket is checked before the body is read, and a metrics-per-second quota is charged per batch item after parsing, so batching cannot multiply a tenant's throughput. Each tenant has its own bucket with its own lock, and every refusal carries `Retry-After` computed from the bucket.
 - **Bounded input.** `MaxBodyBytes` refuses oversized requests with 413, whether they declare a `Content-Length` or stream chunked; `ReadHeaderTimeout` guards against slowloris.
 - **Per-item batch results.** Partial batches return 207 with every non-accepted item listed by request index and a `retryable` flag, so clients resend exactly the Kafka failures and not the invalid items.
@@ -72,8 +74,8 @@ the difference between isolated fixture results and a live deployment.
 - **Retry with jittered exponential backoff.** Three replicas all failing on the same ClickHouse outage use jitter to avoid synchronized retry storms.
 - **Errors classified by ClickHouse exception code.** Only row-level data rejections (parse, type and range codes) are treated as permanent, which isolates the row and routes it to the DLQ. Overload (`TOO_MANY_PARTS`, memory limit), schema problems, auth failures and timeouts all retry with offsets uncommitted. The list is an allowlist: an unknown code retries, because a wrong retry costs latency while a wrong DLQ costs data.
 - **Every request has a deadline.** Inserts and readiness checks are bounded (`PROCESSOR_CLICKHOUSE_TIMEOUT_MS`), so a half-open connection becomes a retryable error instead of a frozen consumer.
-- **Rebalance-safe commits.** A consumer context records revoked partitions. Before each flush the loop releases buffered records for partitions it no longer owns, and it only commits partitions in its current assignment. The broker does not check ownership on OffsetCommit, so without this a late commit could rewind the new owner.
-- **End-to-end freshness.** `pipeline_end_to_end_lag_seconds` measures each record from Kafka CreateTime (ingestor acceptance) to its offset commit. `processor_last_commit_timestamp_seconds` covers the case where commits stop and the histogram goes silent.
+- **Rebalance-safe commits.** A consumer context records revoked partitions. Before each flush the loop releases buffered records for partitions it no longer owns, and it only commits partitions in its current assignment. The consumer fences buffered work locally and uses the broker's consumer-group generation for commits.
+- **End-to-end freshness.** `pipeline_end_to_end_lag_seconds` measures each record from Kafka CreateTime to its offset commit. `processor_last_commit_timestamp_seconds` covers the case where commits stop and the histogram goes silent.
 - **LRU-bounded detector state.** Detector baselines are keyed by `tenant|name|host` in an LRU cache. Evictions are exported as `processor_detector_evictions_total`.
 - **DLQ with error context.** Unparseable payloads go to `metrics.dlq` with headers carrying the reason, source partition, source offset, and timestamp. The `dlq_events` table is currently schema-only.
 
@@ -145,22 +147,30 @@ view that excludes conflicting identities; it is disabled by default and its
 broader C2/C3/C4 acceptance is pending. [Ledger contract](v2/M1B_LEDGER.md)
 
 On shutdown the processor attempts to drain and commit accounted records;
-failed or uncommitted records remain eligible for replay. Rebalance and crash
-behaviour have bounded isolated fixture evidence, not a claim that every
-deployment or outage is lossless. Detector state is in memory and is not a
-canonical replay-safe analytical result.
+failed or uncommitted records remain eligible for replay. The Codespace test
+reset the group from next offset 11 to 0 and observed 22 physical rows after
+Rust replayed the original 11 broker records. The selected Grafana queries
+kept tenant A at count 10 and sum 55. A new event raised the count and sum to
+11 and 66. Detector state remains in process and can change after a restart
+or rebalance.
+
+The crash phase reset the group to 11 at broker end 12. ClickHouse persisted
+the record and the Rust failpoint fired before the offset commit. The commit
+held at 11 and advanced to 12 after restart. ClickHouse stayed available
+during this test. An earlier, separate M2A-1 fixture exercised a database
+stop and restart at its own source revision. [Codespace acceptance](v2/evidence/replaylens-final-2026-12-29/README.md) · [Earlier outage evidence](v2/M2A1_RESOURCE_ACCOUNTING_VALIDATION.md)
 
 ## Security and observability boundary
 
 The bearer key selects the ingestion tenant; a client-provided tenant field
 is not authorization. Compose deliberately uses development credentials and
 plaintext Kafka. Protected Kafka deployments require separate file-backed
-principals, TLS and broker ACLs. ClickHouse uses a private cleartext HTTP
-boundary in this architecture. The local shared Grafana user can read across
+principals, TLS and broker ACLs. The processor connects to ClickHouse over private HTTP. The local shared Grafana user can read across
 tenants; [tenant-reader provisioning](../infra/clickhouse/provision_tenant_reader.py)
-creates restrictive database policies for supported tables, while ledger and
-DLQ access remain operator-only. Verify actual deployment policy before
-exposing tenant data.
+creates restrictive database policies for supported tables, while ledger and DLQ reads remain operator
+surfaces. In the Codespace, both viewers received HTTP 403 for cross-organization
+datasource requests. Their database readers returned zero foreign rows and
+received explicit ledger access denials. Those policies were fixture-specific.
 
 Prometheus scrapes service and broker metrics; Grafana visualizes them. Request
 latency measures the HTTP request, whereas disposition freshness measures a
@@ -172,7 +182,7 @@ five-second objective is a proposed target, not a measured guarantee.
 | Decision | Cost | Benefit |
 |----------|------|---------|
 | Commit after write, not after send | Higher commit rate, slightly lower throughput | Uncommitted data is replayable after a crash |
-| Circuit breaker pauses consumer | Lag grows during outages | No silent data deletion |
+| Circuit breaker pauses consumer | Lag can grow during outages | Uncommitted work stays eligible for replay within Kafka retention |
 | `ProduceSync` instead of async | One broker round-trip per batch | 202 means "in Kafka" |
 | LRU detector cache | Evicted series lose their baseline | Bounded memory |
 | Per-process rate limiter | N replicas = N × the configured limit | No shared-state dependency on the hot path |

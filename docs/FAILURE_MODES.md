@@ -60,9 +60,9 @@ Every component in the pipeline can fail. This document describes what happens w
 |--------|-----------|
 | **What happens** | `write_metrics` retries with jittered exponential backoff. After `max_write_attempts` failures, returns `Err`. Circuit breaker opens after 5 consecutive failures. Open circuit pauses the consumer (sleeps, doesn't drop). |
 | **User sees** | Ingest continues normally (Kafka buffers). Queries return stale data. `KafkaConsumerLagHigh` alert fires. `processor_circuit_breaker_state` = 1. |
-| **Data loss** | **Zero.** Kafka retains all messages. |
-| **Recovery** | Automatic. When ClickHouse recovers, circuit transitions to half-open, probes succeed, closes. Backlog drains. |
-| **Proof** | `make chaos-clickhouse` — pauses ClickHouse under load and asserts accepted rows recover after unpause. Set `OUTAGE_DURATION` for a longer outage. |
+| **Durability boundary** | A failed write leaves offsets uncommitted. Kafka can retain that backlog within its configured retention and broker durability limits. |
+| **Recovery path** | The circuit permits a probe after the cooldown. A successful write resumes normal processing and allows committed offsets to advance. |
+| **Evidence** | The final Codespace fixture tested processor crash recovery with ClickHouse available. A separate historical M2A-1 pilot stopped and restarted ClickHouse. The `make chaos-clickhouse` harness is available for a separately admitted disposable stack. [Codespace results](v2/evidence/replaylens-final-2026-12-29/README.md) · [M2A-1 outage pilot](v2/M2A1_RESOURCE_ACCOUNTING_VALIDATION.md) |
 
 ### ClickHouse slow (high latency)
 

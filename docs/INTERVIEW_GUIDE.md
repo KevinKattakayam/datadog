@@ -1,79 +1,22 @@
 # Interview and portfolio notes
 
-These statements describe a controlled development project, not production
-certification or a current-candidate throughput benchmark. The [evidence
-summary](PORTFOLIO_EVIDENCE.md) identifies the executable revision and runs.
+## Résumé bullets
 
-## Two résumé bullets
+- Built an authenticated Go and Rust metrics pipeline backed by Kafka and ClickHouse, with Prometheus and Grafana for operational and historical queries. Reconciled all 12 accepted events against broker records and durable storage in a controlled Codespace test.
+- Verified a real Kafka offset reset, stable Grafana aggregates across replay, recovery from a processor crash after a durable write, and cross-tenant read denials through Grafana and ClickHouse.
 
-- Built a Go ingestion API and Rust Kafka processor that writes metric batches
-  to ClickHouse before committing offsets, with bounded retries, replay handling
-  and dead-letter dispositions.
-- Implemented tenant API-key authentication, Kafka TLS/ACL configuration and
-  tenant-reader controls; added Prometheus/Grafana observability and validated
-  security and recovery paths in isolated hosted fixtures.
+## Thirty-second walkthrough
 
-## Thirty-second explanation
+ReplayLens takes telemetry over HTTP, resolves the tenant in Go, and acknowledges after Kafka accepts the record. A Rust consumer batches ClickHouse writes before it commits offsets. I tested the gap between those operations by resetting a real Kafka group and later crashing the processor after a write. Replays added physical rows, while the selected Grafana queries kept the logical count and sum stable. [Evidence and scope](PORTFOLIO_EVIDENCE.md)
 
-Observability Pipeline / ReplayLens takes metrics over HTTP, validates and
-attributes them in Go, and sends them through Kafka to a Rust processor and
-ClickHouse. I focused on what happens between a broker acknowledgement, a
-database write and an offset commit: failures can cause replays, so the design
-distinguishes physical writes from logical identities and exposes its limits.
-Prometheus and Grafana provide operational visibility; the supplied Compose
-stack is a local development environment.
+## Technical prompts
 
-## Two-minute technical walkthrough
+1. **What did replay actually prove?** Committed next offset went from 11 to 0 and back to 11. Rust processed the original 11 broker records again, and physical ClickHouse rows grew from 11 to 22. Tenant A retained count 10 and sum 55. Appending a new value of 11 raised those to 11 and 66.
+2. **How did you show the crash happened after storage?** The processor logged a completed ClickHouse write and the failpoint, then exited with status 139. Independent storage reads found an extra copy at source offset 11, while Kafka's committed next offset stayed at 11. Restart replayed that source and advanced the commit to 12.
+3. **Was ClickHouse taken offline?** ClickHouse stayed available during the final Codespace test. An earlier M2A-1 fixture stopped and restarted the database at a different revision. The outage case remains unverified for the final Codespace revision. [Earlier outage evidence](v2/M2A1_RESOURCE_ACCOUNTING_VALIDATION.md)
+4. **How did you verify tenant isolation?** The ingestor used the bearer key to derive the tenant even though the request supplied the opposite tenant. Each Grafana organization used a distinct ClickHouse reader. Cross-organization datasource queries returned 403, each scoped reader saw zero foreign rows, and both were denied direct access to the V2 ledger.
+5. **What are the limits of the result?** The test used one Kafka partition and two synthetic tenants, with the V2 ledger disabled. Queries using `FINAL` can collapse same-sort-key replays. Client resends at new coordinates, materialized rollups and in-memory detector state have separate semantics. The Codespace run passed 13 gates, and the manual Actions workflow remains **NOT RUN**.
 
-An authenticated key maps the HTTP request to a tenant. The ingestor validates
-the metric, applies per-process limits and waits for Kafka's broker
-acknowledgement before returning success. The Rust consumer batches by
-partition, runs bounded detector state and writes to ClickHouse before
-committing the covered offsets. Failed or ambiguous writes keep offsets
-uncommitted; permanent data errors require a durable Kafka DLQ disposition.
+## Portfolio description
 
-The default raw table uses a `ReplacingMergeTree` sort key containing tenant,
-metric dimensions and Kafka coordinates. `FINAL` can collapse a replay of
-the same broker record, while a client retry that produces a new coordinate
-is a different raw record. Insert-triggered rollups can count replayed writes.
-An optional, disabled-by-default attempt ledger adds tenant-scoped logical
-identity and conflict-aware canonical reads. A hosted C5 fixture exercised a
-controlled write/commit crash window, replay, conflict detection and a
-snapshot/reducer publication and rollback; it is isolated development
-evidence, not a claim of exactly-once or completed V2 acceptance.
-
-On the security side, the key inventory binds ingestion to a tenant, Kafka
-TLS and ACLs are configured in a separate protected fixture, and dedicated
-ClickHouse tenant-reader policies have positive and negative tests. The local
-shared Grafana reader remains an operator-wide identity. I would next validate
-the actual deployment's credentials, policies, recovery and observability
-before making a release claim.
-
-## Five interview questions
-
-1. **Why commit after the ClickHouse write?** A successful commit advances the
-   Kafka group. Waiting for the write first prevents a failed write from being
-   deliberately acknowledged as complete. A crash between the two can still
-   cause a replay and a physical duplicate.
-2. **Why is `FINAL` not exactly-once delivery?** It collapses matching raw
-   table sort keys. A client resend can acquire a new Kafka coordinate, and
-   insert-triggered rollups may already have counted both writes.
-3. **What happens during a database outage?** Writes retry and offsets remain
-   uncommitted; backpressure or a bounded shutdown leaves Kafka as the backlog.
-   Exact recovery depends on retention, deployment configuration and the
-   specific failure path, so it must be tested and reconciled.
-4. **How is tenant access controlled?** The API key supplies ingestion identity.
-   Kafka access requires configured principals and ACLs, and tenant database
-   reads require provisioned restrictive policies. A tenant field or a Grafana
-   filter alone is not authorization.
-5. **What is not proven?** The complete C2 rehearsal, C3/C4 fault scenarios,
-   matched adaptive performance, a current live Compose lifecycle and a live
-   Kubernetes deployment remain unverified. Historical laptop benchmarks are
-   not measurements of the current candidate.
-
-## Portfolio website description
-
-Built a Go, Kafka, Rust and ClickHouse metrics pipeline that explores durable
-write-before-commit processing, replay and tenant-aware access. Includes
-Prometheus/Grafana instrumentation and reproducible hosted fixture evidence,
-with experimental features and deployment limits documented explicitly.
+ReplayLens is a Go, Kafka, Rust and ClickHouse metrics pipeline with Prometheus instrumentation and Grafana dashboards. Its controlled runtime evidence traces authenticated requests through broker acknowledgement, durable storage, an actual Kafka offset reset, and processor recovery. [Final acceptance record](v2/evidence/replaylens-final-2026-12-29/README.md)

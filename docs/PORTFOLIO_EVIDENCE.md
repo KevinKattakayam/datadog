@@ -1,15 +1,26 @@
 # Portfolio evidence
 
-The executable source evaluated here is commit
-[`c94da731dc5b67ebb36460e3d7e65de7b9c51ae4`](https://github.com/KevinKattakayam/datadog/commit/c94da731dc5b67ebb36460e3d7e65de7b9c51ae4).
-The original portfolio candidate changed documentation only. Subsequent
-publication changes format source files, update Go and Rust dependencies, and
-update packages in the ingestor runtime image;
-the results below apply to the earlier executable revision,
-not to a new distributed run of those changes. These are isolated hosted
-development results, not production certification.
+## Final Codespace acceptance
 
-## Hosted checks at the executable revision
+**13/13 PASS** at application commit [`390cd5d`](https://github.com/KevinKattakayam/datadog/commit/390cd5de4295eb7f0a36d3c662076f44dfc7d673)
+with the [checksum-identified harness overlay](v2/evidence/replaylens-final-2026-12-29/executed-source.sha256).
+Independent review verified 91 raw file hashes and checked the HTTP responses,
+Kafka payloads and offsets, ClickHouse row multiplicities, Grafana data frames,
+Prometheus samples, tenant denials and cleanup. [Redacted evidence](v2/evidence/replaylens-final-2026-12-29/README.md)
+
+| Scenario | Result | Observation |
+| --- | --- | --- |
+| Authenticated pipeline and real Kafka replay | PASS | 12 acknowledged identities matched the final broker snapshot. A reset from next offset 11 to 0 caused Rust to replay the original 11 broker records. Tenant A remained at count 10 and sum 55. |
+| New event, live queries and tenant isolation | PASS | Tenant A moved to count 11 and sum 66. The Grafana control tenant remained stable. Prometheus observed the expected scrape status and counters. Cross-tenant query checks passed. |
+| Processor crash and task cleanup | PASS | A post-write, pre-commit crash held the frontier at 11. Restart recovered to 12 with the same logical result. The fixture resources were removed. |
+| Temporary ClickHouse outage | NOT RUN | The processor was interrupted while ClickHouse remained available. |
+| Final acceptance workflow | NOT RUN | The byte-matched workflow parsed in the Codespace. The acceptance runner executed directly there. |
+
+## Earlier hosted checks
+
+These results apply to the earlier executable revision
+[`c94da731dc5b67ebb36460e3d7e65de7b9c51ae4`](https://github.com/KevinKattakayam/datadog/commit/c94da731dc5b67ebb36460e3d7e65de7b9c51ae4).
+Packaging, full regression and protected TLS results below retain their own scope.
 
 | Check | Result and scope |
 | --- | --- |
@@ -48,15 +59,11 @@ campaign. The source artifacts contain the raw assertions and snapshots.
 
 ## Deployment and demonstration limits
 
-The repository has Compose configuration and Helm templates. Hosted packaging
-validated configuration and built images; the security workflow rendered
-Helm and tested protected Kafka and ClickHouse tenant-reader fixtures. It did
-not establish a live Kubernetes deployment. This portfolio pass did not start
-the complete Compose stack or capture screenshots: local resource admission
-was previously denied, and the host still had more than 1 GiB of occupied
-swap when inspected. The [README](../README.md#quick-start) provides a manual
-authenticated Compose recipe for a separately admitted host; it is not
-presented as an executed result here.
+The Codespace exercised a task-scoped Compose stack with Go, Kafka, Rust,
+ClickHouse, Prometheus and Grafana. The [local demo](../README.md#run-locally)
+uses the repository's general development Compose configuration. Helm renders
+were checked in separate hosted validation. Live Kubernetes deployment
+remains unverified.
 
 Fixed batching and a disabled V2 ledger remain defaults. A successful HTTP
 response establishes Kafka acknowledgement, not an independently reconciled
@@ -74,8 +81,13 @@ historical evidence, not measurements of this candidate. In particular,
 [run 50525832832](https://github.com/KevinKattakayam/datadog/actions/runs/50525832832)
 and its cleanup retain their failed classification.
 
-The full C2 rehearsal, C3/C4 fault scenarios, matched adaptive comparison,
-live diagnostic, current Compose lifecycle and live Kubernetes deployment
-remain unverified. Original formal M2A-2 acceptance and reduced-scope V2
-release readiness remain open. No throughput, p99, loss or improvement claim
-is derived from the small fixture populations above.
+The full C2 rehearsal, its registered C3/C4 scenarios, the matched adaptive
+comparison and the live diagnostic remain unverified. An earlier M2A-1
+pilot did stop and restart ClickHouse at a separate revision, and a historical
+chaos log records a 10-second pause and recovery using aggregate checks.
+Neither result supplies a database-outage run for the Codespace fixture.
+[M2A-1 outage pilot](v2/M2A1_RESOURCE_ACCOUNTING_VALIDATION.md) · [Historical chaos log](../bench/results/chaos-default.txt)
+
+Formal M2A-2 acceptance and reduced-scope V2 release readiness remain open.
+These fixture populations support the documented correctness checks. Throughput
+and latency comparisons require separate measurements.

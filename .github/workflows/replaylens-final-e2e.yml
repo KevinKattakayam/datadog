@@ -1,0 +1,93 @@
+name: ReplayLens final acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  final-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '1'
+      BUILDKIT_PROGRESS: plain
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ingestor/go.mod
+          cache-dependency-path: ingestor/go.sum
+      - name: Admit and run lightweight checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/replaylens/evidence" "$RUNNER_TEMP/replaylens/bin"
+          echo "REPLAYLENS_DIR=$RUNNER_TEMP/replaylens" >> "$GITHUB_ENV"
+          evidence="$RUNNER_TEMP/replaylens/evidence"
+          rc=0
+          python3 scripts/resource_preflight.py static > "$evidence/static-admission.json" || rc=$?
+          echo "$rc" > "$evidence/static-admission.exit"
+          test "$rc" -eq 0
+          python3 -m py_compile scripts/replaylens_final_e2e.py
+          python3 -m unittest discover -s scripts -p 'test_replaylens_final_*.py' -v \
+            2>&1 | tee "$evidence/python-tests.txt"
+      - name: Build and test the Go fixture binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$REPLAYLENS_DIR/evidence"
+          rc=0
+          python3 scripts/resource_preflight.py go > "$evidence/go-admission.json" || rc=$?
+          echo "$rc" > "$evidence/go-admission.exit"
+          test "$rc" -eq 0
+          cd ingestor
+          go test -p 1 -mod=readonly -count=1 ./cmd/finalobserver 2>&1 | tee "$evidence/go-tests.txt"
+          for pair in server:ingestor finalobserver:finalobserver groupoffset:groupoffset kafkafixture:kafkafixture; do
+            CGO_ENABLED=0 go build -p 1 -mod=readonly -trimpath \
+              -o "$REPLAYLENS_DIR/bin/${pair#*:}" "./cmd/${pair%:*}"
+          done 2>&1 | tee "$evidence/go-build.txt"
+      - name: Build the pinned Rust processor image
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$REPLAYLENS_DIR/evidence"
+          # Allow the CPU load average from the previous build to decay.
+          for attempt in {1..24}; do
+            uptime >> "$evidence/rust-start-load.txt"
+            if awk -v n="$(nproc)" '{exit !($1 <= n*0.70)}' /proc/loadavg; then break; fi
+            sleep 10
+          done
+          rc=0
+          python3 scripts/resource_preflight.py rust-full > "$evidence/rust-build-admission.json" || rc=$?
+          echo "$rc" > "$evidence/rust-build-admission.exit"
+          test "$rc" -eq 0
+          image="replaylens-final-processor:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "REPLAYLENS_PROCESSOR_IMAGE=$image" >> "$GITHUB_ENV"
+          timeout --signal=TERM --kill-after=30s 25m docker build --tag "$image" processor \
+            2>&1 | tee "$evidence/rust-build.txt"
+      - name: Execute and reconcile the task-owned pipeline
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$REPLAYLENS_DIR/evidence"
+          for attempt in {1..24}; do
+            uptime >> "$evidence/stack-start-load.txt"
+            if awk -v n="$(nproc)" '{exit !($1 <= n*0.70)}' /proc/loadavg; then break; fi
+            sleep 10
+          done
+          timeout --signal=TERM --kill-after=240s 15m python3 scripts/replaylens_final_e2e.py \
+            --bin "$REPLAYLENS_DIR/bin" --processor-image "$REPLAYLENS_PROCESSOR_IMAGE" \
+            --evidence "$evidence/runtime"
+      - name: Preserve admission and validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replaylens-final-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/replaylens/evidence
+          if-no-files-found: error
+          retention-days: 14

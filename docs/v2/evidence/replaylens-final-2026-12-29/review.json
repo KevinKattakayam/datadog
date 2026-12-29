@@ -1,0 +1,114 @@
+{
+  "application_revision": "390cd5de4295eb7f0a36d3c662076f44dfc7d673",
+  "checksummed_raw_files": 91,
+  "gates": {
+    "after_new": {
+      "observation": "12 broker sources and 23 physical rows; tenant A count 11, sum 66; committed next offset 12.",
+      "result": "PASS"
+    },
+    "authenticated_ingestion": {
+      "observation": "12 HTTP 202 responses match 12 Kafka event IDs, payloads, keys and authenticated tenant headers; one HTTP 401 and four Kafka ACL denials.",
+      "result": "PASS"
+    },
+    "baseline": {
+      "observation": "11 broker sources and 11 physical rows; tenant A count 10, sum 55; committed next offset 11.",
+      "result": "PASS"
+    },
+    "chaos": {
+      "observation": "Failpoint log after ClickHouse flush, fatal exit 139 without OOM, offset held at 11 and later advanced to 12; physical rows 23 to 24 to 25 with logical count 11 and sum 66.",
+      "result": "PASS"
+    },
+    "cleanup": {
+      "observation": "Six containers, five volumes and one network removed; private daemon, data directory, network namespace and staging image tag absent.",
+      "result": "PASS"
+    },
+    "grafana": {
+      "observation": "Ten dashboard panel queries per tenant per phase plus summary, hourly and daily queries; tenant A replay frames and all tenant B frames stayed equal.",
+      "result": "PASS"
+    },
+    "integration": {
+      "observation": "Authenticated live Go, Kafka, Rust, ClickHouse and Grafana path exercised across baseline, replay and new ingestion.",
+      "result": "PASS"
+    },
+    "offset_reset": {
+      "observation": "The Kafka reset CLI and independent OffsetFetch both observed next offset 0 at log end 11.",
+      "result": "PASS"
+    },
+    "prometheus": {
+      "observation": "Go, Rust and ClickHouse scrape status 1; 12 ingestor publications and 12 rows committed by the post-restart processor.",
+      "result": "PASS"
+    },
+    "reconciliation": {
+      "observation": "Exact HTTP-to-broker payload and identity match, ClickHouse multiplicities by coordinate, and partition frontiers checked independently.",
+      "result": "PASS"
+    },
+    "replay": {
+      "observation": "Unchanged broker bytes and 22 physical rows after Rust processed the reset; tenant A count 10, sum 55; committed next offset 11.",
+      "result": "PASS"
+    },
+    "stack": {
+      "observation": "Stack and disk admission passed; all six expected containers were observed with hard limits.",
+      "result": "PASS"
+    },
+    "tenant_isolation": {
+      "observation": "Distinct datasource principals; zero foreign rows through Grafana and direct SQL; two cross-organization HTTP 403 replies and two ClickHouse code 497 ledger denials.",
+      "result": "PASS"
+    }
+  },
+  "go_binary_sha256": {
+    "finalobserver": "ae1eeadf1fea32e71328ec29352ecd9ba119671ad3a53cf65c28a25dcfde0e66",
+    "groupoffset": "8ad5f1d6026faa618ee7c99d5c1dc2984d0a56c06962c569c5e08962449151f3",
+    "ingestor": "315ed82f3fdd47647f19fc36d5b3f5c550def88a974c11385da97ad3a5c6a757",
+    "kafkafixture": "3fd62dab961b75c15d30ce2ddbf5d6bacf99e6cc39c4689414e6d29389e9f4a8"
+  },
+  "harness_runner_sha256": "3103c265a9248070117079bd8bcd2788578b0dc23dd2eeb792aa7a8b6bf79f26",
+  "manual_workflow_sha256": "62fdefc64d0af8068f38a69c91a4e1c84d7e2f54f6ce6bc17faf5950dd72220a",
+  "matched_source_files": 15,
+  "phases": [
+    {
+      "broker_records": 11,
+      "committed_next_offset": 11,
+      "phase": "baseline",
+      "physical_rows": 11,
+      "tenant_a_count": 10,
+      "tenant_a_sum": 55
+    },
+    {
+      "broker_records": 11,
+      "committed_next_offset": 11,
+      "phase": "replay",
+      "physical_rows": 22,
+      "tenant_a_count": 10,
+      "tenant_a_sum": 55
+    },
+    {
+      "broker_records": 12,
+      "committed_next_offset": 12,
+      "phase": "after_new",
+      "physical_rows": 23,
+      "tenant_a_count": 11,
+      "tenant_a_sum": 66
+    },
+    {
+      "broker_records": 12,
+      "committed_next_offset": 11,
+      "phase": "chaos-crash",
+      "physical_rows": 24,
+      "tenant_a_count": 11,
+      "tenant_a_sum": 66
+    },
+    {
+      "broker_records": 12,
+      "committed_next_offset": 12,
+      "phase": "chaos-recovery",
+      "physical_rows": 25,
+      "tenant_a_count": 11,
+      "tenant_a_sum": 66
+    }
+  ],
+  "processor_image_id": "sha256:550ae759accad38a6b2049adeb30f342ad2170d7a10da478ff1107c3e9ed1efd",
+  "publication_scope": "Allowlisted derived results and source digests. Raw logs, payloads, environment paths, identifiers and billing data remain in the private evidence archive.",
+  "raw_checksum_manifest_sha256": "042b61124510e19e48fb696903be958884cf7440ebb44c6feccebb32eb2dcb58",
+  "temporary_clickhouse_outage": "NOT RUN",
+  "workflow_execution": "NOT RUN"
+}
